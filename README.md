@@ -10,11 +10,13 @@ I built Hudson to give that job to a **product manager agent** on each project. 
 
 ## One inbox across all your projects
 
-I can leave the agents to get on with it. When I open my inbox, I can see which decisions need me across all my projects. Here a pricing decision is holding up the European launch.
+I open my inbox and the first thing I see is that the European launch is waiting on a pricing decision. I can leave the other projects alone.
+
+An agent can't jump the queue by calling something urgent. Hudson [checks the deadline, how much work is blocked and how long the request has been waiting](packages/host/src/inbox/rank.ts). I can see why a decision came up first.
 
 ![Decisions from the European launch and two other projects in one inbox](docs/images/inbox.png)
 
-We're still waiting for VAT registration. I can see what each option would mean for the launch and open the supporting documents if I need them. If someone changes the price while I'm reading, my answer can't approve the new price. Hudson checks the decision revision and row version together before accepting it.
+Opening the decision tells me we're still waiting for VAT registration and what each option would mean for the launch. The supporting documents are there if I want to check them. If someone changes the price while I'm reading, my answer can't approve the new price. Hudson checks the decision revision and row version together before accepting it.
 
 ![The VAT registration issue, the available choices and the evidence for each one](docs/images/inbox-decision.png)
 
