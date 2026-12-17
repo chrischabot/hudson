@@ -150,15 +150,12 @@ export function roomProjects(deps: {
 		if (input.action === "preview") {
 			if (typeof input.goal !== "string" || !input.goal.trim())
 				return json({ error: "Describe the project first, then preview its setup." }, 400);
-			return json(
-				(
-					await roomOp("room_setup_preview", {
-						roomSeat: seat,
-						goal: input.goal,
-						...(input.lectureConsent ? { lectureConsent: input.lectureConsent } : {}),
-					})
-				).result,
-			);
+			const preview = await roomOp("room_setup_preview", {
+				roomSeat: seat,
+				goal: input.goal,
+				...(input.lectureConsent ? { lectureConsent: input.lectureConsent } : {}),
+			});
+			return json(decodeSetup(preview.result));
 		}
 		if (input.action === "state") return json(await state(input.id));
 		if (input.action !== "open") return json({}, 400);

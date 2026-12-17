@@ -9,7 +9,11 @@ type Call = { call_id?: string; output?: string };
 const outputOf = (body: Record<string, unknown>, id: string) =>
 	(body.input as Call[]).findLast((item) => item.call_id === id && item.output)?.output;
 
-async function createProject(page: Page, goal: string) {
+async function createProject(
+	page: Page,
+	goal: string,
+	existing?: { name: string; projectId: string },
+) {
 	await page.getByLabel("Describe the project in one paragraph").fill(goal);
 	const previewed = page.waitForResponse(
 		(r) => r.url().endsWith("/room/setup") && r.request().postDataJSON()?.goal === goal && r.ok(),
@@ -24,6 +28,10 @@ async function createProject(page: Page, goal: string) {
 		"Project manager",
 	);
 	expect(await setup.textContent()).toContain("Nothing is preauthorized to spend money.");
+	if (existing) {
+		const project = page.locator('[data-slot="project-entry"]', { hasText: existing.name });
+		expect(await project.getAttribute("data-room-value")).toBe(existing.projectId);
+	}
 	await setup.getByRole("button", { name: "Activate project" }).click();
 	await setup.getByRole("button", { name: "Open project" }).waitFor({ timeout: 30000 });
 	await page.getByRole("button", { name: "Close", exact: true }).click();
@@ -74,7 +82,7 @@ test("The owner creates two projects, then pauses, archives, finds and restores 
 	await goal.waitFor();
 	expect(await goal.inputValue()).toBe("");
 	expect(await page.locator('[data-slot="setup-card"]').count()).toBe(0);
-	const shop = await createProject(page, "Organise the spring book club reading list.");
+	const shop = await createProject(page, "Organise the spring book club reading list.", garden);
 
 	const list = page.getByRole("region", { name: "Active projects" });
 	const entry = (name: string) =>

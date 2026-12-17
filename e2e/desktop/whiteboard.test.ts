@@ -179,28 +179,36 @@ test("The project board finds an earlier Hudson worker’s result without reopen
 	expect(await page.locator(".wb-findings").textContent()).toContain(finding);
 	expect(await page.locator(".wb-finding summary").textContent()).toContain(`missions/${id}:`);
 	await button("dismiss").click();
-	await ask("Point");
-	await page.locator('.wb-note[data-object="worker"][data-selected="true"]').waitFor();
-	await page.waitForFunction(
-		() => {
-			const top = document.querySelector(".wb-toolbar")?.getBoundingClientRect().bottom;
-			const bottom = document.querySelector(".wb-zoom")?.getBoundingClientRect().top;
-			const boxes = [...document.querySelectorAll(".wb-note")].map((el) =>
-				el.getBoundingClientRect(),
-			);
-			return (
-				top &&
-				bottom &&
-				boxes.length === 3 &&
-				boxes.every(
-					(box) =>
-						box.top > top && box.bottom < bottom && box.left >= 0 && box.right <= window.innerWidth,
-				)
-			);
-		},
-		undefined,
-		{ timeout: 3000 },
-	);
+	for (const [prompt, id, count] of [
+		["Point", "worker", 3],
+		["Mark", "marker", 4],
+	] as const) {
+		await ask(prompt);
+		await page.locator(`.wb-note[data-object="${id}"][data-selected="true"]`).waitFor();
+		await page.waitForFunction(
+			(expected) => {
+				const top = document.querySelector(".wb-toolbar")?.getBoundingClientRect().bottom;
+				const bottom = document.querySelector(".wb-zoom")?.getBoundingClientRect().top;
+				const boxes = [...document.querySelectorAll(".wb-note")].map((el) =>
+					el.getBoundingClientRect(),
+				);
+				return (
+					top &&
+					bottom &&
+					boxes.length === expected &&
+					boxes.every(
+						(box) =>
+							box.top > top &&
+							box.bottom < bottom &&
+							box.left >= 0 &&
+							box.right <= window.innerWidth,
+					)
+				);
+			},
+			count,
+			{ timeout: 3000 },
+		);
+	}
 	expect(
 		calls()
 			.filter((c) => c.assignment)

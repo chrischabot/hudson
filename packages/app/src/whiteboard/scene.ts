@@ -130,6 +130,9 @@ export function fit(
 				size,
 			);
 			if (nearby.zoom >= 0.8) return { ...nearby, fitted: chosen.id };
+		} else if (figures.length > 1) {
+			const overview = frameBounds(figures, size);
+			if (overview.zoom >= 0.7) return { ...overview, fitted: chosen.id };
 		}
 	}
 	return frameBounds(figures, size, chosen);

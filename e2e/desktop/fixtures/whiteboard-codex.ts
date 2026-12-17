@@ -297,6 +297,14 @@ for await (const line of createInterface({ input: process.stdin })) {
 				],
 			});
 		}
+		if (id === "read-Mark" && result.structuredContent.lastFinding)
+			tool("investigated-Mark", "draw_whiteboard", {
+				revision: result.structuredContent.revision,
+				changes: [
+					{ ...note, id: "marker", x: 860, y: 180, text: "One minute later" },
+					{ kind: "focus", id: "marker" },
+				],
+			});
 		if (id === "read-Explain") {
 			const finding = result.structuredContent.lastFinding;
 			await log({ mode, previous: finding?.missionId ?? null });
