@@ -96,8 +96,6 @@ The tests use local fixtures for external CLIs. For live work, sign in to your p
 
 Shared live review uses a local relay and is off by default. The [implementation notes](docs/mission-control/implementation.md) describe its current limits. Credit estimates in [the usage tracker](packages/inference/src/usage.ts) are for budgeting. Your provider determines the bill.
 
-The repository has no root licence. [Effect UI](vendor/effect-ui) retains its upstream licence and provenance. Run `bun run licenses` to check third-party packages.
-
 ## Repository layout and design notes
 
 ```text
@@ -126,3 +124,9 @@ specs/tla/     TLA+ models for custody, teleport, and release swap
 - **Mission Control Inbox specification & qualification status:** [`docs/mission-control/README.md`](docs/mission-control/README.md), [`docs/mission-control/implementation.md`](docs/mission-control/implementation.md)
 - **Executive agent stack blueprint:** [`docs/executive-agent-stack/01-blueprint.md`](docs/executive-agent-stack/01-blueprint.md)
 - **Effect v4 & Effect UI architecture blueprints:** [`docs/effect-redesign/README.md`](docs/effect-redesign/README.md)
+
+## Licence
+
+Copyright 2026 Chris Chabot. Hudson is licensed under the [Apache License, Version 2.0](LICENSE).
+
+Bundled third-party code retains its own licences and notices, including [Effect UI](vendor/effect-ui/LICENSE), [the browser](native/browse/LICENSE), [the browser extension](native/browse-extension/LICENSE) and [Codex](packages/agent/vendor/codex/NOTICE). Run `bun run licenses` to check installed dependencies.
