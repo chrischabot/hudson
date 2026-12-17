@@ -1,0 +1,27 @@
+{
+	"name": "@hudson/agent",
+	"private": true,
+	"type": "module",
+	"sideEffects": false,
+	"exports": {
+		".": "./src/index.ts",
+		"./*": "./src/*.ts",
+		"./prompt/*": "./prompt/*",
+		"./skills/*/SKILL.md": {
+			"types": "./src/skill-text.d.ts",
+			"default": "./skills/*/SKILL.md"
+		},
+		"./skills/*": "./skills/*"
+	},
+	"dependencies": {
+		"effect": "catalog:",
+		"diff": "catalog:",
+		"quickjs-wasi": "catalog:",
+		"@silvia-odwyer/photon": "catalog:",
+		"@hudson/protocol": "workspace:*",
+		"@hudson/shared": "workspace:*",
+		"@hudson/store": "workspace:*",
+		"@hudson/inference": "workspace:*",
+		"@hudson/policy": "workspace:*"
+	}
+}

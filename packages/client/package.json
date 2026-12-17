@@ -1,0 +1,19 @@
+{
+	"name": "@hudson/client",
+	"private": true,
+	"type": "module",
+	"sideEffects": false,
+	"exports": {
+		".": "./src/index.ts",
+		"./persistence-sqlite": "./src/persistence-sqlite.ts",
+		"./*": "./src/*.ts"
+	},
+	"dependencies": {
+		"@hudson/protocol": "workspace:*",
+		"@hudson/shared": "workspace:*",
+		"effect": "catalog:"
+	},
+	"devDependencies": {
+		"fast-check": "catalog:"
+	}
+}

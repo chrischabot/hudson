@@ -1,0 +1,20 @@
+{
+	"name": "@hudson/runner",
+	"private": true,
+	"type": "module",
+	"sideEffects": false,
+	"exports": {
+		".": "./src/index.ts",
+		"./*": "./src/*.ts"
+	},
+	"dependencies": {
+		"effect": "catalog:",
+		"@hudson/protocol": "workspace:*",
+		"@hudson/shared": "workspace:*",
+		"@hudson/store": "workspace:*",
+		"@hudson/policy": "workspace:*",
+		"@hudson/telemetry": "workspace:*",
+		"@hudson/inference": "workspace:*",
+		"@hudson/agent": "workspace:*"
+	}
+}

@@ -1,0 +1,26 @@
+{
+	"name": "@hudson/ui",
+	"private": true,
+	"type": "module",
+	"sideEffects": [
+		"*.css"
+	],
+	"exports": {
+		".": "./src/index.ts",
+		"./styles/globals.css": "./src/styles/globals.css",
+		"./ui-spec-showcase": "./src/ui-spec-showcase.ts",
+		"./*": "./src/*.ts"
+	},
+	"dependencies": {
+		"@effect/ui": "workspace:*",
+		"@effect/ui-kit": "workspace:*",
+		"@fontsource-variable/geist-mono": "catalog:",
+		"@fontsource-variable/inter": "catalog:",
+		"@hudson/shared": "workspace:*",
+		"effect": "catalog:"
+	},
+	"devDependencies": {
+		"fast-check": "catalog:",
+		"happy-dom": "catalog:"
+	}
+}

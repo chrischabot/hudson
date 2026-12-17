@@ -1,0 +1,16 @@
+{
+	"nonToolIdentifiers": {
+		"as_of": "personal-cards-and-briefings: freshness field stamped on a card, not a tool",
+		"browser_signed_in": "browser-commands: browser target state value, not a tool",
+		"host_offline": "browser-commands: browser target error value, not a tool",
+		"output_schema": "skill-creator: agents/hudson.yaml script tool field, not a tool",
+		"owner_chrome": "browser-commands: browser target name, not a tool",
+		"remove_file": "skill-creator: skills.draft op name inside ops[], not a tool",
+		"source_spans": "hudson-guide: memory edit field, not a tool",
+		"ui_spec": "hudson-spaces: Space render format, not a tool",
+		"write_file": "skill-creator: skills.draft op name inside ops[], not a tool"
+	},
+	"nonSkillTokens": {
+		"$name": "skills.md: explains the $name invocation syntax, not a skill reference"
+	}
+}

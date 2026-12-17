@@ -1,0 +1,63 @@
+#!/bin/sh
+set -eu
+
+msg_file="$1"
+max_header=160
+types="feat fix perf refactor ui docs test build ci chore revert"
+type_pattern=$(printf '%s' "$types" | tr ' ' '|')
+scope_name='[a-z0-9][a-z0-9._/-]*'
+pattern="^($type_pattern)(\\($scope_name(, ?$scope_name)*\\))?!?: [^[:space:]]"
+
+comment=$(git config --get core.commentString 2>/dev/null || git config --get core.commentChar 2>/dev/null || printf '#')
+if [ "$comment" = auto ] || [ -z "$comment" ]; then
+	comment='#'
+fi
+
+body=$(awk -v c="$comment" '
+	index($0, c " ------------------------ >8 ------------------------") == 1 { exit }
+	index($0, c) == 1 { next }
+	{ print }
+' "$msg_file")
+
+header=$(printf '%s\n' "$body" | awk 'NF { sub(/[[:space:]]+$/, ""); print; exit }')
+second=$(printf '%s\n' "$body" | awk 'found { print; exit } NF { found = 1 }')
+
+if [ -z "$header" ]; then
+	exit 0
+fi
+
+case "$header" in
+	"Merge "* | "Revert \""* | "Reapply \""*)
+		exit 0
+		;;
+esac
+
+reject() {
+	{
+		printf 'commit-msg: %s\n\n' "$1"
+		printf '  got:      %s\n' "$header"
+		printf '  expected: <type>(<scope>[,<scope>...])[!]: <summary>\n'
+		printf '  types:    %s\n' "$types"
+		printf '  scope:    optional; lowercase package or area names, comma-separated, such as host,protocol\n'
+		printf '  examples: fix(host): reuse the fresh access token during admission\n'
+		printf '            feat(host,protocol)!: contract every SSP method\n'
+		printf '            docs: describe the engineering standards\n'
+		printf '  The summary line is at most %s characters, and a body, if any, follows one blank line.\n' "$max_header"
+		printf '  Merge and Revert "..." messages are accepted as git writes them.\n\n'
+		printf 'The message is kept in %s; fix and retry with: git commit -e -F %s\n' "$msg_file" "$msg_file"
+	} >&2
+	exit 1
+}
+
+if ! printf '%s\n' "$header" | grep -Eq "$pattern"; then
+	reject "the summary line does not follow the repository's conventional-commit format."
+fi
+
+length=$(printf '%s' "$header" | wc -m | tr -d ' ')
+if [ "$length" -gt "$max_header" ]; then
+	reject "the summary line is $length characters; keep it to $max_header and move detail into the body."
+fi
+
+if [ -n "$(printf '%s' "$second" | tr -d '[:space:]')" ]; then
+	reject "the second line must be blank, separating the summary from the body."
+fi

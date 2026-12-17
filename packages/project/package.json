@@ -1,0 +1,26 @@
+{
+	"name": "@hudson/project",
+	"private": true,
+	"type": "module",
+	"sideEffects": false,
+	"exports": {
+		".": "./src/index.ts",
+		"./*": "./src/*.ts",
+		"./memory": "./src/memory-api.ts",
+		"./memory-dream": "./src/memory-dream-api.ts",
+		"./memory-commands": "./src/memory-commands-api.ts",
+		"./storage": "./src/storage-api.ts"
+	},
+	"dependencies": {
+		"@hudson/events": "workspace:*",
+		"@hudson/protocol": "workspace:*",
+		"@hudson/shared": "workspace:*",
+		"@hudson/store": "workspace:*",
+		"@hudson/telemetry": "workspace:*",
+		"effect": "catalog:",
+		"jose": "catalog:"
+	},
+	"devDependencies": {
+		"fast-check": "catalog:"
+	}
+}

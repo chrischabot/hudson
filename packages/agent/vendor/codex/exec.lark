@@ -1,0 +1,11 @@
+// Copied from https://github.com/openai/codex/blob/0122b120cd7d8375676ea2e72e113c2f892343b0/codex-rs/core/src/tools/code_mode/execute_spec.rs
+// Licence: Apache-2.0. Copyright (c) 2025 OpenAI.
+// Modified by the Hudson authors.
+
+start: pragma_source | plain_source
+pragma_source: PRAGMA_LINE NEWLINE SOURCE
+plain_source: SOURCE
+
+PRAGMA_LINE: /[ \t]*\/\/ @exec:[^\r\n]*/
+NEWLINE: /\r?\n/
+SOURCE: /[\s\S]+/

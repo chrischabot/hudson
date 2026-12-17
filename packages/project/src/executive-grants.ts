@@ -1,0 +1,356 @@
+import { canonicalJson } from "@hudson/protocol/canonical";
+import { HostId, PositiveInt, ThreadId } from "@hudson/protocol/ids";
+import type { SqliteReadSyncTx, SqliteSyncTx } from "@hudson/store/sqlite";
+import * as Schema from "effect/Schema";
+import { LEADING_OPS, WORK_ASK_OPS } from "./agent-tables.ts";
+import type { ApplyRequest, ProjectGrantClaims } from "./home.ts";
+import { RefusalSignal } from "./refusals.ts";
+import { WORK_REVIEW_POLICIES_DDL } from "./work-policy.ts";
+export const principalDdl = [
+	`CREATE TABLE executive_principals (
+		scope TEXT NOT NULL, seat_id TEXT NOT NULL, role TEXT NOT NULL,
+		thread_id TEXT NOT NULL, workspace TEXT NOT NULL, activated_ms INTEGER NOT NULL DEFAULT 0,generation INTEGER NOT NULL CHECK(generation>0),
+		permissions TEXT NOT NULL CHECK(json_type(permissions)='array'),
+		audience TEXT NOT NULL CHECK(json_type(audience)='array' AND json_array_length(audience)>0),
+		active INTEGER NOT NULL CHECK(active IN (0,1)), PRIMARY KEY(scope,seat_id), UNIQUE(scope,thread_id)
+	) STRICT`,
+	`CREATE UNIQUE INDEX executive_ops_seat ON executive_principals(scope) WHERE role='ops' AND active=1`,
+];
+
+export const reviewDdl = [
+	`ALTER TABLE decisions ADD COLUMN effect_approval TEXT CHECK(effect_approval IS NULL OR json_valid(effect_approval))`,
+	`CREATE TABLE work_review_assignments (
+		id TEXT PRIMARY KEY, work_item_id TEXT NOT NULL REFERENCES work_items(id),
+		revision INTEGER NOT NULL, run_id TEXT NOT NULL, evidence_id TEXT NOT NULL REFERENCES work_evidence(id),
+		artifact_digest TEXT NOT NULL, reviewer_seat_id TEXT NOT NULL REFERENCES staff_seats(id),
+		reviewer_generation INTEGER NOT NULL, reviewer_thread_id TEXT NOT NULL
+	) STRICT`,
+	`ALTER TABLE work_reviews ADD COLUMN assignment_id TEXT REFERENCES work_review_assignments(id)`,
+	WORK_REVIEW_POLICIES_DDL,
+];
+
+const frontstagePermissions = <S extends string>(snapshot: S) =>
+	[
+		"prd_update",
+		"checklist_update",
+		"goal_update",
+		"staff_hire",
+		"staff_charter_update",
+		"schedule_set",
+		"ui_render",
+		"html_render",
+		"suggest_replies",
+		"candidate_inbox",
+		"candidate_promote",
+		snapshot,
+		"inspect_backstage",
+		"history_search",
+		"history_read",
+		"memory_write",
+		"memory_read",
+		"mission_dispatch",
+		"decision_propose",
+		"requested_briefing",
+		"owner_status_update",
+		"tool_search",
+		"events_ack",
+		"events_snooze",
+		"events_mute",
+		"events_subscribe",
+		"events_unsubscribe",
+		"events_policy",
+		"events_record",
+		...WORK_ASK_OPS,
+		...LEADING_OPS,
+	] as const;
+const executivePermissions = {
+	ops: [
+		"candidate_inbox",
+		"candidate_filter",
+		"connector_read",
+		"connector_prepare",
+		"connector_reconcile",
+		"mission_dispatch",
+		"mission_cancel",
+		"mission_steer",
+		"history_read",
+		"history_search",
+		"fast_path",
+		"prepare_commit",
+		"fast_path_finish",
+	],
+	mission: [
+		"work_create",
+		"work_assign",
+		"work_review_assign",
+		"work_close",
+		"connector_read",
+		"connector_prepare",
+		"connector_reconcile",
+		"effect_receipts",
+		"mission_effect",
+		"spawn_agent",
+		"await",
+		"send_input",
+		"close_agent",
+		"mission_settle",
+		"mission_prepare_settlement",
+		"mission_artifact_read",
+		"mission_member_result",
+		"history_search",
+		"history_read",
+		...WORK_ASK_OPS,
+	],
+	dream: ["history_search", "history_read", "memory_write", "memory_read"],
+	chief: frontstagePermissions("account_snapshot"),
+	manager: frontstagePermissions("project_snapshot"),
+} as const;
+type PrincipalRole = keyof typeof executivePermissions;
+export const DIRECT_RUN_OPS: readonly string[] = [
+	"fast_path",
+	"prepare_commit",
+	"fast_path_finish",
+	"connector_read",
+	"connector_prepare",
+	"connector_reconcile",
+];
+export function admitPrincipal(tx: SqliteReadSyncTx, grant: ProjectGrantClaims, op: string) {
+	if (!Object.hasOwn(executivePermissions, grant.seat) || grant.audience.length === 0)
+		throw new RefusalSignal("wrong_seat");
+	const row = tx.get<{
+		generation: number;
+		thread_id: string;
+		role: string;
+		workspace: string;
+		permissions: string;
+		audience: string;
+	}>(
+		"SELECT * FROM executive_principals WHERE scope=? AND seat_id=? AND active=1",
+		grant.projectId,
+		grant.seatId ?? "",
+	);
+	const recipients: readonly string[] = row ? JSON.parse(row.audience) : [];
+	if (
+		grant.seat === "ops" &&
+		!DIRECT_RUN_OPS.includes(op) &&
+		tx.get(
+			"SELECT 1 FROM executive_direct_runs WHERE scope=? AND thread=? AND generation=? AND state='direct'",
+			grant.projectId,
+			grant.threadId,
+			grant.generation ?? 0,
+		)
+	)
+		throw new RefusalSignal("invalid_grant");
+	if (
+		!row ||
+		row.thread_id !== grant.threadId ||
+		row.role !== grant.seat ||
+		row.generation !== grant.generation ||
+		row.workspace !== grant.workspace ||
+		(grant.actorPlacement &&
+			!tx.get(
+				"SELECT 1 FROM mission_placements WHERE thread_id=? AND host_id=? AND epoch=?",
+				grant.threadId,
+				grant.actorPlacement.hostId,
+				grant.actorPlacement.epoch,
+			) &&
+			op !== "mission_dispatch") ||
+		!grant.allowedOps.includes(op) ||
+		!JSON.parse(row.permissions).includes(op) ||
+		!grant.audience.every((id) => recipients.includes(id))
+	)
+		throw new RefusalSignal("invalid_grant");
+}
+export function provisionPrincipal(
+	tx: SqliteSyncTx,
+	scope: string,
+	role: PrincipalRole,
+	thread: string,
+	audience: readonly string[],
+	seatId: string = `${role}:${scope}`,
+	generation = 1,
+	activatedMs = 0,
+) {
+	const workspace = `threads/${thread}/workspace`;
+	tx.run(
+		`INSERT INTO executive_principals(scope,seat_id,role,thread_id,workspace,generation,permissions,audience,active,activated_ms)
+		VALUES(?,?,?,?,?,?,?,?,1,?) ON CONFLICT(scope,seat_id) DO NOTHING`,
+		scope,
+		seatId,
+		role,
+		thread,
+		workspace,
+		generation,
+		canonicalJson(executivePermissions[role]),
+		canonicalJson([...new Set(audience)].sort()),
+		activatedMs,
+	);
+}
+export function verifyReservedRequest(tx: SqliteReadSyncTx, request: ApplyRequest) {
+	const change = tx.get<{ args: string; operation: string }>(
+		"SELECT operation,source_args AS args FROM seat_changes WHERE scope=? AND request_id=?",
+		request.grant.projectId,
+		request.requestId,
+	);
+	if (
+		change &&
+		(request.op !== change.operation ||
+			(request.grant.seat !== "owner" && request.grant.seat !== "system") ||
+			canonicalJson(request.args) !== change.args)
+	)
+		throw new RefusalSignal("idempotency_conflict");
+}
+export function principalCommand(tx: SqliteSyncTx, request: ApplyRequest, now: number) {
+	if (request.grant.seat !== "owner" && request.grant.seat !== "system")
+		throw new RefusalSignal("wrong_seat");
+	const args = request.args,
+		scope = request.grant.projectId;
+	const pending = tx.get<{
+		request_id: string;
+		operation: string;
+		ready: number;
+		generation: number;
+		thread: string;
+		command: string;
+		args: string;
+	}>(
+		"SELECT *,source_args AS args FROM seat_changes WHERE scope=? AND seat=?",
+		scope,
+		request.op === "executive_principal_revoke"
+			? String(args.seatId)
+			: `${String(args.role)}:${scope}`,
+	);
+	if (
+		pending &&
+		(pending.operation !== request.op || pending.request_id !== request.requestId || !pending.ready)
+	)
+		throw new RefusalSignal("stale_grant");
+	if (request.op === "executive_principal_revoke") {
+		if (
+			!pending ||
+			pending.args !== canonicalJson(args) ||
+			pending.generation !== Number(args.generation) + 1 ||
+			typeof args.seatId !== "string" ||
+			!Number.isSafeInteger(args.generation) ||
+			!tx.run(
+				"UPDATE executive_principals SET active=0,generation=generation+1 WHERE scope=? AND seat_id=? AND generation=? AND active=1",
+				scope,
+				args.seatId,
+				Number(args.generation),
+			).changes
+		)
+			throw new RefusalSignal("stale_grant");
+		tx.run("DELETE FROM seat_changes WHERE scope=? AND request_id=?", scope, request.requestId);
+		return { seatId: args.seatId, revoked: true };
+	}
+	const data = Schema.decodeUnknownOption(
+		Schema.Struct({
+			role: Schema.Literals(["ops", "chief", "manager", "dream"]),
+			threadId: ThreadId,
+			expectedGeneration: Schema.optionalKey(PositiveInt),
+			placement: Schema.optionalKey(Schema.Struct({ hostId: HostId, epoch: PositiveInt })),
+			audience: Schema.Array(Schema.NonEmptyString).check(
+				Schema.isMinLength(1),
+				Schema.isMaxLength(64),
+			),
+		}),
+	)(pending ? JSON.parse(pending.command) : args);
+	if (data._tag === "None") throw new RefusalSignal("invalid_args");
+	const { role, threadId } = data.value;
+	const audience = canonicalJson([...new Set(data.value.audience)].sort());
+	if (
+		(role === "manager" && scope.startsWith("acct_")) ||
+		(role === "chief" && !scope.startsWith("acct_"))
+	)
+		throw new RefusalSignal("wrong_seat");
+	const seatId = `${role}:${scope}`;
+	const exists = tx.get(
+		"SELECT 1 FROM executive_principals WHERE scope=? AND seat_id=?",
+		scope,
+		seatId,
+	);
+	if (!exists || data.value.expectedGeneration !== undefined) {
+		if (
+			!pending ||
+			pending.args !== canonicalJson(args) ||
+			pending.thread !== threadId ||
+			pending.generation !== (data.value.expectedGeneration ?? 0) + 1 ||
+			!data.value.placement
+		)
+			throw new RefusalSignal("stale_grant");
+	}
+	if (data.value.expectedGeneration !== undefined) {
+		if (
+			!tx.run(
+				"UPDATE executive_principals SET active=1,activated_ms=max(activated_ms+1,?),generation=generation+1,thread_id=?,workspace=?,audience=? WHERE scope=? AND seat_id=? AND role=? AND generation=?",
+				now,
+				threadId,
+				`threads/${threadId}/workspace`,
+				audience,
+				scope,
+				seatId,
+				role,
+				data.value.expectedGeneration,
+			).changes
+		)
+			throw new RefusalSignal("stale_grant");
+	} else provisionPrincipal(tx, scope, role, threadId, data.value.audience, seatId, 1, now);
+	const row = tx.get<{
+		active: number;
+		generation: number;
+		thread_id: string;
+		audience: string;
+		role: string;
+	}>("SELECT * FROM executive_principals WHERE scope=? AND seat_id=?", scope, seatId);
+	if (
+		!row ||
+		row.role !== role ||
+		row.audience !== audience ||
+		row.thread_id !== threadId ||
+		!row.active
+	)
+		throw new RefusalSignal("stale_grant");
+	if (data.value.placement) {
+		const place = data.value.placement;
+		if (pending)
+			tx.run(
+				"INSERT INTO mission_placements(thread_id,host_id,epoch) VALUES(?,?,?) ON CONFLICT(thread_id) DO NOTHING",
+				threadId,
+				place.hostId,
+				place.epoch,
+			);
+		if (
+			!tx.get(
+				"SELECT 1 FROM mission_placements WHERE thread_id=? AND host_id=? AND epoch=?",
+				threadId,
+				place.hostId,
+				place.epoch,
+			)
+		)
+			throw new RefusalSignal("stale_grant");
+	}
+	if (pending)
+		tx.run(
+			"DELETE FROM seat_changes WHERE scope=? AND seat=? AND request_id=?",
+			scope,
+			seatId,
+			request.requestId,
+		);
+	return { seatId, generation: row.generation };
+}
+
+export const directDdl = [
+	`CREATE TABLE executive_direct_runs(
+		id TEXT PRIMARY KEY,scope TEXT NOT NULL,thread TEXT NOT NULL,seat_id TEXT NOT NULL,generation INTEGER NOT NULL,
+		cause TEXT NOT NULL UNIQUE,deadline_ms INTEGER NOT NULL,started_ms INTEGER NOT NULL,brief TEXT NOT NULL,
+		host TEXT NOT NULL,epoch INTEGER NOT NULL,mission TEXT NOT NULL UNIQUE,mission_thread TEXT NOT NULL UNIQUE,
+		calls INTEGER NOT NULL DEFAULT 0 CHECK(calls BETWEEN 0 AND 8),returned_bytes INTEGER NOT NULL DEFAULT 0 CHECK(returned_bytes BETWEEN 0 AND 8192),
+		state TEXT NOT NULL CHECK(state IN ('direct','mission','complete')),reason TEXT) STRICT`,
+	`CREATE TABLE executive_forget_receipts(host TEXT NOT NULL,source_home TEXT NOT NULL,thread_id TEXT NOT NULL,entry_id INTEGER NOT NULL,start_byte INTEGER NOT NULL,end_byte INTEGER NOT NULL,PRIMARY KEY(host,source_home,thread_id,entry_id,start_byte,end_byte)) STRICT`,
+	`CREATE TABLE executive_direct_calls(run TEXT NOT NULL REFERENCES executive_direct_runs(id),request_id TEXT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(run,request_id)) STRICT`,
+	`CREATE INDEX direct_deadlines ON executive_direct_runs(state,deadline_ms)`,
+	`CREATE TABLE executive_effects(scope TEXT NOT NULL,effect_key TEXT NOT NULL,run TEXT NOT NULL REFERENCES executive_direct_runs(id),digest TEXT NOT NULL,
+		state TEXT NOT NULL CHECK(state IN ('unknown','failed','committed','denied','held')),result TEXT,bytes INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(scope,effect_key)) STRICT`,
+	`CREATE TABLE executive_capabilities(scope TEXT NOT NULL,effect_key TEXT NOT NULL,beneficiary TEXT NOT NULL,generation INTEGER NOT NULL,digest TEXT NOT NULL,expires_ms INTEGER NOT NULL,
+		authority_ref TEXT NOT NULL,revoked INTEGER NOT NULL DEFAULT 0 CHECK(revoked IN(0,1)),PRIMARY KEY(scope,effect_key)) STRICT`,
+];

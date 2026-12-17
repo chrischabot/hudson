@@ -1,0 +1,694 @@
+## tool_search [function]
+Find tools by keyword, "+required" or "select:a,b". Continue with next_offset.
+{
+  "type": "object",
+  "properties": {
+    "query": {
+      "type": "string"
+    },
+    "offset": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 20
+    },
+    "part": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "query"
+  ],
+  "additionalProperties": false
+}
+
+## ui_render [function]
+Render native inline UI.
+Spec: {root, elements: Record<key, {type, props?, children?, slots?, visible?, on?, repeat?}>, state?}.
+Containers (Stack, Grid, Card) list child keys in children[]. Controls bind via bindPath ('/k') or {$bindState:'/k'}.
+Events: on:{press:{action,params}} (no watch).
+{
+  "type": "object",
+  "properties": {
+    "title": {
+      "type": "string"
+    },
+    "summary": {
+      "type": "string"
+    },
+    "spec": {
+      "type": "string",
+      "description": "JSON UI spec ({root, elements, state?}); see ui_render description."
+    }
+  },
+  "required": [
+    "title",
+    "summary",
+    "spec"
+  ],
+  "additionalProperties": false
+}
+
+## html_render [function]
+Render self-contained sandboxed HTML visual inline.
+{
+  "type": "object",
+  "properties": {
+    "title": {
+      "type": "string"
+    },
+    "html": {
+      "type": "string"
+    },
+    "height": {
+      "type": "integer",
+      "minimum": 80,
+      "maximum": 2000
+    }
+  },
+  "required": [
+    "title",
+    "html"
+  ],
+  "additionalProperties": false
+}
+
+## suggest_replies [function]
+Show 1-3 tap-to-reply option chips.
+{
+  "type": "object",
+  "properties": {
+    "options": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "maxItems": 3
+    },
+    "prompt": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "options"
+  ],
+  "additionalProperties": false
+}
+
+## prd_update [function]
+Update PRD (start at v0).
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "text": {
+      "type": "string"
+    },
+    "expectedVersion": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "text",
+    "expectedVersion"
+  ]
+}
+
+## checklist_update [function]
+Update checklist (start at v0).
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "text": {
+      "type": "string"
+    },
+    "expectedVersion": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "text",
+    "expectedVersion"
+  ]
+}
+
+## goal_update [function]
+Update goals (start at v0).
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "text": {
+      "type": "string"
+    },
+    "expectedVersion": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "text",
+    "expectedVersion"
+  ]
+}
+
+## staff_hire [function]
+Hire specialist by role or custom:<slug>. Unique st_ seatId.
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "seatId": {
+      "type": "string"
+    },
+    "roleId": {
+      "type": "string"
+    },
+    "title": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "seatId",
+    "roleId"
+  ]
+}
+
+## staff_charter_update [function]
+Update a versioned seat charter.
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "seatId": {
+      "type": "string"
+    },
+    "text": {
+      "type": "string"
+    },
+    "expectedVersion": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "seatId",
+    "text",
+    "expectedVersion"
+  ]
+}
+
+## schedule_set [function]
+Set Investigator next run and interval.
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "firstMs": {
+      "type": "integer"
+    },
+    "intervalMs": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "id",
+    "firstMs",
+    "intervalMs"
+  ]
+}
+
+## candidate_inbox [function]
+Read strategic fact queue.
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {},
+  "required": []
+}
+
+## candidate_promote [function]
+Gate candidate on impact, externality, novelty.
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "candidate": {
+      "type": "string"
+    },
+    "expectedRevision": {
+      "type": "integer"
+    },
+    "projectImpact": {
+      "type": "boolean"
+    },
+    "externalFact": {
+      "type": "boolean"
+    },
+    "novel": {
+      "type": "boolean"
+    },
+    "subject": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "candidate",
+    "expectedRevision",
+    "projectImpact",
+    "externalFact",
+    "novel",
+    "subject"
+  ]
+}
+
+## project_snapshot [function]
+Read project Home state. Page with after.
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "after": {
+      "type": "string"
+    }
+  },
+  "required": []
+}
+
+## inspect_backstage [function]
+Read missions. Page with after.
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "after": {
+      "type": "string"
+    }
+  },
+  "required": []
+}
+
+## mission_dispatch [function]
+Dispatch owner-approved objective. owner_submission_ref: a history_search hit. team, only as the owner named it: "4 build: Gemini 2.5 Pro", "2 review: Opus on Work", "show first". when "<missionId>: question": start on its yes.
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "owner_submission_ref": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "threadId": {
+          "type": "string"
+        },
+        "entryId": {
+          "type": "integer"
+        },
+        "submissionDigest": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId",
+        "entryId",
+        "submissionDigest"
+      ]
+    },
+    "terms": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "brief": {
+          "type": "string"
+        },
+        "targetHostId": {
+          "type": "string"
+        },
+        "audience": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "team": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "model_family": {
+          "type": "string"
+        },
+        "reasoning_effort": {
+          "type": "string"
+        },
+        "when": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "brief",
+        "audience"
+      ]
+    }
+  },
+  "required": [
+    "owner_submission_ref",
+    "terms"
+  ]
+}
+
+## requested_briefing [function]
+Answer the owner's /briefing.
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "missionId": {
+      "type": "string"
+    },
+    "generation": {
+      "type": "integer"
+    },
+    "subject": {
+      "type": "string"
+    },
+    "headline": {
+      "type": "string"
+    },
+    "prose": {
+      "type": "string"
+    },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "member_outcomes evidenceDigest values."
+    },
+    "owner_submission_ref": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "threadId": {
+          "type": "string"
+        },
+        "entryId": {
+          "type": "integer"
+        },
+        "submissionDigest": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId",
+        "entryId",
+        "submissionDigest"
+      ]
+    }
+  },
+  "required": [
+    "missionId",
+    "generation",
+    "subject",
+    "headline",
+    "prose",
+    "evidence",
+    "owner_submission_ref"
+  ]
+}
+
+## owner_status_update [function]
+Publish brief status update.
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "missionId": {
+      "type": "string"
+    },
+    "generation": {
+      "type": "integer"
+    },
+    "subject": {
+      "type": "string"
+    },
+    "headline": {
+      "type": "string"
+    },
+    "prose": {
+      "type": "string"
+    },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "member_outcomes evidenceDigest values."
+    }
+  },
+  "required": [
+    "missionId",
+    "generation",
+    "subject",
+    "headline",
+    "prose",
+    "evidence"
+  ]
+}
+
+## decision_propose [function]
+Ask owner or approve heldEffectKey. Same decisionId corrects it. sources: refs. detail: JSON (title, gaps, outcomes, view); "?" shows both.
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "heldEffectKey": {
+      "type": "string"
+    },
+    "decisionId": {
+      "type": "string"
+    },
+    "question": {
+      "type": "string"
+    },
+    "options": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "recommendation": {
+      "type": "string"
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "detail": {
+      "type": "string"
+    }
+  },
+  "required": []
+}
+
+## history_search [function]
+Search dated sources in [sinceMs, untilMs) Unix ms. Empty query lists. PM/Chief: events=true for receipts on your own thread.
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "threadId": {
+      "type": "string"
+    },
+    "query": {
+      "type": "string"
+    },
+    "events": {
+      "type": "boolean"
+    },
+    "sinceMs": {
+      "type": "integer"
+    },
+    "untilMs": {
+      "type": "integer"
+    },
+    "beforeEntryId": {
+      "type": "integer"
+    },
+    "limit": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "threadId",
+    "query"
+  ]
+}
+
+## history_read [function]
+Read entry via quarantined reader.
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "threadId": {
+      "type": "string"
+    },
+    "entryId": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "threadId",
+    "entryId"
+  ]
+}
+
+## memory_read [function]
+Read strategic facts by query or entryId.
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "query": {
+      "type": "string"
+    },
+    "entryId": {
+      "type": "string"
+    },
+    "revision": {
+      "type": "integer"
+    },
+    "offset": {
+      "type": "integer"
+    },
+    "spanOffset": {
+      "type": "integer"
+    },
+    "limit": {
+      "type": "integer"
+    }
+  },
+  "required": []
+}
+
+## memory_write [function]
+Write strategic memory with verified source_spans.
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "assignment": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "pass": {
+          "type": "string"
+        },
+        "cursor": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "pass",
+        "cursor"
+      ]
+    },
+    "action": {
+      "type": "string",
+      "enum": [
+        "save",
+        "edit",
+        "append",
+        "pin",
+        "retire",
+        "restore",
+        "merge"
+      ]
+    },
+    "duplicates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "entryId": {
+            "type": "string"
+          },
+          "expectedRevision": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "entryId",
+          "expectedRevision"
+        ]
+      }
+    },
+    "entryId": {
+      "type": "string"
+    },
+    "expectedRevision": {
+      "type": "integer"
+    },
+    "source_spans": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "sourceHome": {
+            "type": "string"
+          },
+          "threadId": {
+            "type": "string"
+          },
+          "entryId": {
+            "type": "integer"
+          },
+          "entryDigest": {
+            "type": "string"
+          },
+          "start": {
+            "type": "integer"
+          },
+          "end": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sourceHome",
+          "threadId",
+          "entryId",
+          "entryDigest",
+          "start",
+          "end"
+        ]
+      }
+    },
+    "category": {
+      "type": "string"
+    },
+    "subject": {
+      "type": "string"
+    },
+    "text": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "action",
+    "entryId",
+    "expectedRevision",
+    "source_spans"
+  ]
+}

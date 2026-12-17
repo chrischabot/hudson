@@ -1,0 +1,812 @@
+## await [function]
+Sleep until targets (exec sessions, helpers, wait:false questions) finish, timeout (default 24h; aborts unfinished Mission targets), or message arrives. Re-await remainder after any/n.
+{
+  "type": "object",
+  "properties": {
+    "targets": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "mode": {
+      "type": "string",
+      "enum": [
+        "any",
+        "all",
+        "n",
+        "sleep"
+      ]
+    },
+    "n": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "timeout_s": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 86400
+    }
+  },
+  "additionalProperties": false
+}
+
+## spawn_agent [function]
+Start helper for one bounded parallel/wide-read task.
+{
+  "type": "object",
+  "properties": {
+    "message": {
+      "type": "string"
+    },
+    "task_name": {
+      "type": "string"
+    },
+    "agent_type": {
+      "type": "string",
+      "enum": [
+        "explorer",
+        "worker",
+        "reviewer",
+        "verifier",
+        "specialist"
+      ]
+    },
+    "read_domains": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "write_paths": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "fork_context": {
+      "type": "boolean"
+    },
+    "remaining_depth": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "standing_seat": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "threadId": {
+          "type": "string"
+        },
+        "hostId": {
+          "type": "string"
+        },
+        "epoch": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "id",
+        "generation",
+        "threadId",
+        "hostId",
+        "epoch"
+      ],
+      "additionalProperties": false
+    },
+    "target_host": {
+      "type": "string"
+    },
+    "contract_timeout_s": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 86400,
+      "description": "Lifetime in seconds from reservation (default 24h; aborts on expiry)."
+    },
+    "stage": {
+      "type": "string",
+      "enum": [
+        "build",
+        "integrate",
+        "review"
+      ]
+    },
+    "slot": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "inputs": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "model_family": {
+      "type": "string",
+      "enum": [
+        "pro",
+        "codex",
+        "vision",
+        "mini"
+      ]
+    },
+    "model_class": {
+      "type": "string",
+      "enum": [
+        "standard",
+        "deep",
+        "utility",
+        "default",
+        "fast"
+      ]
+    },
+    "allow_fallback": {
+      "type": "boolean"
+    },
+    "reasoning_effort": {
+      "type": "string",
+      "enum": [
+        "none",
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "description": "Child reasoning effort (default: high; e.g. medium for writing, xhigh for coding)."
+    }
+  },
+  "required": [
+    "message"
+  ],
+  "additionalProperties": false
+}
+
+## send_input [function]
+Message a helper to steer/continue (interrupt:true preempts).
+{
+  "type": "object",
+  "properties": {
+    "target": {
+      "type": "string"
+    },
+    "message": {
+      "type": "string"
+    },
+    "interrupt": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "target",
+    "message"
+  ],
+  "additionalProperties": false
+}
+
+## close_agent [function]
+Stop and close a helper.
+{
+  "type": "object",
+  "properties": {
+    "target": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "target"
+  ],
+  "additionalProperties": false
+}
+
+## work_create [function]
+Open work item (reviewPolicy: independent|self_verified).
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "workItemId": {
+      "type": "string"
+    },
+    "title": {
+      "type": "string"
+    },
+    "brief": {
+      "type": "string"
+    },
+    "reviewPolicy": {
+      "type": "string",
+      "enum": [
+        "independent",
+        "self_verified"
+      ]
+    }
+  },
+  "required": [
+    "workItemId",
+    "title",
+    "brief"
+  ]
+}
+
+## work_assign [function]
+Assign work item to specialist.
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "workItemId": {
+      "type": "string"
+    },
+    "runId": {
+      "type": "string"
+    },
+    "seatId": {
+      "type": "string"
+    },
+    "expectedVersion": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "workItemId",
+    "runId",
+    "seatId",
+    "expectedVersion"
+  ]
+}
+
+## work_review_assign [function]
+Assign non-author reviewer to evidence. slot: 2 and up adds a reviewer; every slot must approve.
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "workItemId": {
+      "type": "string"
+    },
+    "workRevision": {
+      "type": "integer"
+    },
+    "reviewerSeatId": {
+      "type": "string"
+    },
+    "evidenceId": {
+      "type": "string"
+    },
+    "digest": {
+      "type": "string"
+    },
+    "slot": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "workItemId",
+    "workRevision",
+    "reviewerSeatId",
+    "evidenceId",
+    "digest"
+  ]
+}
+
+## work_close [function]
+Close work item (independent review unless self_verified).
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "workItemId": {
+      "type": "string"
+    },
+    "expectedVersion": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "workItemId",
+    "expectedVersion"
+  ]
+}
+
+## mission_artifact_read [function]
+Read published artifact by SHA-256 (base64). path saves it there instead.
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "digest": {
+      "type": "string"
+    },
+    "path": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "digest"
+  ]
+}
+
+## mission_settle [function]
+Stage final briefing (results, decisions, artifact digests); end turn to send.
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "outcome": {
+      "type": "string",
+      "enum": [
+        "succeeded",
+        "partial",
+        "failed",
+        "cancelled"
+      ]
+    },
+    "outcome_summary": {
+      "type": "string",
+      "maxLength": 1024
+    },
+    "metrics_delta": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "goal_progress": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "risks_and_stalls": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "decisions_needed": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "strategic_fact_candidates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "candidateId": {
+            "type": "string"
+          },
+          "source_spans": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "sourceHome": {
+                  "type": "string"
+                },
+                "threadId": {
+                  "type": "string"
+                },
+                "entryId": {
+                  "type": "integer"
+                },
+                "entryDigest": {
+                  "type": "string"
+                },
+                "start": {
+                  "type": "integer"
+                },
+                "end": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "sourceHome",
+                "threadId",
+                "entryId",
+                "entryDigest",
+                "start",
+                "end"
+              ]
+            }
+          },
+          "audience": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "candidateId",
+          "source_spans",
+          "audience"
+        ]
+      }
+    },
+    "artifact_refs": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "changes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "number": {
+            "type": "integer"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "applied",
+              "skipped",
+              "blocked",
+              "failed"
+            ]
+          },
+          "detail": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "number",
+          "outcome",
+          "detail"
+        ]
+      }
+    }
+  },
+  "required": [
+    "outcome",
+    "outcome_summary",
+    "metrics_delta",
+    "goal_progress",
+    "risks_and_stalls",
+    "decisions_needed",
+    "strategic_fact_candidates",
+    "artifact_refs"
+  ]
+}
+
+## connector_read [function]
+Read bounded evidence from domain connector.
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "domain": {
+      "type": "string"
+    },
+    "query": {
+      "type": "string"
+    },
+    "limit": {
+      "type": "integer"
+    },
+    "after": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "domain"
+  ]
+}
+
+## connector_prepare [function]
+Prepare exact terms/quote/recipients; pass effectKey for handoff.
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "effectKey": {
+      "type": "string"
+    },
+    "domain": {
+      "type": "string"
+    },
+    "target": {
+      "type": "string"
+    },
+    "operation": {
+      "type": "string"
+    },
+    "body": {
+      "type": "string"
+    },
+    "recipients": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "required": [
+    "domain",
+    "target",
+    "operation",
+    "recipients",
+    "body"
+  ]
+}
+
+## connector_reconcile [function]
+Fetch destination receipt by effectKey.
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "domain": {
+      "type": "string"
+    },
+    "effectKey": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "domain",
+    "effectKey"
+  ]
+}
+
+## work_find [function]
+Find missions here and in the owner's other projects. No query lists the latest. work_message asks one.
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "query": {
+      "type": "string"
+    }
+  },
+  "required": []
+}
+
+## work_message [function]
+Ask another mission (missionId), or answer a question you received (askId). Answers arrive as messages. holds: whether the condition is true. withdraw: drop your own question.
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "missionId": {
+      "type": "string"
+    },
+    "askId": {
+      "type": "string"
+    },
+    "text": {
+      "type": "string"
+    },
+    "holds": {
+      "type": "boolean"
+    },
+    "withdraw": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "text"
+  ]
+}
+
+## mission_effect [function]
+Run ledgered effect (replays receipt if key exists).
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "run": {
+      "type": "string"
+    },
+    "effectKey": {
+      "type": "string"
+    },
+    "requestApproval": {
+      "type": "boolean",
+      "description": "Prompt owner with stored terms if approval required."
+    },
+    "action": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "op": {
+          "type": "string",
+          "enum": [
+            "workspace_status",
+            "git_commit",
+            "spend",
+            "send_message",
+            "disclose",
+            "operate",
+            "delete_resource"
+          ]
+        },
+        "recipient": {
+          "type": "string"
+        },
+        "amountMinor": {
+          "type": "integer"
+        },
+        "currency": {
+          "type": "string"
+        },
+        "orderDigest": {
+          "type": "string"
+        },
+        "connector": {
+          "type": "object",
+          "properties": {
+            "domain": {
+              "type": "string"
+            },
+            "operation": {
+              "type": "string"
+            },
+            "target": {
+              "type": "string"
+            },
+            "body": {
+              "type": "string"
+            },
+            "recipients": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "revision": {
+              "type": "string"
+            },
+            "merchant": {
+              "type": "string"
+            },
+            "amountMinor": {
+              "type": "integer"
+            },
+            "currency": {
+              "type": "string"
+            },
+            "fields": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "terms": {
+              "type": "string"
+            },
+            "expiresMs": {
+              "type": "integer"
+            }
+          },
+          "additionalProperties": false
+        },
+        "resource": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "bodyDigest": {
+          "type": "string"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "payloadDigest": {
+          "type": "string"
+        },
+        "tree": {
+          "type": "string"
+        },
+        "parent": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "branch": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "op"
+      ]
+    }
+  },
+  "required": [
+    "effectKey",
+    "action"
+  ]
+}
+
+## effect_receipts [function]
+List direct-run effect receipts.
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "run": {
+      "type": "string"
+    },
+    "after": {
+      "type": "integer"
+    }
+  },
+  "required": []
+}
+
+## history_search [function]
+Search dated sources in [sinceMs, untilMs) Unix ms. Empty query lists. PM/Chief: events=true for receipts on your own thread.
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "threadId": {
+      "type": "string"
+    },
+    "query": {
+      "type": "string"
+    },
+    "events": {
+      "type": "boolean"
+    },
+    "sinceMs": {
+      "type": "integer"
+    },
+    "untilMs": {
+      "type": "integer"
+    },
+    "beforeEntryId": {
+      "type": "integer"
+    },
+    "limit": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "threadId",
+    "query"
+  ]
+}
+
+## history_read [function]
+Read entry via quarantined reader.
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "threadId": {
+      "type": "string"
+    },
+    "entryId": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "threadId",
+    "entryId"
+  ]
+}

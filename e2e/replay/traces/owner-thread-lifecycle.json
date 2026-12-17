@@ -1,0 +1,333 @@
+{
+	"format": "hudson.ssp-trace/1",
+	"scenario": "owner-thread-lifecycle",
+	"description": "Create, read, rename, archive, unarchive and list a thread over the owner socket.",
+	"socket": "owner",
+	"frames": [
+		{
+			"dir": "c2s",
+			"atMs": 16,
+			"header": {
+				"t": "hello",
+				"protocol": 1,
+				"minor": 2,
+				"role": "client",
+				"auth": "<auth>",
+				"features": [],
+				"compression": [],
+				"calls": 64,
+				"limits": {
+					"message": 16777216,
+					"decoded": 67108864
+				},
+				"time": "<num>"
+			}
+		},
+		{
+			"dir": "s2c",
+			"atMs": 16,
+			"header": {
+				"t": "hello.ack",
+				"protocol": 1,
+				"minor": 2,
+				"features": [],
+				"compression": null,
+				"calls": 64,
+				"limits": {
+					"message": 16777216,
+					"decoded": 67108864
+				},
+				"epoch": "<epoch:1>",
+				"skewMs": "<num>",
+				"warnClock": false,
+				"tokenIssuanceAllowed": true,
+				"browserFrameBytes": true,
+				"daemonPrincipal": "<id:p:1>"
+			}
+		},
+		{
+			"dir": "c2s",
+			"atMs": 16,
+			"header": {
+				"t": "call",
+				"id": 1,
+				"method": "thread.create",
+				"params": {
+					"threadId": "<id:thr:1>",
+					"title": "Replay lifecycle"
+				},
+				"requestId": "<uuid:1>"
+			}
+		},
+		{
+			"dir": "s2c",
+			"atMs": 23,
+			"header": {
+				"t": "res",
+				"id": 1,
+				"ok": true,
+				"result": {
+					"threadId": "<id:thr:1>",
+					"hostId": "<id:host:1>",
+					"placementEpoch": 1,
+					"thread": {
+						"thread_id": "<id:thr:1>",
+						"account_id": null,
+						"project_id": null,
+						"staff_id": null,
+						"kind": "direct",
+						"lifecycle": "live",
+						"title": "Replay lifecycle",
+						"title_source": "user",
+						"role": "assistant",
+						"harness": "native",
+						"model_id": null,
+						"directory_path": "/private<home>/threads/<id:thr:1>",
+						"placement_state": "here",
+						"placement_epoch": 1,
+						"writer_epoch": 0,
+						"host_id": "<id:host:1>",
+						"moved_to_host_id": null,
+						"active_conversation_id": 1,
+						"last_entry_id": 0,
+						"pinned": 0,
+						"pin_order_key": null,
+						"summary_rev": 1,
+						"published_rev": 0,
+						"interactive_score": 0,
+						"crash_count": "<num>",
+						"crash_window_start_ms": null,
+						"retry_after_ms": null,
+						"summary_json": "{}",
+						"created_ms": "<num>",
+						"updated_ms": "<num>"
+					}
+				}
+			}
+		},
+		{
+			"dir": "c2s",
+			"atMs": 23,
+			"header": {
+				"t": "call",
+				"id": 2,
+				"method": "thread.get",
+				"params": {
+					"threadId": "<id:thr:1>"
+				},
+				"requestId": "<uuid:2>"
+			}
+		},
+		{
+			"dir": "s2c",
+			"atMs": 28,
+			"header": {
+				"t": "res",
+				"id": 2,
+				"ok": true,
+				"result": {
+					"thread": {
+						"thread_id": "<id:thr:1>",
+						"account_id": null,
+						"project_id": null,
+						"staff_id": null,
+						"kind": "direct",
+						"lifecycle": "live",
+						"title": "Replay lifecycle",
+						"title_source": "user",
+						"role": "assistant",
+						"harness": "native",
+						"model_id": null,
+						"directory_path": "/private<home>/threads/<id:thr:1>",
+						"placement_state": "here",
+						"placement_epoch": 1,
+						"writer_epoch": 0,
+						"host_id": "<id:host:1>",
+						"moved_to_host_id": null,
+						"active_conversation_id": 1,
+						"last_entry_id": 0,
+						"pinned": 0,
+						"pin_order_key": null,
+						"summary_rev": 1,
+						"published_rev": 0,
+						"interactive_score": 0,
+						"crash_count": "<num>",
+						"crash_window_start_ms": null,
+						"retry_after_ms": null,
+						"summary_json": "{}",
+						"created_ms": "<num>",
+						"updated_ms": "<num>"
+					},
+					"placement": {
+						"thread_id": "<id:thr:1>",
+						"account_id": null,
+						"host_id": "<id:host:1>",
+						"placement_epoch": 1,
+						"writer_epoch": 0,
+						"state": "settled",
+						"migration_id": null,
+						"peer_host_id": null,
+						"snapshot_digest": null,
+						"deadline_ms": null,
+						"arbiter_json": "{}",
+						"updated_ms": "<num>"
+					},
+					"activeRunner": null,
+					"pendingCount": "<num>",
+					"recovery": null
+				}
+			}
+		},
+		{
+			"dir": "c2s",
+			"atMs": 28,
+			"header": {
+				"t": "call",
+				"id": 3,
+				"method": "thread.rename",
+				"params": {
+					"threadId": "<id:thr:1>",
+					"title": "Replay lifecycle (renamed)"
+				},
+				"requestId": "<uuid:3>"
+			}
+		},
+		{
+			"dir": "s2c",
+			"atMs": 33,
+			"header": {
+				"t": "res",
+				"id": 3,
+				"ok": true,
+				"result": {
+					"threadId": "<id:thr:1>",
+					"title": "Replay lifecycle (renamed)"
+				}
+			}
+		},
+		{
+			"dir": "c2s",
+			"atMs": 33,
+			"header": {
+				"t": "call",
+				"id": 4,
+				"method": "thread.archive",
+				"params": {
+					"threadId": "<id:thr:1>"
+				},
+				"requestId": "<uuid:4>"
+			}
+		},
+		{
+			"dir": "s2c",
+			"atMs": 37,
+			"header": {
+				"t": "res",
+				"id": 4,
+				"ok": true,
+				"result": {
+					"threadId": "<id:thr:1>",
+					"lifecycle": "archived"
+				}
+			}
+		},
+		{
+			"dir": "c2s",
+			"atMs": 37,
+			"header": {
+				"t": "call",
+				"id": 5,
+				"method": "thread.unarchive",
+				"params": {
+					"threadId": "<id:thr:1>"
+				},
+				"requestId": "<uuid:5>"
+			}
+		},
+		{
+			"dir": "s2c",
+			"atMs": 42,
+			"header": {
+				"t": "res",
+				"id": 5,
+				"ok": true,
+				"result": {
+					"threadId": "<id:thr:1>",
+					"lifecycle": "live"
+				}
+			}
+		},
+		{
+			"dir": "c2s",
+			"atMs": 42,
+			"header": {
+				"t": "call",
+				"id": 6,
+				"method": "thread.list",
+				"params": {},
+				"requestId": "<uuid:6>"
+			}
+		},
+		{
+			"dir": "s2c",
+			"atMs": 46,
+			"header": {
+				"t": "res",
+				"id": 6,
+				"ok": true,
+				"result": {
+					"threads": [
+						{
+							"threadId": "<id:thr:1>",
+							"hostId": "<id:host:1>",
+							"rev": 4,
+							"title": "Replay lifecycle (renamed)",
+							"titleSource": "user",
+							"kind": "thread",
+							"workKind": "general",
+							"access": {
+								"level": "unknown",
+								"additions": []
+							},
+							"lifecycle": "live",
+							"placement": {
+								"state": "here",
+								"arbiter": "settled",
+								"epoch": 1
+							},
+							"residency": "unknown",
+							"activity": {
+								"kind": "idle"
+							},
+							"attention": {
+								"approvals": 0,
+								"questions": 0,
+								"planReviews": 0,
+								"secrets": 0,
+								"decisions": 0,
+								"oldestPendingAt": null,
+								"nextInteractionId": null
+							},
+							"container": {
+								"kind": "ordinary"
+							},
+							"createdAt": "<num>",
+							"lastInputAt": null,
+							"lastActivityAt": "<num>",
+							"latestRun": null,
+							"lastVisitedAt": "<num>",
+							"queued": 0,
+							"activeConversation": "1",
+							"head": null,
+							"pinnedAt": null,
+							"pinOrderKey": null,
+							"snoozedUntil": null,
+							"settledAt": null
+						}
+					],
+					"nextCursor": null
+				}
+			}
+		}
+	]
+}

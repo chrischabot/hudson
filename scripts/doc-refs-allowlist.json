@@ -1,0 +1,46 @@
+{
+	"snapshots": [
+		{
+			"prefix": "docs/effect-redesign/00-references/",
+			"scope": "all",
+			"reason": "Verbatim captures of Effect-TS/ui main at 9a74c8278e18 (READMEs, LLMS.md, skills). Their relative links resolve against the upstream repository layout, not this one, and the captures must stay byte-identical to upstream."
+		},
+		{
+			"prefix": "docs/effect-redesign/",
+			"scope": "outside",
+			"reason": "The redesign blueprint suite was written on 1 December 2026 against the legacy Hudson tree it maps (React apps, pi packages, .reference/ checkouts). Its source links, paths and scripts name files in that tree, which this repository replaced rather than kept. Links between the blueprint documents themselves are still checked."
+		}
+	],
+	"entries": [
+		{
+			"path": "docs/completion-ledger.md",
+			"kind": "path",
+			"ref": "packages/host/src/kv-fallback.ts",
+			"reason": "Records that wave W4 deliberately deleted this file and banned it in scripts/check.ts; the path is meant not to exist."
+		},
+		{
+			"path": "docs/completion-ledger.md",
+			"kind": "path",
+			"ref": "scripts/kv-fallback-baseline.json",
+			"reason": "Records that wave W4 deliberately deleted this file and banned it in scripts/check.ts; the path is meant not to exist."
+		},
+		{
+			"path": "docs/executive-agent-stack/01-blueprint.md",
+			"kind": "line",
+			"ref": "apps/cli/src/runner-maint.ts:1480-1488",
+			"reason": "Dated baseline audit that cites the line range where it found the gap; the file has since been split into modules, and the finding stays as the audit recorded it."
+		},
+		{
+			"path": "docs/executive-agent-stack/01-blueprint.md",
+			"kind": "line",
+			"ref": "packages/runner/src/scheduler.ts:1781-1825",
+			"reason": "Dated baseline audit that cites the line range where it found the gap; the file has since been split into modules, and the finding stays as the audit recorded it."
+		},
+		{
+			"path": "packages/agent/prompt/CHANGELOG.md",
+			"kind": "path",
+			"ref": "assets/agent/",
+			"reason": "Changelog entry recording the removal of the unreferenced assets/agent/ mirror; the path is meant not to exist."
+		}
+	]
+}

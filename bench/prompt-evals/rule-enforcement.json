@@ -1,0 +1,126 @@
+{
+	"source": "AGENTS.md",
+	"rules": [
+		{
+			"rule": 1,
+			"title": "Zero Legacy Compatibility Tax & Pure `@hudson/*` Naming.",
+			"enforcers": [
+				{
+					"file": "scripts/check.ts",
+					"anchor": "function checkRuleAsts(",
+					"coverage": "full",
+					"note": "service keys must be literal @hudson/<package>/<ServiceName>; pi/chord/shadcn banned in package names, exported classes and types, service keys and CREATE TABLE names"
+				}
+			]
+		},
+		{
+			"rule": 2,
+			"title": "Effect v4 & Effect UI Only.",
+			"enforcers": [
+				{
+					"file": "biome.json",
+					"anchor": "\"noRestrictedImports\"",
+					"coverage": "full",
+					"note": "every banned import in the rule is a restricted path or pattern; run by bun run lint"
+				}
+			]
+		},
+		{
+			"rule": 3,
+			"title": "Strictly Lazy High-Value SDKs & Engines.",
+			"enforcers": [
+				{
+					"file": "packages/inference/test/inference-invariants.test.ts",
+					"anchor": "S4 lazy SDK loading",
+					"coverage": "partial",
+					"note": "provider SDKs load lazily inside @hudson/inference"
+				},
+				{
+					"file": "packages/inference/test/inference-invariants.test.ts",
+					"anchor": "ambient key refusal",
+					"coverage": "partial",
+					"note": "zero ambient API keys"
+				},
+				{
+					"file": "scripts/bench-gate.ts",
+					"anchor": "waterfall.forbiddenBeforeS4Count",
+					"coverage": "partial",
+					"note": "W1 runner boot must load no openai/quickjs/photon/react module before S4"
+				},
+				{
+					"file": "scripts/check.ts",
+					"anchor": "(Rule 3)",
+					"coverage": "full",
+					"note": "LLM SDKs only inside packages/inference via dynamic import(); heavy engines only via dynamic import() in src"
+				}
+			]
+		},
+		{
+			"rule": 4,
+			"title": "No Comments in Code.",
+			"enforcers": [
+				{
+					"file": "scripts/check.ts",
+					"anchor": "function checkComments(",
+					"coverage": "full",
+					"note": "AST comment scan over packages, apps, e2e, bench and scripts"
+				}
+			]
+		},
+		{
+			"rule": 5,
+			"title": "No Unit Tests.",
+			"enforcers": [
+				{
+					"file": "scripts/check.ts",
+					"anchor": "test must import via public entrypoint",
+					"coverage": "partial",
+					"note": "package tests may not import ../src internals"
+				},
+				{
+					"file": "e2e/gaps/repo-guards.test.ts",
+					"anchor": "GAP-P3-12: package/app tests use public entrypoints only",
+					"coverage": "partial",
+					"note": "public entrypoints and e2e SQLite fixture allowlist"
+				},
+				{
+					"file": "scripts/check.ts",
+					"anchor": "(Rule 5)",
+					"coverage": "partial",
+					"note": "mock.module of @hudson/* or relative modules is rejected"
+				}
+			],
+			"gaps": "Assertions on private state are not detected mechanically."
+		},
+		{
+			"rule": 6,
+			"title": "Strict Inward DAG.",
+			"enforcers": [
+				{
+					"file": "scripts/check.ts",
+					"anchor": "const ALLOWED_WORKSPACE_IMPORTS",
+					"coverage": "full",
+					"note": "direct import allowlist per package and app"
+				}
+			]
+		},
+		{
+			"rule": 7,
+			"title": "Full Production Depth.",
+			"enforcers": [
+				{
+					"file": "scripts/check.ts",
+					"anchor": "function checkComments(",
+					"coverage": "partial",
+					"note": "TODO comments fail as forbidden comments"
+				},
+				{
+					"file": "scripts/check.ts",
+					"anchor": "(Rule 7)",
+					"coverage": "full",
+					"note": "not-implemented, TODO/FIXME/XXX string markers, stub return values and notImplemented helpers are rejected"
+				}
+			]
+		}
+	]
+}

@@ -1,0 +1,32 @@
+{
+	"name": "@hudson/elements",
+	"private": true,
+	"type": "module",
+	"sideEffects": false,
+	"exports": {
+		".": "./src/index.ts",
+		"./ui-spec-view": "./src/ui-spec-view.ts",
+		"./*": "./src/*.ts"
+	},
+	"dependencies": {
+		"@effect/ui": "workspace:*",
+		"@hudson/shared": "workspace:*",
+		"@hudson/ui": "workspace:*",
+		"@modelcontextprotocol/ext-apps": "catalog:",
+		"@pierre/diffs": "catalog:",
+		"@xterm/addon-fit": "catalog:",
+		"@xterm/addon-search": "catalog:",
+		"@xterm/addon-web-links": "catalog:",
+		"@xterm/addon-webgl": "catalog:",
+		"@xterm/xterm": "catalog:",
+		"dompurify": "catalog:",
+		"effect": "catalog:",
+		"katex": "catalog:",
+		"mermaid": "catalog:",
+		"pdfjs-dist": "catalog:",
+		"shiki": "catalog:"
+	},
+	"devDependencies": {
+		"happy-dom": "catalog:"
+	}
+}

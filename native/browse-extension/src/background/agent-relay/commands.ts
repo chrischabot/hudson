@@ -1,0 +1,396 @@
+// Copied from https://github.com/anomalyco/browse/blob/ce5578e8bbd2e62b0016293ceb02c0202fd78053/src/background/agent-relay/commands.ts
+// Licence: MIT. Copyright (c) 2025 opencode.
+// Modified by the Hudson authors.
+import {
+	isJsonObject,
+	pageStatusFromJson,
+	parseExtensionCommand,
+	type ExtensionCommand,
+	type JsonObject,
+	type PageStatus,
+} from "../../agent-relay/protocol";
+import {
+	MUTE_TABS_KEY,
+	muteTabs,
+	type AgentRelayUpdate,
+	type RelayAutoUpdate,
+	type RelayOverrides,
+} from "../../shared/protocol";
+import { AgentGroups } from "./groups";
+import { AgentWindow } from "./window";
+import { DebuggerHub } from "../debugger-hub";
+import { HandoffNotice } from "../handoff-notice";
+import { PageScripts } from "../page-scripts";
+import { TabCleanup } from "../tab-cleanup";
+import { ToolbarNotice } from "../toolbar-notice";
+import { UserSettings } from "../user-settings";
+import {
+	ATTACHED_TITLE,
+	MAX_MESSAGE,
+	number,
+	relayAutoUpdate,
+	serialize,
+	sessionName,
+	sleep,
+	SLOW_CDP,
+	text,
+	TIMED_OUT,
+	withTimeout,
+	type AgentBadge,
+	type AgentRelayLog,
+} from "./wire";
+
+const CREATE_BUDGET_MS = 12_000;
+const LOADING_WAIT_MS = 10_000;
+const TAB_GET_SLICE_MS = 250;
+async function waitUntilLoaded(tabId: number, log: AgentRelayLog, deadline: number) {
+	const untilDeadline = Math.min(Date.now() + LOADING_WAIT_MS, deadline);
+	while (Date.now() < untilDeadline) {
+		const tab = await withTimeout(
+			chrome.tabs.get(tabId).catch(() => undefined),
+			Math.min(TAB_GET_SLICE_MS, untilDeadline - Date.now()),
+		);
+		if (tab === TIMED_OUT) continue;
+		if (!tab || tab.status !== "loading") return;
+		await sleep(100);
+	}
+	log.add("tabs.create.loadingTimeout", { tabId });
+}
+
+export function createRelayCommands(deps: {
+	readonly log: AgentRelayLog;
+	readonly cdp: { count: number; errors: number };
+	readonly relayTabs: Set<number>;
+	readonly pageStatuses: Map<number, PageStatus>;
+	readonly badges: Map<number, AgentBadge>;
+	readonly currentSocket: () => WebSocket | undefined;
+	readonly notify: () => void;
+	readonly badgesChanged: () => void;
+	readonly forget: (tabId: number) => void;
+	readonly reload: () => void;
+	readonly setRelayInfo: (info: {
+		readonly overrides: RelayOverrides | undefined;
+		readonly autoUpdate: RelayAutoUpdate | undefined;
+		readonly browser: { id: string; name: string } | undefined;
+	}) => void;
+	readonly setUpdateNotice: (notice: AgentRelayUpdate | undefined) => void;
+	readonly sendCommand: (params: JsonObject | undefined) => Promise<JsonObject>;
+	readonly group: (
+		tabId: number,
+		sessionId: string | undefined,
+		current: WebSocket,
+	) => Promise<number>;
+	readonly ungroup: (
+		tabId: number,
+		options?: { finished?: boolean; released?: boolean },
+	) => Promise<void>;
+	readonly consumeCanceledUngroup: (tabId: number) => boolean;
+}) {
+	const pageDeliveries = new Map<number, Promise<void>>();
+
+	const deliverPageStatus = (tabId: number): Promise<void> => {
+		const run = (pageDeliveries.get(tabId) ?? Promise.resolve()).then(async () => {
+			const page = deps.pageStatuses.get(tabId);
+			if (!page) {
+				await HandoffNotice.clear(tabId);
+				await chrome.tabs
+					.sendMessage(tabId, { action: "page-status.clear" })
+					.catch(() => undefined);
+				return;
+			}
+			await HandoffNotice.sync(tabId, page, sessionName);
+			if (deps.pageStatuses.get(tabId) !== page) return;
+			await PageScripts.send(tabId, {
+				action: "page-status.set",
+				status: HandoffNotice.forPage(tabId, page),
+			});
+		});
+		const settled = run.catch(() => undefined);
+		pageDeliveries.set(tabId, settled);
+		void settled.then(() => {
+			if (pageDeliveries.get(tabId) === settled) pageDeliveries.delete(tabId);
+		});
+		return run;
+	};
+
+	const run = async (command: ExtensionCommand, current: WebSocket): Promise<JsonObject> => {
+		const params = command.params;
+		switch (command.method) {
+			case "ping":
+				if (typeof chrome.runtime.getPlatformInfo === "function") {
+					await chrome.runtime.getPlatformInfo().catch(() => undefined);
+				}
+				return {};
+			case "debugger.attach": {
+				const tabId = number(params, "tabId");
+				TabCleanup.touch(tabId);
+				const clicked = ToolbarNotice.take(tabId);
+				try {
+					await DebuggerHub.attach(tabId);
+				} catch (error) {
+					if (clicked) void ToolbarNotice.failed(tabId, error);
+					throw error;
+				}
+				if (clicked) void ToolbarNotice.clear(tabId);
+				deps.relayTabs.add(tabId);
+				deps.notify();
+				return {};
+			}
+			case "debugger.detach": {
+				const tabId = number(params, "tabId");
+				deps.forget(tabId);
+				await DebuggerHub.detach(tabId);
+				if (params?.release !== true) await deps.ungroup(tabId, { finished: true });
+				return {};
+			}
+			case "debugger.sendCommand":
+				TabCleanup.touch(number(params, "tabId"));
+				return deps.sendCommand(params);
+			case "tabs.create": {
+				const url = typeof params?.url === "string" ? params.url : "about:blank";
+				const active = params?.active === true;
+				const keepOpen = params?.keepOpen === true;
+				deps.log.add("tabs.create.start", { blank: url === "about:blank", active });
+				const deadline = Date.now() + CREATE_BUDGET_MS;
+				const creating = await TabCleanup.beginCreate(url, keepOpen);
+				const muted =
+					muteTabs((await chrome.storage.local.get(MUTE_TABS_KEY))[MUTE_TABS_KEY]) === "on";
+				const opened = await AgentWindow.open(url, {
+					active,
+					...(AgentWindow.isPlacement(params?.window) ? { override: params.window } : {}),
+					...(Array.isArray(params?.follow)
+						? { follow: params.follow.filter((id): id is number => typeof id === "number") }
+						: {}),
+					...(typeof params?.beside === "number" ? { beside: params.beside } : {}),
+					...(params?.newWindow === true ? { newWindow: true } : {}),
+				}).catch(async (error: unknown) => {
+					await withTimeout(TabCleanup.endCreate(creating), deadline - Date.now());
+					throw error;
+				});
+				const tab = opened.tab;
+				if (tab.id === undefined) {
+					void TabCleanup.endCreate(creating);
+					throw new Error("Created tab has no id");
+				}
+				deps.log.add("tabs.create.window", {
+					tabId: tab.id,
+					windowId: tab.windowId,
+					created: opened.created,
+					rule: opened.rule,
+					lastFocused: opened.lastFocused,
+					normalWindows: opened.normalWindows,
+				});
+				TabCleanup.track(tab.id, { keepOpen });
+				void chrome.tabs
+					.update(tab.id, { autoDiscardable: false, ...(muted ? { muted: true } : {}) })
+					.catch(() => undefined);
+				await withTimeout(TabCleanup.endCreate(creating), deadline - Date.now());
+				if (url === "about:blank") await waitUntilLoaded(tab.id, deps.log, deadline);
+				return {
+					tabId: tab.id,
+					windowId: tab.windowId,
+					rule: opened.rule,
+					...(opened.windows ? { windows: [...opened.windows] } : {}),
+				};
+			}
+			case "tabs.windows":
+				return {
+					windows: await AgentWindow.windowsOf(
+						Array.isArray(params?.tabIds)
+							? params.tabIds.filter((id): id is number => typeof id === "number")
+							: [],
+					),
+				};
+			case "tabs.remove":
+				await TabCleanup.closeAgentTab(number(params, "tabId"));
+				return {};
+			case "tabs.keepOpen":
+				TabCleanup.keepOpen(number(params, "tabId"), params?.keepOpen === true);
+				return {};
+			case "tabs.group":
+				return {
+					groupId: await deps.group(
+						number(params, "tabId"),
+						typeof params?.sessionId === "string" ? params.sessionId : undefined,
+						current,
+					),
+				};
+			case "tabs.ungroup": {
+				const tabId = number(params, "tabId");
+				if (deps.consumeCanceledUngroup(tabId)) return {};
+				await deps.ungroup(tabId);
+				return {};
+			}
+			case "action.setAttached": {
+				const tabId = number(params, "tabId");
+				if (params?.attached === true)
+					deps.badges.set(tabId, { text: "ON", title: ATTACHED_TITLE });
+				if (params?.attached !== true) deps.badges.delete(tabId);
+				deps.badgesChanged();
+				return {};
+			}
+			case "action.setBadge": {
+				const tabId = number(params, "tabId");
+				const value = typeof params?.text === "string" ? params.text : "";
+				if (!value) deps.badges.delete(tabId);
+				if (value)
+					deps.badges.set(tabId, {
+						text: value,
+						...(value === "ON"
+							? { title: ATTACHED_TITLE }
+							: typeof params?.title === "string"
+								? { title: params.title }
+								: {}),
+					});
+				deps.badgesChanged();
+				return {};
+			}
+			case "pageStatus.set": {
+				const tabId = number(params, "tabId");
+				const page = pageStatusFromJson(params?.status);
+				if (!page) throw new Error("Invalid page status");
+				const wasWaiting = deps.pageStatuses.get(tabId)?.state === "waiting";
+				deps.pageStatuses.set(tabId, page);
+				TabCleanup.touch(tabId);
+				deps.notify();
+				if (page.state === "waiting") void AgentGroups.expandTab(tabId);
+				else if (wasWaiting) void AgentGroups.settleTab(tabId);
+				await deliverPageStatus(tabId);
+				return {};
+			}
+			case "pageStatus.clear": {
+				const tabId = number(params, "tabId");
+				const wasWaiting = deps.pageStatuses.get(tabId)?.state === "waiting";
+				deps.pageStatuses.delete(tabId);
+				if (wasWaiting) void AgentGroups.settleTab(tabId);
+				deps.notify();
+				await deliverPageStatus(tabId);
+				return {};
+			}
+			case "runtime.reload":
+				deps.log.add("runtime.reload");
+				deps.reload();
+				return {};
+			case "tabs.cleanup": {
+				const minutes =
+					typeof params?.idleMinutes === "number" ? Math.max(0, params.idleMinutes) : undefined;
+				const own = isJsonObject(params?.own) ? params.own : undefined;
+				const ownMinutes =
+					typeof own?.idleMinutes === "number" ? Math.max(0, own.idleMinutes) : undefined;
+				const closed = await TabCleanup.cleanup({
+					...(minutes === undefined ? {} : { minutes }),
+					...(own
+						? {
+								own: {
+									tabIds: Array.isArray(own.tabIds)
+										? own.tabIds.filter((id) => typeof id === "number")
+										: [],
+									...(ownMinutes === undefined ? {} : { minutes: ownMinutes }),
+								},
+							}
+						: {}),
+				});
+				return {
+					closed: closed.map((tab) => ({
+						tabId: tab.tabId,
+						title: tab.title,
+						idleMinutes: tab.idleMinutes,
+					})),
+				};
+			}
+			case "relay.settings": {
+				const fixed = isJsonObject(params?.overrides) ? params.overrides : {};
+				const next: RelayOverrides = {
+					...(fixed.agentWindow === "current" || fixed.agentWindow === "separate"
+						? { agentWindow: fixed.agentWindow }
+						: {}),
+					...(fixed.humanInput === "on" || fixed.humanInput === "off"
+						? { humanInput: fixed.humanInput }
+						: {}),
+				};
+				const named = isJsonObject(params?.browser) ? params.browser : undefined;
+				deps.setRelayInfo({
+					overrides: Object.keys(next).length ? next : undefined,
+					autoUpdate: relayAutoUpdate(params?.autoUpdate),
+					browser:
+						typeof named?.id === "string" && typeof named.name === "string"
+							? { id: named.id, name: named.name }
+							: undefined,
+				});
+				deps.notify();
+				return {};
+			}
+			case "settings.get":
+				return UserSettings.read();
+			case "settings.set":
+				return UserSettings.write(isJsonObject(params?.values) ? params.values : undefined);
+			case "update.notice": {
+				const summary =
+					typeof params?.summary === "string" ? params.summary.slice(0, 200) : undefined;
+				const command =
+					typeof params?.command === "string" ? params.command.slice(0, 1000) : undefined;
+				deps.setUpdateNotice(summary && command ? { summary, command } : undefined);
+				deps.notify();
+				return {};
+			}
+		}
+	};
+
+	const handle = async (current: WebSocket, data: string) => {
+		const command = (() => {
+			let parsed: unknown;
+			try {
+				parsed = JSON.parse(data);
+				return parseExtensionCommand(parsed);
+			} catch (error) {
+				deps.log.add("command.invalid", { error: text(error), bytes: data.length });
+				current.send(
+					JSON.stringify({ method: "log", params: { level: "error", message: text(error) } }),
+				);
+				if (isJsonObject(parsed) && typeof parsed.id === "number") {
+					current.send(JSON.stringify({ id: parsed.id, error: text(error) }));
+				}
+				return undefined;
+			}
+		})();
+		if (!command) return;
+		const begin = performance.now();
+		const reply = await run(command, current).then(
+			(result) => ({ id: command.id, result }),
+			(error: unknown) => ({ id: command.id, error: text(error) }),
+		);
+		const ms = Math.round(performance.now() - begin);
+		const failed = "error" in reply;
+		const cdpMethod =
+			command.method === "debugger.sendCommand" ? command.params?.method : undefined;
+		if (cdpMethod !== undefined) {
+			deps.cdp.count++;
+			if (failed) deps.cdp.errors++;
+		}
+		if ((command.method !== "ping" && cdpMethod === undefined) || failed || ms >= SLOW_CDP)
+			deps.log.add("command", {
+				method: command.method,
+				cdp: typeof cdpMethod === "string" ? cdpMethod : undefined,
+				id: command.id,
+				tabId: typeof command.params?.tabId === "number" ? command.params.tabId : undefined,
+				ms,
+				ok: !failed,
+				error: failed ? reply.error : undefined,
+			});
+		if (deps.currentSocket() !== current || current.readyState !== WebSocket.OPEN) return;
+		const serialized = serialize(reply);
+		if (serialized === undefined) {
+			deps.log.add("command.tooLarge", { method: command.method, id: command.id });
+			current.send(
+				JSON.stringify({
+					id: command.id,
+					error: `Result too large to send (the limit is ${Math.floor(MAX_MESSAGE / 1048576)} MB). Request less data, for example a viewport screenshot instead of a full page.`,
+				}),
+			);
+			return;
+		}
+		current.send(serialized);
+	};
+
+	return { handle };
+}

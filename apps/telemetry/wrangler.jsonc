@@ -1,0 +1,15 @@
+{
+	"name": "hudson-telemetry",
+	"main": "src/main.ts",
+	"compatibility_date": "2026-11-17",
+	"observability": { "enabled": false },
+	"triggers": { "crons": ["0 0 * * *"] },
+	"r2_buckets": [{ "binding": "RELEASES", "bucket_name": "hudson-releases" }],
+	"d1_databases": [
+		{
+			"binding": "COUNTS",
+			"database_name": "hudson-product-counts",
+			"migrations_dir": "migrations"
+		}
+	]
+}

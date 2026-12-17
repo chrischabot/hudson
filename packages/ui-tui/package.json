@@ -1,0 +1,21 @@
+{
+	"name": "@hudson/ui-tui",
+	"private": true,
+	"type": "module",
+	"sideEffects": false,
+	"exports": {
+		".": "./src/index.ts",
+		"./*": "./src/*.ts"
+	},
+	"dependencies": {
+		"@effect/ui": "workspace:*",
+		"@effect/ui-opentui": "workspace:*",
+		"@hudson/client": "workspace:*",
+		"@hudson/platform": "workspace:*",
+		"@hudson/protocol": "workspace:*",
+		"@hudson/shared": "workspace:*",
+		"@hudson/ui-logic": "workspace:*",
+		"@opentui/core": "catalog:",
+		"effect": "catalog:"
+	}
+}

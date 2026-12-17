@@ -1,0 +1,84 @@
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+
+ARG TARGETARCH
+
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
+RUN apt-get update \
+	&& DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+		bubblewrap \
+		build-essential \
+		ca-certificates \
+		curl \
+		git \
+		less \
+		openjdk-21-jre-headless \
+		pkg-config \
+		procps \
+		unzip \
+	&& rm -rf /var/lib/apt/lists/*
+
+ARG RUSTUP_VERSION=1.29.3
+ARG RUST_TOOLCHAIN=1.100.0
+ARG CARGO_GC_VERSION=0.2.0
+ENV RUSTUP_HOME=/usr/local/rustup \
+	CARGO_HOME=/usr/local/cargo \
+	PATH=/usr/local/cargo/bin:$PATH
+
+RUN case "${TARGETARCH}" in \
+		amd64) triple=x86_64-unknown-linux-gnu; sum=b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55 ;; \
+		arm64) triple=aarch64-unknown-linux-gnu; sum=9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282 ;; \
+		*) echo "unsupported TARGETARCH ${TARGETARCH}" >&2; exit 1 ;; \
+	esac \
+	&& curl -fsSLo /tmp/rustup-init "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/${triple}/rustup-init" \
+	&& echo "${sum}  /tmp/rustup-init" | sha256sum -c - \
+	&& chmod +x /tmp/rustup-init \
+	&& /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain "${RUST_TOOLCHAIN}" -c clippy -c rustfmt \
+	&& rm /tmp/rustup-init \
+	&& cargo install --locked cargo-gc --version "${CARGO_GC_VERSION}" \
+	&& rm -rf "${CARGO_HOME}/registry" "${CARGO_HOME}/git" \
+	&& mkdir -p "${CARGO_HOME}/registry" \
+	&& chmod -R a+w "${RUSTUP_HOME}" "${CARGO_HOME}"
+
+ARG TLA_TOOLS_VERSION=1.7.4
+ARG TLA_TOOLS_SHA256=936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
+ENV TLA2TOOLS_JAR=/opt/tlaplus/tla2tools.jar
+
+RUN mkdir -p /opt/tlaplus \
+	&& curl -fsSLo "${TLA2TOOLS_JAR}" "https://github.com/tlaplus/tlaplus/releases/download/v${TLA_TOOLS_VERSION}/tla2tools.jar" \
+	&& echo "${TLA_TOOLS_SHA256}  ${TLA2TOOLS_JAR}" | sha256sum -c - \
+	&& printf '#!/bin/sh\nexec java -XX:+UseParallelGC -cp "%s" tlc2.TLC "$@"\n' "${TLA2TOOLS_JAR}" > /usr/local/bin/tlc \
+	&& chmod 0755 /usr/local/bin/tlc
+
+RUN groupadd --gid 1000 dev \
+	&& useradd --uid 1000 --gid 1000 --create-home --shell /bin/bash dev \
+	&& mkdir -p /workspace /home/dev/.bun/install/cache \
+	&& chown dev:dev /workspace \
+	&& chown -R dev:dev /home/dev /usr/local/cargo/registry
+
+COPY --chmod=0755 .devcontainer/entrypoint.sh /usr/local/bin/hh-dev-entrypoint
+
+COPY .bun-version /tmp/.bun-version
+ARG BUN_VERSION=
+RUN version="${BUN_VERSION:-$(tr -d '[:space:]' < /tmp/.bun-version)}" \
+	&& case "${TARGETARCH}" in \
+		amd64) asset=bun-linux-x64-baseline ;; \
+		arm64) asset=bun-linux-aarch64 ;; \
+		*) echo "unsupported TARGETARCH ${TARGETARCH}" >&2; exit 1 ;; \
+	esac \
+	&& base="https://github.com/oven-sh/bun/releases/download/bun-v${version}" \
+	&& mkdir /tmp/bun \
+	&& cd /tmp/bun \
+	&& { curl -fsSLO "${base}/SHASUMS256.txt" || { echo "Bun ${version} (from .bun-version) has no published release at ${base}" >&2; exit 1; }; } \
+	&& curl -fsSLO "${base}/${asset}.zip" \
+	&& grep " ${asset}.zip\$" SHASUMS256.txt | sha256sum -c - \
+	&& unzip -q "${asset}.zip" \
+	&& install -m 0755 "${asset}/bun" /usr/local/bin/bun \
+	&& ln -s bun /usr/local/bin/bunx \
+	&& cd / \
+	&& rm -rf /tmp/bun /tmp/.bun-version \
+	&& test "$(bun --version)" = "${version}"
+
+WORKDIR /workspace
+ENTRYPOINT ["/usr/local/bin/hh-dev-entrypoint"]
+CMD ["sleep", "infinity"]

@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en" data-surface="mobile">
+	<head>
+		<meta charset="utf-8" />
+		<meta
+			http-equiv="Content-Security-Policy"
+			content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data: https:; font-src 'self'; media-src 'self' blob:; connect-src https: wss:; frame-src https: blob:; form-action 'none'; base-uri 'none'"
+		/>
+		<meta
+			name="viewport"
+			content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"
+		/>
+		<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+		<meta name="theme-color" content="#191919" media="(prefers-color-scheme: dark)" />
+		<meta name="apple-mobile-web-app-capable" content="yes" />
+		<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+		<meta name="format-detection" content="telephone=no" />
+		<link rel="stylesheet" href="/src/theme.css" />
+		<title>Hudson</title>
+		<style>
+			:root {
+				--hudson-safe-area-top: env(safe-area-inset-top, 0px);
+				--hudson-safe-area-right: env(safe-area-inset-right, 0px);
+				--hudson-safe-area-bottom: env(safe-area-inset-bottom, 0px);
+				--hudson-safe-area-left: env(safe-area-inset-left, 0px);
+				--hudson-keyboard-inset: 0px;
+			}
+
+			html,
+			body {
+				margin: 0;
+				padding: 0;
+				width: 100%;
+				height: 100%;
+				overflow: hidden;
+				overscroll-behavior: none;
+				-webkit-tap-highlight-color: transparent;
+				-webkit-text-size-adjust: 100%;
+				touch-action: manipulation;
+			}
+
+			button,
+			a,
+			[role="button"] {
+				-webkit-tap-highlight-color: transparent;
+				-webkit-touch-callout: none;
+				-webkit-user-select: none;
+				user-select: none;
+			}
+
+			#root {
+				width: 100%;
+				height: 100dvh;
+				box-sizing: border-box;
+				padding-top: var(--hudson-safe-area-top);
+				padding-right: var(--hudson-safe-area-right);
+				padding-bottom: calc(var(--hudson-safe-area-bottom) + var(--hudson-keyboard-inset));
+				padding-left: var(--hudson-safe-area-left);
+			}
+		</style>
+	</head>
+	<body>
+		<div id="root"></div>
+		<script type="module" src="./src/main.ts"></script>
+	</body>
+</html>

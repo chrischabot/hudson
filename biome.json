@@ -1,0 +1,84 @@
+{
+	"$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+	"root": true,
+	"vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true, "defaultBranch": "main" },
+	"files": {
+		"ignoreUnknown": true,
+		"includes": [
+			"**",
+			"!!**/node_modules",
+			"!!**/vendor",
+			"!!**/dist",
+			"!!**/out",
+			"!!**/.scratch",
+			"!!native/browse",
+			"!!docs",
+			"!!packages/agent/prompt",
+			"!!packages/agent/skills",
+			"!!native/browse-extension",
+			"!!plans",
+			"!!AGENTS.md"
+		]
+	},
+	"formatter": {
+		"enabled": true,
+		"indentStyle": "tab",
+		"indentWidth": 2,
+		"lineWidth": 100,
+		"lineEnding": "lf"
+	},
+	"javascript": {
+		"formatter": {
+			"quoteStyle": "double",
+			"semicolons": "always",
+			"trailingCommas": "all",
+			"arrowParentheses": "always"
+		}
+	},
+	"linter": {
+		"enabled": true,
+		"rules": {
+			"preset": "recommended",
+			"suspicious": {
+				"noExplicitAny": "error",
+				"noImportCycles": "error",
+				"noFocusedTests": "error",
+				"noSkippedTests": "error"
+			},
+			"correctness": {
+				"noUnusedVariables": "error",
+				"noUnusedImports": "error"
+			},
+			"style": {
+				"noRestrictedImports": {
+					"level": "error",
+					"options": {
+						"paths": {
+							"react": "Hudson-Hawk is 100% Effect UI; React is forbidden.",
+							"react-dom": "Hudson-Hawk is 100% Effect UI; React DOM is forbidden.",
+							"zod": "Use Effect Schema via @hudson/protocol/schema.",
+							"typebox": "Use Effect Schema via @hudson/protocol/schema.",
+							"zustand": "Use Effect UI atoms and @hudson/client services.",
+							"streamdown": "Use @hudson/elements incremental Markdown.",
+							"lucide-react": "Use @hudson/ui/icons static SVG definitions.",
+							"react-resizable-panels": "Use @hudson/ui SplitPanel.",
+							"react-hook-form": "Use @effect/ui Validation and Form.",
+							"class-variance-authority": "Use Tailwind v4 data-slot/data-variant CSS.",
+							"input-otp": "Use native @hudson/ui inputs."
+						},
+						"patterns": [
+							{ "group": ["@base-ui/*"], "message": "Use @effect/ui-kit through @hudson/ui." },
+							{ "group": ["@shadcn/*"], "message": "Use @hudson/ui native components." },
+							{ "group": ["@radix-ui/*"], "message": "Use @effect/ui-kit through @hudson/ui." },
+							{ "group": ["@tanstack/*"], "message": "Use @hudson/client and @effect/ui." },
+							{
+								"group": ["@earendil-works/*"],
+								"message": "Hudson-Hawk owns its native @hudson/* engine."
+							}
+						]
+					}
+				}
+			}
+		}
+	}
+}

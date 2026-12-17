@@ -1,0 +1,11 @@
+diff --git a/dist/sandbox/sandbox-manager.js b/dist/sandbox/sandbox-manager.js
+--- a/dist/sandbox/sandbox-manager.js
++++ b/dist/sandbox/sandbox-manager.js
+@@ -2860,6 +2860,7 @@
+     // Wait for all servers to close
+     await Promise.all(closePromises);
+     // Clear references
++    config = undefined;
+     muxProxyServer = undefined;
+     httpProxyServer = undefined;
+     proxyAuthToken = undefined;

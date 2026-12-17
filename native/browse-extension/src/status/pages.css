@@ -1,0 +1,274 @@
+/*
+ * Copied from https://github.com/anomalyco/browse/blob/ce5578e8bbd2e62b0016293ceb02c0202fd78053/src/status/pages.css
+ * Licence: MIT. Copyright (c) 2025 opencode.
+ * Modified by the Hudson authors.
+ */
+@layer properties, theme, base, components, utilities;
+@import "@opencode/ui/styles/tokens";
+
+:root {
+	--font-family-sans:
+		-apple-system, BlinkMacSystemFont, "Inter Variable", ui-sans-serif, system-ui, "Segoe UI",
+		sans-serif;
+	--font-family-heading: var(--font-family-sans);
+	--font-family-mono: "Geist Mono Variable", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+	--v2-grey-50: #ffffff;
+	--v2-grey-100: #ffffff;
+	--v2-grey-200: #f8f8f8;
+	--v2-grey-300: #ececec;
+	--v2-grey-400: #dedede;
+	--v2-grey-500: #a3a3a3;
+	--v2-grey-600: #767676;
+	--v2-grey-700: #595959;
+	--v2-grey-800: #3d3d3d;
+	--v2-grey-900: #262626;
+	--v2-grey-1000: #252525;
+	--v2-grey-1100: #191919;
+	--v2-grey-1200: #141414;
+}
+
+[data-color-scheme="light"] {
+	--v2-background-bg-base: #ffffff;
+	--v2-background-bg-deep: #ececec;
+	--v2-background-bg-layer-01: #f8f8f8;
+	--v2-background-bg-button-neutral: #ffffff;
+	--v2-background-bg-accent: #185eaa;
+	--v2-text-text-accent: #185eaa;
+	--v2-text-text-accent-hover: #164d88;
+	--v2-icon-icon-accent: #185eaa;
+	--v2-border-border-focus: #185eaa;
+	--v2-state-fg-warning: #805400;
+	--v2-state-bg-warning: #fff5d8;
+	--v2-state-border-warning: #d9bf7a;
+	--v2-state-fg-success: #28613c;
+	--hudson-brass: #805400;
+}
+
+[data-color-scheme="dark"] {
+	--v2-background-bg-base: #191919;
+	--v2-background-bg-deep: #141414;
+	--v2-background-bg-layer-01: #252525;
+	--v2-background-bg-layer-02: #262626;
+	--v2-background-bg-accent: #185eaa;
+	--v2-text-text-accent: #8ebeff;
+	--v2-text-text-accent-hover: #a1caff;
+	--v2-icon-icon-accent: #8ebeff;
+	--v2-border-border-focus: #8ebeff;
+	--v2-state-fg-warning: #f0c674;
+	--v2-state-bg-warning: #382f1f;
+	--v2-state-border-warning: #665632;
+	--v2-state-fg-success: #90c79f;
+	--hudson-brass: #f0c674;
+}
+
+@layer base {
+	*,
+	::before,
+	::after {
+		box-sizing: border-box;
+		margin: 0;
+		padding: 0;
+		border: 0 solid;
+	}
+
+	html {
+		background: var(--v2-background-bg-base);
+		color: var(--v2-text-text-base);
+		font-family: var(--font-family-sans);
+		font-size: 14px;
+		line-height: 1.5;
+		-webkit-font-smoothing: antialiased;
+	}
+
+	body {
+		margin: 0;
+	}
+
+	h1,
+	h2,
+	p,
+	ol,
+	ul {
+		margin: 0;
+	}
+
+	button {
+		font: inherit;
+	}
+}
+
+code {
+	font-family: var(--font-family-mono);
+	font-size: 12.5px;
+	color: var(--v2-text-text-base);
+}
+
+p code,
+.hint code,
+.note code,
+.tips code {
+	padding: 1px 4px;
+	border-radius: 4px;
+	background: var(--v2-background-bg-layer-01);
+}
+
+.sr-only {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip: rect(0 0 0 0);
+	white-space: nowrap;
+}
+
+.brand {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px;
+	padding-bottom: 12px;
+	border-bottom: 1px solid color-mix(in srgb, var(--hudson-brass) 35%, transparent);
+}
+
+.brand-name {
+	font-family: var(--font-family-heading);
+	font-size: 17px;
+	font-weight: 400;
+	letter-spacing: -0.015em;
+}
+
+.brand-page {
+	color: var(--v2-text-text-muted);
+	font-size: 15px;
+}
+
+.brand-page::before {
+	content: "/";
+	margin-right: 8px;
+	color: var(--v2-text-text-faint);
+}
+
+.brand-end {
+	margin-left: auto;
+	min-width: 0;
+}
+
+.link {
+	color: var(--v2-text-text-accent);
+	text-decoration: none;
+	font-weight: 500;
+}
+
+@media (hover: hover) and (pointer: fine) {
+	.link:hover {
+		color: var(--v2-text-text-accent-hover);
+		text-decoration: underline;
+	}
+}
+
+.hint {
+	color: var(--v2-text-text-faint);
+	font-size: 13px;
+}
+
+.note {
+	color: var(--v2-text-text-muted);
+	font-size: 13px;
+}
+
+.note[data-tone="ok"] {
+	color: var(--v2-state-fg-success);
+}
+
+.note[data-tone="warn"] {
+	padding: 8px 10px;
+	border: 1px solid var(--v2-state-border-warning);
+	border-radius: 8px;
+	background: var(--v2-state-bg-warning);
+	color: var(--v2-state-fg-warning);
+}
+
+.copy-box {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-height: 40px;
+	padding: 4px 4px 4px 12px;
+	border: 1px solid var(--v2-border-border-base);
+	border-radius: 8px;
+	background: var(--v2-background-bg-deep);
+}
+
+.copy-box code {
+	flex: 1;
+	line-height: 20px;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+
+.inline-form {
+	display: flex;
+	align-items: flex-end;
+	gap: 8px;
+}
+
+.inline-form > [data-component="text-input-v2"],
+.inline-form > .grow {
+	flex: 1;
+	min-width: 0;
+}
+
+.relay-form {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
+
+.hr {
+	height: 1px;
+	margin: 0 16px;
+	background: linear-gradient(
+		transparent 0.25px,
+		var(--v2-border-border-strong) 0.25px,
+		var(--v2-border-border-strong) 0.75px,
+		transparent 0.75px
+	);
+}
+
+.relay-fields > *,
+.inline-form [data-component="text-input-v2"] {
+	min-width: 0;
+}
+
+.relay-fields [data-component="text-input-v2"],
+.inline-form [data-component="text-input-v2"] {
+	width: 100%;
+}
+
+.relay-fields {
+	display: grid;
+	grid-template-columns: 3fr 2fr;
+	gap: 10px;
+}
+
+@media (max-width: 480px) {
+	.relay-fields {
+		grid-template-columns: 1fr;
+	}
+}
+
+@media (max-width: 480px) {
+	.inline-form {
+		flex-wrap: wrap;
+	}
+	.inline-form > [data-component="text-input-v2"],
+	.inline-form > .grow {
+		flex-basis: 100%;
+	}
+}

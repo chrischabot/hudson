@@ -1,0 +1,190 @@
+{
+	"version": 2,
+	"platform": "linux",
+	"arch": "arm64",
+	"generatedAt": "2026-12-09T10:01:45.448Z",
+	"bun": "1.4.5+a7733435c",
+	"host": {
+		"cpus": 10,
+		"cpuModel": "unknown",
+		"memoryBytes": 33671630848
+	},
+	"calibration": {
+		"cpuMs": 18.5369,
+		"commitMs": 84.3322
+	},
+	"runs": 3,
+	"timeFactor": 2,
+	"memoryFactor": 1.5,
+	"benches": {
+		"w1-startup": {
+			"waterfall.s1FirstPartyModules.max": {
+				"kind": "count",
+				"max": 8,
+				"measured": 8
+			},
+			"waterfall.s1VendorModules.max": {
+				"kind": "count",
+				"max": 164,
+				"measured": 164
+			},
+			"waterfall.s3DynamicEvalModules.max": {
+				"kind": "count",
+				"max": 217,
+				"measured": 217
+			},
+			"waterfall.s3WorkspaceModules.max": {
+				"kind": "count",
+				"max": 38,
+				"measured": 38
+			},
+			"waterfall.s3WallMs.p95": {
+				"kind": "time",
+				"max": 142.722,
+				"measured": 71.361
+			},
+			"waterfall.s3CpuMs.p95": {
+				"kind": "time",
+				"max": 169.226,
+				"measured": 84.613
+			},
+			"waterfall.s4WallMs.p95": {
+				"kind": "time",
+				"max": 264.944,
+				"measured": 132.472
+			},
+			"waterfall.s3RssBytes.p95": {
+				"kind": "memory",
+				"max": 119451648,
+				"measured": 79634432
+			},
+			"waterfall.s5RssBytes.p95": {
+				"kind": "memory",
+				"max": 161648640,
+				"measured": 107765760
+			}
+		},
+		"w2-subscribers": {
+			"slowPeerIsolation.rows[subscribers=1].baselineP99Us": {
+				"kind": "time",
+				"max": 1216.26,
+				"measured": 608.129
+			},
+			"slowPeerIsolation.rows[subscribers=10].baselineP99Us": {
+				"kind": "time",
+				"max": 1822.09,
+				"measured": 911.046
+			},
+			"slowPeerIsolation.rows[subscribers=50].baselineP99Us": {
+				"kind": "time",
+				"max": 3575.77,
+				"measured": 1787.886
+			},
+			"slowPeerIsolation.rows[subscribers=50].withSlowPeerP99Us": {
+				"kind": "time",
+				"max": 3610.19,
+				"measured": 1805.094
+			}
+		},
+		"w4-integrated": {
+			"burst.elapsedMs": {
+				"kind": "time",
+				"max": 17.5493,
+				"measured": 8.774658203125
+			},
+			"serialDeliveryAck.p50Ms": {
+				"kind": "time",
+				"max": 1.93126,
+				"measured": 0.96563
+			},
+			"serialDeliveryAck.p99Ms": {
+				"kind": "time",
+				"max": 5.10395,
+				"measured": 2.551973
+			}
+		},
+		"w6-preflight": {
+			"fixture1_unflagged_5000.p99Us": {
+				"kind": "time",
+				"max": 1.25,
+				"measured": 0.625
+			},
+			"fixture2_mixed_2000.toolP99Us": {
+				"kind": "time",
+				"max": 1.666,
+				"measured": 0.833
+			},
+			"fixture2_mixed_2000.shellP99Us": {
+				"kind": "time",
+				"max": 82,
+				"measured": 41
+			}
+		},
+		"w7-browse": {
+			"liveView.coalescing.delivered": {
+				"kind": "count",
+				"max": 2,
+				"measured": 2
+			},
+			"liveView.binary.wireBytesAvg": {
+				"kind": "count",
+				"max": 24785,
+				"measured": 24785
+			},
+			"liveView.binary.p95Ms": {
+				"kind": "time",
+				"max": 0.038,
+				"measured": 0.019
+			},
+			"pageFact.p95Ms": {
+				"kind": "time",
+				"max": 0.006,
+				"measured": 0.003
+			},
+			"computerBridge.addedOverhead.p50Ms": {
+				"kind": "time",
+				"max": 3.601,
+				"measured": 1.8005
+			}
+		},
+		"w8-full": {
+			"durationMs": {
+				"kind": "time",
+				"max": 969.702,
+				"measured": 484.850812
+			}
+		},
+		"unix-framing": {
+			"results[cell=64 B x 1].throughputFramesPerSec": {
+				"kind": "throughput",
+				"min": 105127,
+				"measured": 210254
+			},
+			"results[cell=10 KiB x 1].throughputFramesPerSec": {
+				"kind": "throughput",
+				"min": 46214,
+				"measured": 92428
+			},
+			"results[cell=10 KiB x 16].throughputFramesPerSec": {
+				"kind": "throughput",
+				"min": 89696,
+				"measured": 179392
+			},
+			"results[cell=64 B x 16].throughputFramesPerSec": {
+				"kind": "throughput",
+				"min": 685027,
+				"measured": 1370054
+			},
+			"results[cell=64 B x 1].p95Us": {
+				"kind": "time",
+				"max": 12.5,
+				"measured": 6.25
+			},
+			"results[cell=10 KiB x 16].p95Us": {
+				"kind": "time",
+				"max": 608.76,
+				"measured": 304.38
+			}
+		}
+	}
+}

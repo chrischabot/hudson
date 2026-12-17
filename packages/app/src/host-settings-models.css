@@ -1,0 +1,109 @@
+[data-slot="model-account"],
+[data-slot="model-choice"],
+[data-slot="model-role"] > summary {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	min-height: 44px;
+}
+[data-slot="model-account"] > span {
+	display: grid;
+	margin-inline-end: auto;
+}
+[data-slot="model-account"] :is(small, a) {
+	font: 400 13px / 20px var(--font-sans);
+	color: var(--muted-foreground);
+}
+[data-slot="model-roles"] {
+	display: grid;
+	border-block: 1px solid var(--border);
+}
+[data-slot="model-role"] + [data-slot="model-role"] {
+	border-top: 1px solid var(--border);
+}
+[data-slot="model-role"] > summary {
+	cursor: pointer;
+	list-style: none;
+}
+[data-slot="model-role"] > summary::after {
+	content: "›";
+	color: var(--muted-foreground);
+}
+[data-slot="model-role"][open] > summary::after {
+	rotate: 90deg;
+}
+[data-slot="model-role"] > summary > strong {
+	flex: 1;
+	font-weight: 500;
+}
+[data-slot="model-role"] > summary > span,
+[data-slot="model-role"] p,
+[data-slot="model-extras"] p {
+	margin: 0;
+	color: var(--muted-foreground);
+}
+[data-slot="model-role"] > div {
+	display: grid;
+	justify-items: start;
+	gap: 4px;
+	padding-bottom: 14px;
+}
+[data-slot="model-choice"] {
+	width: 100%;
+	justify-content: space-between;
+}
+[data-slot="model-choice"] > select {
+	min-height: 32px;
+	max-width: 60%;
+	padding: 4px 10px;
+	border: 1px solid var(--input);
+	border-radius: 6px;
+	background: var(--background);
+	color: var(--foreground);
+	font: inherit;
+}
+[data-slot="model-choice"] > input {
+	width: 260px;
+	max-width: 60%;
+}
+[data-slot="model-agents"] {
+	display: grid;
+	justify-items: start;
+	gap: 12px;
+}
+[data-slot="model-agents"] > [data-slot="model-roles"] {
+	width: 100%;
+}
+[data-slot="model-agents"] p {
+	margin: 0;
+	color: var(--muted-foreground);
+}
+[data-slot="model-agents"] small {
+	margin-inline-start: 8px;
+	color: var(--muted-foreground);
+}
+[data-slot="model-agents"] form {
+	display: grid;
+	justify-items: start;
+	gap: 8px;
+	width: 100%;
+}
+[data-slot="model-agents"] form [data-slot="setting-row"] {
+	width: 100%;
+}
+[data-slot="agent-add"] {
+	width: 100%;
+}
+[data-slot="agent-add"] > summary {
+	width: fit-content;
+	cursor: pointer;
+	font-weight: 500;
+}
+[data-slot="agent-add"][open] > summary {
+	margin-bottom: 10px;
+}
+@media (pointer: coarse) {
+	[data-slot="model-choice"] > select {
+		min-height: 44px;
+	}
+}

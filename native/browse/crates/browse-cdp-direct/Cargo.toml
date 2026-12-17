@@ -1,0 +1,25 @@
+[package]
+name = "browse-cdp-direct"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+async-trait.workspace = true
+browse-cdp.workspace = true
+browse-core.workspace = true
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-tungstenite = { version = "0.27", default-features = false, features = ["handshake", "connect"] }
+url = "2"
+zeroize.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+browse-page.workspace = true

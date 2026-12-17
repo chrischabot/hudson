@@ -1,0 +1,469 @@
+Hudson Ring 6A verification on macOS arm64
+
+W1 measures fresh processes using the normal OS filesystem cache. The source and compiled samples, percentiles and shipping artifact digest are in ring-6a-w1.json. W8 uses two mounted desktop renderers in separate happy-dom documents and a CLI subprocess. The offline smoke stages a compiled Hudson daemon, ripgrep, functional browse and askpass fixtures, and executable WASM fixtures.
+
+$ bunx biome check apps/cli packages/ui-tui
+Checked 23 files in 385ms. No fixes applied.
+Exit status 0
+
+$ bun scripts/check.ts
+packages/project/src/chief.ts:236:17 lint/style/useTemplate  FIXABLE  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  i Template literals are preferred over string concatenation.
+  
+    234 │ 	}
+    235 │ 	if (input.calendarHighlights.length > 0) {
+  > 236 │ 		sections.push("Calendar:\n" + input.calendarHighlights.map((c) => `- ${c}`).join("\n"));
+        │ 		              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    237 │ 	}
+    238 │ 	if (input.mailTriageHighlights.length > 0) {
+  
+  i Template literals are easier to read than a chain of + operators and quotes, and they avoid mistakes with spaces and escaped quotes.
+  
+  i Unsafe fix: Use a template literal.
+  
+    234 234 │     }
+    235 235 │     if (input.calendarHighlights.length > 0) {
+    236     │ - → → sections.push("Calendar:\n"·+·input.calendarHighlights.map((c)·=>·`-·${c}`).join("\n"));
+        236 │ + → → sections.push(`Calendar:\n${input.calendarHighlights.map((c)·=>·`-·${c}`).join("\n")}`);
+    237 237 │     }
+    238 238 │     if (input.mailTriageHighlights.length > 0) {
+  
+
+packages/project/src/chief.ts:239:17 lint/style/useTemplate  FIXABLE  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  i Template literals are preferred over string concatenation.
+  
+    237 │ 	}
+    238 │ 	if (input.mailTriageHighlights.length > 0) {
+  > 239 │ 		sections.push("Mail:\n" + input.mailTriageHighlights.map((m) => `- ${m}`).join("\n"));
+        │ 		              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    240 │ 	}
+    241 │ 	if (input.errandResults.length > 0) {
+  
+  i Template literals are easier to read than a chain of + operators and quotes, and they avoid mistakes with spaces and escaped quotes.
+  
+  i Unsafe fix: Use a template literal.
+  
+    237 237 │     }
+    238 238 │     if (input.mailTriageHighlights.length > 0) {
+    239     │ - → → sections.push("Mail:\n"·+·input.mailTriageHighlights.map((m)·=>·`-·${m}`).join("\n"));
+        239 │ + → → sections.push(`Mail:\n${input.mailTriageHighlights.map((m)·=>·`-·${m}`).join("\n")}`);
+    240 240 │     }
+    241 241 │     if (input.errandResults.length > 0) {
+  
+
+packages/project/src/chief.ts:242:17 lint/style/useTemplate  FIXABLE  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  i Template literals are preferred over string concatenation.
+  
+    240 │ 	}
+    241 │ 	if (input.errandResults.length > 0) {
+  > 242 │ 		sections.push("Errands:\n" + input.errandResults.map((e) => `- ${e}`).join("\n"));
+        │ 		              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    243 │ 	}
+    244 │ 	if (input.openLoops.length > 0) {
+  
+  i Template literals are easier to read than a chain of + operators and quotes, and they avoid mistakes with spaces and escaped quotes.
+  
+  i Unsafe fix: Use a template literal.
+  
+    240 240 │     }
+    241 241 │     if (input.errandResults.length > 0) {
+    242     │ - → → sections.push("Errands:\n"·+·input.errandResults.map((e)·=>·`-·${e}`).join("\n"));
+        242 │ + → → sections.push(`Errands:\n${input.errandResults.map((e)·=>·`-·${e}`).join("\n")}`);
+    243 243 │     }
+    244 244 │     if (input.openLoops.length > 0) {
+  
+
+packages/project/src/chief.ts:245:17 lint/style/useTemplate  FIXABLE  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  i Template literals are preferred over string concatenation.
+  
+    243 │ 	}
+    244 │ 	if (input.openLoops.length > 0) {
+  > 245 │ 		sections.push("Open loops:\n" + input.openLoops.map((l) => `- ${l}`).join("\n"));
+        │ 		              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    246 │ 	}
+    247 │ 	if (input.safeDreamNotes.length > 0) {
+  
+  i Template literals are easier to read than a chain of + operators and quotes, and they avoid mistakes with spaces and escaped quotes.
+  
+  i Unsafe fix: Use a template literal.
+  
+    243 243 │     }
+    244 244 │     if (input.openLoops.length > 0) {
+    245     │ - → → sections.push("Open·loops:\n"·+·input.openLoops.map((l)·=>·`-·${l}`).join("\n"));
+        245 │ + → → sections.push(`Open·loops:\n${input.openLoops.map((l)·=>·`-·${l}`).join("\n")}`);
+    246 246 │     }
+    247 247 │     if (input.safeDreamNotes.length > 0) {
+  
+
+packages/project/src/chief.ts:248:17 lint/style/useTemplate  FIXABLE  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  i Template literals are preferred over string concatenation.
+  
+    246 │ 	}
+    247 │ 	if (input.safeDreamNotes.length > 0) {
+  > 248 │ 		sections.push("Memory notes:\n" + input.safeDreamNotes.map((n) => `- ${n}`).join("\n"));
+        │ 		              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    249 │ 	}
+    250 │ 	const body = sections.join("\n\n");
+  
+  i Template literals are easier to read than a chain of + operators and quotes, and they avoid mistakes with spaces and escaped quotes.
+  
+  i Unsafe fix: Use a template literal.
+  
+    246 246 │     }
+    247 247 │     if (input.safeDreamNotes.length > 0) {
+    248     │ - → → sections.push("Memory·notes:\n"·+·input.safeDreamNotes.map((n)·=>·`-·${n}`).join("\n"));
+        248 │ + → → sections.push(`Memory·notes:\n${input.safeDreamNotes.map((n)·=>·`-·${n}`).join("\n")}`);
+    249 249 │     }
+    250 250 │     const body = sections.join("\n\n");
+  
+
+packages/project/src/account.ts:319:19 lint/style/noNonNullAssertion ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  ! Forbidden non-null assertion.
+  
+    317 │ 							nowMs,
+    318 │ 						);
+  > 319 │ 						const row = tx.get<RawDirectoryRow>(
+        │ 						            ^^^^^^^^^^^^^^^^^^^^^^^^
+  > 320 │ 							"SELECT * FROM account_directory WHERE project_id = ?",
+  > 321 │ 							input.projectId,
+  > 322 │ 						)!;
+        │ 						^^
+    323 │ 						const record = toDirectoryRecord(row);
+    324 │ 						tx.run(
+  
+  i A non-null assertion tells TypeScript to ignore a possible null or undefined value. If the value is missing at runtime, the code fails with an error that the compiler could not catch.
+  
+  i Check that the value is defined before using it, for example with an if statement or optional chaining, instead of asserting it.
+  
+
+packages/project/src/account.ts:456:8 lint/style/noNonNullAssertion ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  ! Forbidden non-null assertion.
+  
+    454 │ 						);
+    455 │ 						const updated = toDirectoryRecord(
+  > 456 │ 							tx.get<RawDirectoryRow>(
+        │ 							^^^^^^^^^^^^^^^^^^^^^^^^
+  > 457 │ 								"SELECT * FROM account_directory WHERE project_id = ?",
+  > 458 │ 								row.project_id,
+  > 459 │ 							)!,
+        │ 							^^
+    460 │ 						);
+    461 │ 						tx.run(
+  
+  i A non-null assertion tells TypeScript to ignore a possible null or undefined value. If the value is missing at runtime, the code fails with an error that the compiler could not catch.
+  
+  i Check that the value is defined before using it, for example with an if statement or optional chaining, instead of asserting it.
+  
+
+packages/project/src/account.ts:557:7 lint/style/noNonNullAssertion ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  ! Forbidden non-null assertion.
+  
+    555 │ 					);
+    556 │ 					const updated = toDirectoryRecord(
+  > 557 │ 						tx.get<RawDirectoryRow>(
+        │ 						^^^^^^^^^^^^^^^^^^^^^^^^
+  > 558 │ 							"SELECT * FROM account_directory WHERE project_id = ?",
+  > 559 │ 							row.project_id,
+  > 560 │ 						)!,
+        │ 						^^
+    561 │ 					);
+    562 │ 					return { applied: true, record: updated };
+  
+  i A non-null assertion tells TypeScript to ignore a possible null or undefined value. If the value is missing at runtime, the code fails with an error that the compiler could not catch.
+  
+  i Check that the value is defined before using it, for example with an if statement or optional chaining, instead of asserting it.
+  
+
+packages/project/src/chief.ts:96:15 lint/style/noNonNullAssertion ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  ! Forbidden non-null assertion.
+  
+     94 │ 			nowMs,
+     95 │ 		);
+   > 96 │ 		const row = tx.get<{
+        │ 		            ^^^^^^^^
+   > 97 │ 			readonly errand_id: string;
+         ...
+  > 103 │ 			readonly completion_receipt_json: string | null;
+  > 104 │ 		}>("SELECT * FROM chief_errands WHERE errand_id = ?", spec.errandId)!;
+        │ 		^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    105 │ 		return {
+    106 │ 			errandId: row.errand_id,
+  
+  i A non-null assertion tells TypeScript to ignore a possible null or undefined value. If the value is missing at runtime, the code fails with an error that the compiler could not catch.
+  
+  i Check that the value is defined before using it, for example with an if statement or optional chaining, instead of asserting it.
+  
+
+packages/project/src/duties.ts:119:9 lint/style/noNonNullAssertion ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  ! Forbidden non-null assertion.
+  
+    117 │ 		input.nowMs,
+    118 │ 	);
+  > 119 │ 	return tx.get<DutyRow>("SELECT * FROM duties WHERE id = ?", input.id)!;
+        │ 	       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    120 │ }
+    121 │ 
+  
+  i A non-null assertion tells TypeScript to ignore a possible null or undefined value. If the value is missing at runtime, the code fails with an error that the compiler could not catch.
+  
+  i Check that the value is defined before using it, for example with an if statement or optional chaining, instead of asserting it.
+  
+
+packages/project/src/duties.ts:159:9 lint/style/noNonNullAssertion ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  ! Forbidden non-null assertion.
+  
+    157 │ 		input.nowMs,
+    158 │ 	);
+  > 159 │ 	return tx.get<DutyRunRow>("SELECT * FROM duty_runs WHERE id = ?", input.runId)!;
+        │ 	       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    160 │ }
+    161 │ 
+  
+  i A non-null assertion tells TypeScript to ignore a possible null or undefined value. If the value is missing at runtime, the code fails with an error that the compiler could not catch.
+  
+  i Check that the value is defined before using it, for example with an if statement or optional chaining, instead of asserting it.
+  
+
+packages/project/src/duties.ts:183:9 lint/style/noNonNullAssertion ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  ! Forbidden non-null assertion.
+  
+    181 │ 		runId,
+    182 │ 	);
+  > 183 │ 	return tx.get<DutyRunRow>("SELECT * FROM duty_runs WHERE id = ?", runId)!;
+        │ 	       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    184 │ }
+    185 │ 
+  
+  i A non-null assertion tells TypeScript to ignore a possible null or undefined value. If the value is missing at runtime, the code fails with an error that the compiler could not catch.
+  
+  i Check that the value is defined before using it, for example with an if statement or optional chaining, instead of asserting it.
+  
+
+packages/project/src/duties.ts:208:18 lint/style/noNonNullAssertion ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  ! Forbidden non-null assertion.
+  
+    206 │ 		runId,
+    207 │ 	);
+  > 208 │ 	const updated = tx.get<DutyRunRow>("SELECT * FROM duty_runs WHERE id = ?", runId)!;
+        │ 	                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    209 │ 	const action =
+    210 │ 		nextRung === 1 ? "retry_rung_1" : nextRung === 2 ? "retry_rung_2" : "wake_manager_rung_3";
+  
+  i A non-null assertion tells TypeScript to ignore a possible null or undefined value. If the value is missing at runtime, the code fails with an error that the compiler could not catch.
+  
+  i Check that the value is defined before using it, for example with an if statement or optional chaining, instead of asserting it.
+  
+
+packages/project/src/duties.ts:252:9 lint/style/noNonNullAssertion ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  ! Forbidden non-null assertion.
+  
+    250 │ 		input.runId,
+    251 │ 	);
+  > 252 │ 	return tx.get<DutyRunRow>("SELECT * FROM duty_runs WHERE id = ?", input.runId)!;
+        │ 	       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    253 │ }
+    254 │ 
+  
+  i A non-null assertion tells TypeScript to ignore a possible null or undefined value. If the value is missing at runtime, the code fails with an error that the compiler could not catch.
+  
+  i Check that the value is defined before using it, for example with an if statement or optional chaining, instead of asserting it.
+  
+
+packages/project/src/move.ts:906:35 lint/style/noNonNullAssertion ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  ! Forbidden non-null assertion.
+  
+    904 │ 						>[];
+    905 │ 						if (rows.length === 0) continue;
+  > 906 │ 						const columns = Object.keys(rows[0]!);
+        │ 						                            ^^^^^^^^
+    907 │ 						const placeholders = columns.map(() => "?").join(", ");
+    908 │ 						const insertSql = `INSERT INTO ${table}(${columns.join(", ")}) VALUES(${placeholders})`;
+  
+  i A non-null assertion tells TypeScript to ignore a possible null or undefined value. If the value is missing at runtime, the code fails with an error that the compiler could not catch.
+  
+  i Check that the value is defined before using it, for example with an if statement or optional chaining, instead of asserting it.
+  
+
+packages/project/src/projection.ts:137:16 lint/style/noNonNullAssertion ━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  ! Forbidden non-null assertion.
+  
+    135 │ 	const itemBudget = Math.max(128, maxBytes - continuationReserve);
+    136 │ 
+  > 137 │ 	const first = slice[0]!;
+        │ 	              ^^^^^^^^^
+    138 │ 	const firstBytes = utf8Encoder.encode(canonicalJson(first.payload));
+    139 │ 	if (firstBytes.byteLength > itemBudget) {
+  
+  i A non-null assertion tells TypeScript to ignore a possible null or undefined value. If the value is missing at runtime, the code fails with an error that the compiler could not catch.
+  
+  i Check that the value is defined before using it, for example with an if statement or optional chaining, instead of asserting it.
+  
+
+packages/project/src/projection.ts:221:24 lint/style/noNonNullAssertion  FIXABLE  ━━━━━━━━━━━━━━━━━━
+
+  ! Forbidden non-null assertion.
+  
+    219 │ 	}
+    220 │ 	const sorted = [...fragments].sort((a, b) => a.fragmentIndex - b.fragmentIndex);
+  > 221 │ 	const expectedTotal = sorted[0]!.totalFragments;
+        │ 	                      ^^^^^^^^^^
+    222 │ 	const recordId = sorted[0]!.recordId;
+    223 │ 	const expectedDigest = sorted[0]!.fragmentDigest;
+  
+  i A non-null assertion tells TypeScript to ignore a possible null or undefined value. If the value is missing at runtime, the code fails with an error that the compiler could not catch.
+  
+  i Check that the value is defined before using it, for example with an if statement or optional chaining, instead of asserting it.
+  
+  i Unsafe fix: Replace with optional chain operator ?. This operator includes runtime checks, so it is safer than the compile-only non-null assertion operator
+  
+    219 219 │     }
+    220 220 │     const sorted = [...fragments].sort((a, b) => a.fragmentIndex - b.fragmentIndex);
+    221     │ - → const·expectedTotal·=·sorted[0]!.totalFragments;
+        221 │ + → const·expectedTotal·=·sorted[0]?.totalFragments;
+    222 222 │     const recordId = sorted[0]!.recordId;
+    223 223 │     const expectedDigest = sorted[0]!.fragmentDigest;
+  
+
+packages/project/src/projection.ts:222:19 lint/style/noNonNullAssertion  FIXABLE  ━━━━━━━━━━━━━━━━━━
+
+  ! Forbidden non-null assertion.
+  
+    220 │ 	const sorted = [...fragments].sort((a, b) => a.fragmentIndex - b.fragmentIndex);
+    221 │ 	const expectedTotal = sorted[0]!.totalFragments;
+  > 222 │ 	const recordId = sorted[0]!.recordId;
+        │ 	                 ^^^^^^^^^^
+    223 │ 	const expectedDigest = sorted[0]!.fragmentDigest;
+    224 │ 	if (sorted.length !== expectedTotal) {
+  
+  i A non-null assertion tells TypeScript to ignore a possible null or undefined value. If the value is missing at runtime, the code fails with an error that the compiler could not catch.
+  
+  i Check that the value is defined before using it, for example with an if statement or optional chaining, instead of asserting it.
+  
+  i Unsafe fix: Replace with optional chain operator ?. This operator includes runtime checks, so it is safer than the compile-only non-null assertion operator
+  
+    220 220 │     const sorted = [...fragments].sort((a, b) => a.fragmentIndex - b.fragmentIndex);
+    221 221 │     const expectedTotal = sorted[0]!.totalFragments;
+    222     │ - → const·recordId·=·sorted[0]!.recordId;
+        222 │ + → const·recordId·=·sorted[0]?.recordId;
+    223 223 │     const expectedDigest = sorted[0]!.fragmentDigest;
+    224 224 │     if (sorted.length !== expectedTotal) {
+  
+
+packages/project/src/projection.ts:223:25 lint/style/noNonNullAssertion  FIXABLE  ━━━━━━━━━━━━━━━━━━
+
+  ! Forbidden non-null assertion.
+  
+    221 │ 	const expectedTotal = sorted[0]!.totalFragments;
+    222 │ 	const recordId = sorted[0]!.recordId;
+  > 223 │ 	const expectedDigest = sorted[0]!.fragmentDigest;
+        │ 	                       ^^^^^^^^^^
+    224 │ 	if (sorted.length !== expectedTotal) {
+    225 │ 		throw new RefusalSignal("invalid_sequence", {
+  
+  i A non-null assertion tells TypeScript to ignore a possible null or undefined value. If the value is missing at runtime, the code fails with an error that the compiler could not catch.
+  
+  i Check that the value is defined before using it, for example with an if statement or optional chaining, instead of asserting it.
+  
+  i Unsafe fix: Replace with optional chain operator ?. This operator includes runtime checks, so it is safer than the compile-only non-null assertion operator
+  
+    221 221 │     const expectedTotal = sorted[0]!.totalFragments;
+    222 222 │     const recordId = sorted[0]!.recordId;
+    223     │ - → const·expectedDigest·=·sorted[0]!.fragmentDigest;
+        223 │ + → const·expectedDigest·=·sorted[0]?.fragmentDigest;
+    224 224 │     if (sorted.length !== expectedTotal) {
+    225 225 │       throw new RefusalSignal("invalid_sequence", {
+  
+
+packages/project/src/projection.ts:230:7 lint/style/noNonNullAssertion  FIXABLE  ━━━━━━━━━━━━━━━━━━━
+
+  ! Forbidden non-null assertion.
+  
+    228 │ 	}
+    229 │ 	for (let i = 0; i < sorted.length; i++) {
+  > 230 │ 		if (sorted[i]!.fragmentIndex !== i || sorted[i]!.recordId !== recordId) {
+        │ 		    ^^^^^^^^^^
+    231 │ 			throw new RefusalSignal("invalid_sequence", {
+    232 │ 				detail: "Missing or mismatched fragment index.",
+  
+  i A non-null assertion tells TypeScript to ignore a possible null or undefined value. If the value is missing at runtime, the code fails with an error that the compiler could not catch.
+  
+  i Check that the value is defined before using it, for example with an if statement or optional chaining, instead of asserting it.
+  
+  i Unsafe fix: Replace with optional chain operator ?. This operator includes runtime checks, so it is safer than the compile-only non-null assertion operator
+  
+    228 228 │     }
+    229 229 │     for (let i = 0; i < sorted.length; i++) {
+    230     │ - → → if·(sorted[i]!.fragmentIndex·!==·i·||·sorted[i]!.recordId·!==·recordId)·{
+        230 │ + → → if·(sorted[i]?.fragmentIndex·!==·i·||·sorted[i]!.recordId·!==·recordId)·{
+    231 231 │         throw new RefusalSignal("invalid_sequence", {
+    232 232 │           detail: "Missing or mismatched fragment index.",
+  
+
+The number of diagnostics exceeds the limit allowed. Use --max-diagnostics to increase it.
+Diagnostics not shown: 292.
+Checked 453 files in 825ms. No fixes applied.
+Found 95 warnings.
+Found 217 infos.
+hudson-hawk check passed (32 tsconfigs checked).
+Exit status 0
+
+$ TMPDIR=/tmp bun test ./packages/ui-tui ./apps/cli
+bun test v1.4.6-canary.1 (dac8e3b0f)
+
+packages/ui-tui/test/ui-tui-invariants.test.ts:
+(pass) @hudson/ui-tui Ring 6A invariants > 1. DAG isolation, zero React/DOM/ambient-timer hygiene > contains zero forbidden imports, DOM globals, ambient timers, Layer.scoped, or explicit any [0.99ms]
+(pass) @hudson/ui-tui Ring 6A invariants > 2. Shared Tier 2 @hudson/ui-logic parity > preserves all 99 default bindings, M3.34 rowName rows, NeedsYou salver, TwoSidedDepIndex windowed transcript, Settings/Hosts views, and strict SSP outbox receipts [45.25ms]
+(pass) @hudson/ui-tui Ring 6A invariants > 3. Interactive resize across 40x12 -> 100x30 -> 180x50 > updates ShellLayoutPolicy breakpoints cleanly and renders frames at every size without panics [6.52ms]
+(pass) @hudson/ui-tui Ring 6A invariants > 4. PTY takeover suspend/resume and SIGINT/crash terminal restoration > suspends TUI cleanly during PTY takeover, restores on exit or failure, and guarantees SIGINT restoration [1.04ms]
+(pass) @hudson/ui-tui Ring 6A invariants > 5. SQLite election_generation-fenced multi-process lease coordination (W8 6A) > enforces monotonic election_generation fencing, zero duplicate outbox dispatch, follower takeover, and live tail convergence over a shared on-disk SQLite DB [20.83ms]
+(pass) @hudson/ui-tui Ring 6A invariants > 5. SQLite election_generation-fenced multi-process lease coordination (W8 6A) > derives distinct default ownerIds for concurrent createHudsonTuiApp instances on the same SQLite DB so the follower stays fenced without stealing generation 2 [5.85ms]
+
+apps/cli/test/cli-invariants.test.ts:
+(pass) Ring 6A CLI Invariants, Runner Maintenance, Lazy TUI, Doctor, W8 & Global 0-React Closure > 1. Exact 42 root verbs + 3 switches parity, exit 64 on `hudson version`, and fast cold-start without loading @hudson/ui-tui [2622.37ms]
+(pass) Ring 6A CLI Invariants, Runner Maintenance, Lazy TUI, Doctor, W8 & Global 0-React Closure > Record exports publish the selected thread and account bytes and report write failures [1622.39ms]
+(pass) Ring 6A CLI Invariants, Runner Maintenance, Lazy TUI, Doctor, W8 & Global 0-React Closure > 2. All 13 runner --maint operations execute deterministically and child pipes preserve exact bytes & exit codes [731.06ms]
+(pass) Ring 6A CLI Invariants, Runner Maintenance, Lazy TUI, Doctor, W8 & Global 0-React Closure > 3. Lazy `hudson tui` dynamically loads @hudson/ui-tui, handles resize/PTY takeover/SIGINT restoration cleanly [11.95ms]
+(pass) Ring 6A CLI Invariants, Runner Maintenance, Lazy TUI, Doctor, W8 & Global 0-React Closure > 4. Local doctor & offline empty-PATH packaged smoke (G-04/G-05/G-06) verifies vendored toolbox and daemon continuity [2334.02ms]
+(pass) Ring 6A CLI Invariants, Runner Maintenance, Lazy TUI, Doctor, W8 & Global 0-React Closure > 5. W8 (6A Scope): 2 concurrent desktop windows + hudson tui share SQLite DB with 0 duplicate outbox sends, 0 settled-row rerenders, and live convergence [3848.07ms]
+(pass) Ring 6A CLI Invariants, Runner Maintenance, Lazy TUI, Doctor, W8 & Global 0-React Closure > 6. Global Zero-React Closure across every production app, lazy chunk, and worker in hudson-hawk [307.77ms]
+
+ 13 pass
+ 0 fail
+ 528 expect() calls
+Ran 13 tests across 2 files. [11.69s]
+Exit status 0
+
+$ timeout 30 bun -e 'import {runW8CrossSurfaceBenchmark} from "./apps/cli/src/w8-and-closure.ts"; const r = await runW8CrossSurfaceBenchmark(); console.log(JSON.stringify(r)); if (!r.passed) process.exitCode = 1'
+{"passed":true,"surfaces":["desktop-window-1","desktop-window-2","hudson-tui"],"threadId":"thr_01J9W8CR0SSSRFACE000000001","sharedSqliteBasename":"shared-client.sqlite","enqueuedCount":3,"desktopWindow1Dispatched":3,"desktopWindow2Skipped":true,"tuiDispatched":0,"uniqueWireSendCount":3,"duplicateSendCount":0,"initialElectionGeneration":1,"successorElectionGeneration":2,"maxElectionGeneration":5,"previousLeaderFenced":true,"fencedWireSends":0,"tuiPid":5719,"broadcastReceipts":3,"settledRowCount":2,"settledRowRerendersWindow1":0,"settledRowRerendersWindow2":0,"settledDomNodesStableWindow1":true,"settledDomNodesStableWindow2":true,"streamTokensDelivered":8,"convergedText":"Hudson Ring 6A streams identically across three surfaces.","convergedTextHash":"f9b9f2e4f00e501b9286e222e36924687e071aae66b6f0207f4b1b0b40d273c8","tuiFrameUpdated":true,"tuiResizedFrameUpdated":true,"allSurfacesConverged":true,"durationMs":501.12962500000003}
+Exit status 0
+
+$ bun build --compile apps/cli/src/main.ts --outfile "$tmp/hudson-smoke" && (cd "$tmp" && ./hudson-smoke --version && ./hudson-smoke tui --headless --json)
+  [37ms]  bundle  421 modules
+  [10ms] compile  /tmp/hudson-cli-gates.GDdDcZIP/hudson-smoke
+Hudson 0.1.0 (development), RP/1.0, SSP/1 minors 0-2
+Bun 1.4.6+dac8e3b0f4bcb8bec9df8ffc64c1bdc944f2baa9, darwin arm64 libSystem, development, built from source
+{"mode":"tui","headless":true,"ownerId":"tui-4666-b33a91c2-94ec-4d28-bf25-cbd67a31a695","role":"leader","electionGeneration":1,"dimensions":{"cols":120,"rows":36,"widthClass":"medium"},"activeThreadId":null,"frameLines":37,"frame":"Hudson TUI | Threads:0 | NeedsYou:0 | Hosts:0 | Ctrl+K Palette                                                          \n┌─Threads (activity)───────────────┐┌─Conversation─────────────────────────────────────────────────────────────────────┐\n│No active threads                 ││Select a thread or send a message to begin.                                       │\n│                                  ││                                                                                  │\n│                                  ││                                                                                  │\n│                                  ││                                                                                  │\n│                                  ││                                                                                  │\n│                                  ││                                                                                  │\n│                                  ││                                                                                  │\n│                                  ││                                                                                  │\n│                                  ││                                                                                  │\n│                                  ││                                                                                  │\n│                                  ││                                                                                  │\n│                                  ││                                                                                  │\n│                                  ││                                                                                  │\n│                                  ││                                                                                  │\n│                                  ││                                                                                  │\n│                                  ││                                                                                  │\n│                                  ││                                                                                  │\n│                                  ││                                                                                  │\n│                                  ││                                                                                  │\n│                                  ││                                                                                  │\n│                                  ││                                                                                  │\n│                                  ││                                                                                  │\n│                                  ││                                                                                  │\n│                                  ││                                                                                  │\n│                                  ││                                                                                  │\n│                                  ││                                                                                  │\n│                                  ││                                                                                  │\n│                                  ││                                                                                  │\n│                                  ││                                                                                  │\n│                                  ││┌──────────────────────────────────────────────────────────────────────────────┐  │\n│                                  │││Message Hudson (Enter to submit)...                                           │  │\n│                                  ││└──────────────────────────────────────────────────────────────────────────────┘  │\n└──────────────────────────────────┘└──────────────────────────────────────────────────────────────────────────────────┘\nHUDSON | LEADER gen=1 | 120x36[medium] | / | outbox=0                                                                   \n","phaseBeforeRestore":"active","restoredPhase":"restored","rawModeAfterRestore":false}
+Exit status 0
+
+$ apps/cli/dist/hudson --version && apps/cli/dist/hudson tui --headless --json (absolute binary path, temporary working directory)
+Hudson 0.1.0 (development), RP/1.0, SSP/1 minors 0-2
+Bun 1.4.6+dac8e3b0f4bcb8bec9df8ffc64c1bdc944f2baa9, darwin arm64 libSystem, development, built from source
+{"mode":"tui","headless":true,"ownerId":"tui-2941-1ba57f2c-7e5b-474c-9bb2-1260e366ed47","role":"leader","electionGeneration":1,"dimensions":{"cols":120,"rows":36,"widthClass":"medium"},"activeThreadId":null,"frameLines":37,"frame":"Hudson TUI | Threads:0 | NeedsYou:0 | Hosts:0 | Ctrl+K Palette                                                          \n┌─Threads (activity)───────────────┐┌─Conversation─────────────────────────────────────────────────────────────────────┐\n│No active threads                 ││Select a thread or send a message to begin.                                       │\n│                                  ││                                                                                  │\n│                                  ││                                                                                  │\n│                                  ││                                                                                  │\n│                                  ││                                                                                  │\n│                                  ││                                                                                  │\n│                                  ││                                                                                  │\n│                                  ││                                                                                  │\n│                                  ││                                                                                  │\n│                                  ││                                                                                  │\n│                                  ││                                                                                  │\n│                                  ││                                                                                  │\n│                                  ││                                                                                  │\n│                                  ││                                                                                  │\n│                                  ││                                                                                  │\n│                                  ││                                                                                  │\n│                                  ││                                                                                  │\n│                                  ││                                                                                  │\n│                                  ││                                                                                  │\n│                                  ││                                                                                  │\n│                                  ││                                                                                  │\n│                                  ││                                                                                  │\n│                                  ││                                                                                  │\n│                                  ││                                                                                  │\n│                                  ││                                                                                  │\n│                                  ││                                                                                  │\n│                                  ││                                                                                  │\n│                                  ││                                                                                  │\n│                                  ││                                                                                  │\n│                                  ││┌──────────────────────────────────────────────────────────────────────────────┐  │\n│                                  │││Message Hudson (Enter to submit)...                                           │  │\n│                                  ││└──────────────────────────────────────────────────────────────────────────────┘  │\n└──────────────────────────────────┘└──────────────────────────────────────────────────────────────────────────────────┘\nHUDSON | LEADER gen=1 | 120x36[medium] | / | outbox=0                                                                   \n","phaseBeforeRestore":"active","restoredPhase":"restored","rawModeAfterRestore":false}
+Exit status 0
+

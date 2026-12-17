@@ -1,0 +1,21 @@
+{
+	"name": "@hudson/channels",
+	"private": true,
+	"type": "module",
+	"sideEffects": false,
+	"exports": {
+		".": "./src/index.ts",
+		"./listener-native": "./src/listener-native.ts",
+		"./local": "./src/local.ts",
+		"./*": "./src/*.ts"
+	},
+	"dependencies": {
+		"@hudson/events": "workspace:*",
+		"@hudson/protocol": "workspace:*",
+		"@hudson/shared": "workspace:*",
+		"effect": "catalog:"
+	},
+	"devDependencies": {
+		"fast-check": "catalog:"
+	}
+}

@@ -1,0 +1,13 @@
+{
+	"name": "hudson-update",
+	"main": "src/main.ts",
+	"compatibility_date": "2026-11-17",
+	"d1_databases": [
+		{
+			"binding": "DESKTOP_FEEDS",
+			"database_name": "hudson-updates",
+			"migrations_dir": "migrations"
+		}
+	],
+	"r2_buckets": [{ "binding": "RELEASES", "bucket_name": "hudson-releases" }]
+}

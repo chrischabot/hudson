@@ -1,0 +1,596 @@
+## spawn_agent [function]
+Start helper for one bounded parallel/wide-read task.
+{
+  "type": "object",
+  "properties": {
+    "message": {
+      "type": "string"
+    },
+    "task_name": {
+      "type": "string"
+    },
+    "agent_type": {
+      "type": "string",
+      "enum": [
+        "explorer",
+        "worker",
+        "reviewer",
+        "verifier",
+        "specialist"
+      ]
+    },
+    "read_domains": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "write_paths": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "fork_context": {
+      "type": "boolean"
+    },
+    "remaining_depth": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "standing_seat": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "threadId": {
+          "type": "string"
+        },
+        "hostId": {
+          "type": "string"
+        },
+        "epoch": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "id",
+        "generation",
+        "threadId",
+        "hostId",
+        "epoch"
+      ],
+      "additionalProperties": false
+    },
+    "target_host": {
+      "type": "string"
+    },
+    "contract_timeout_s": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 86400,
+      "description": "Lifetime in seconds from reservation (default 24h; aborts on expiry)."
+    },
+    "stage": {
+      "type": "string",
+      "enum": [
+        "build",
+        "integrate",
+        "review"
+      ]
+    },
+    "slot": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "inputs": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "model_family": {
+      "type": "string",
+      "enum": [
+        "pro",
+        "codex",
+        "vision",
+        "mini"
+      ]
+    },
+    "model_class": {
+      "type": "string",
+      "enum": [
+        "standard",
+        "deep",
+        "utility",
+        "default",
+        "fast"
+      ]
+    },
+    "allow_fallback": {
+      "type": "boolean"
+    },
+    "reasoning_effort": {
+      "type": "string",
+      "enum": [
+        "none",
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "description": "Child reasoning effort (default: high; e.g. medium for writing, xhigh for coding)."
+    }
+  },
+  "required": [
+    "message"
+  ],
+  "additionalProperties": false
+}
+
+## candidate_inbox [function]
+Read strategic fact queue.
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {},
+  "required": []
+}
+
+## candidate_filter [function]
+Forward fact to review or discard noise.
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "candidate": {
+      "type": "string"
+    },
+    "expectedRevision": {
+      "type": "integer"
+    },
+    "forward": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "candidate",
+    "expectedRevision",
+    "forward"
+  ]
+}
+
+## connector_read [function]
+Read bounded evidence from domain connector.
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "domain": {
+      "type": "string"
+    },
+    "query": {
+      "type": "string"
+    },
+    "limit": {
+      "type": "integer"
+    },
+    "after": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "domain"
+  ]
+}
+
+## connector_prepare [function]
+Prepare exact terms/quote/recipients; pass effectKey for handoff.
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "effectKey": {
+      "type": "string"
+    },
+    "domain": {
+      "type": "string"
+    },
+    "target": {
+      "type": "string"
+    },
+    "operation": {
+      "type": "string"
+    },
+    "body": {
+      "type": "string"
+    },
+    "recipients": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "required": [
+    "domain",
+    "target",
+    "operation",
+    "recipients",
+    "body"
+  ]
+}
+
+## connector_reconcile [function]
+Fetch destination receipt by effectKey.
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "domain": {
+      "type": "string"
+    },
+    "effectKey": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "domain",
+    "effectKey"
+  ]
+}
+
+## mission_steer [function]
+Replace mission brief and cancel stale children.
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "missionId": {
+      "type": "string"
+    },
+    "generation": {
+      "type": "integer"
+    },
+    "revision": {
+      "type": "integer"
+    },
+    "brief": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "missionId",
+    "generation",
+    "revision",
+    "brief"
+  ]
+}
+
+## mission_cancel [function]
+Cancel mission and abort children.
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "missionId": {
+      "type": "string"
+    },
+    "generation": {
+      "type": "integer"
+    },
+    "revision": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "missionId",
+    "generation",
+    "revision"
+  ]
+}
+
+## mission_dispatch [function]
+Dispatch owner-approved objective. owner_submission_ref: a history_search hit. team, only as the owner named it: "4 build: Gemini 2.5 Pro", "2 review: Opus on Work", "show first". when "<missionId>: question": start on its yes.
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "owner_submission_ref": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "threadId": {
+          "type": "string"
+        },
+        "entryId": {
+          "type": "integer"
+        },
+        "submissionDigest": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId",
+        "entryId",
+        "submissionDigest"
+      ]
+    },
+    "terms": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "brief": {
+          "type": "string"
+        },
+        "targetHostId": {
+          "type": "string"
+        },
+        "audience": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "team": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "model_family": {
+          "type": "string"
+        },
+        "reasoning_effort": {
+          "type": "string"
+        },
+        "when": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "brief",
+        "audience"
+      ]
+    }
+  },
+  "required": [
+    "owner_submission_ref",
+    "terms"
+  ]
+}
+
+## fast_path [function]
+Run one direct-run step with stable effectKey.
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "run": {
+      "type": "string"
+    },
+    "effectKey": {
+      "type": "string"
+    },
+    "requestApproval": {
+      "type": "boolean",
+      "description": "Prompt owner with stored terms if approval required."
+    },
+    "action": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "op": {
+          "type": "string",
+          "enum": [
+            "workspace_status",
+            "git_commit",
+            "spend",
+            "send_message",
+            "disclose",
+            "operate",
+            "delete_resource"
+          ]
+        },
+        "recipient": {
+          "type": "string"
+        },
+        "amountMinor": {
+          "type": "integer"
+        },
+        "currency": {
+          "type": "string"
+        },
+        "orderDigest": {
+          "type": "string"
+        },
+        "connector": {
+          "type": "object",
+          "properties": {
+            "domain": {
+              "type": "string"
+            },
+            "operation": {
+              "type": "string"
+            },
+            "target": {
+              "type": "string"
+            },
+            "body": {
+              "type": "string"
+            },
+            "recipients": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "revision": {
+              "type": "string"
+            },
+            "merchant": {
+              "type": "string"
+            },
+            "amountMinor": {
+              "type": "integer"
+            },
+            "currency": {
+              "type": "string"
+            },
+            "fields": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "terms": {
+              "type": "string"
+            },
+            "expiresMs": {
+              "type": "integer"
+            }
+          },
+          "additionalProperties": false
+        },
+        "resource": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "bodyDigest": {
+          "type": "string"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "payloadDigest": {
+          "type": "string"
+        },
+        "tree": {
+          "type": "string"
+        },
+        "parent": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "branch": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "op"
+      ]
+    }
+  },
+  "required": [
+    "run",
+    "effectKey",
+    "action"
+  ]
+}
+
+## prepare_commit [function]
+Stage/scan direct-run commit for owner approval.
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "run": {
+      "type": "string"
+    },
+    "message": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "run",
+    "message"
+  ]
+}
+
+## fast_path_finish [function]
+Finish settled direct run.
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "run": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "run"
+  ]
+}
+
+## history_search [function]
+Search dated sources in [sinceMs, untilMs) Unix ms. Empty query lists. PM/Chief: events=true for receipts on your own thread.
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "threadId": {
+      "type": "string"
+    },
+    "query": {
+      "type": "string"
+    },
+    "events": {
+      "type": "boolean"
+    },
+    "sinceMs": {
+      "type": "integer"
+    },
+    "untilMs": {
+      "type": "integer"
+    },
+    "beforeEntryId": {
+      "type": "integer"
+    },
+    "limit": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "threadId",
+    "query"
+  ]
+}
+
+## history_read [function]
+Read entry via quarantined reader.
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "threadId": {
+      "type": "string"
+    },
+    "entryId": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "threadId",
+    "entryId"
+  ]
+}

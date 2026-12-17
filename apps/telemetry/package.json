@@ -1,0 +1,16 @@
+{
+	"name": "@hudson/telemetry-endpoint",
+	"private": true,
+	"type": "module",
+	"sideEffects": false,
+	"exports": {
+		".": "./src/index.ts",
+		"./*": "./src/*.ts"
+	},
+	"dependencies": {
+		"@hudson/protocol": "workspace:*",
+		"@hudson/telemetry": "workspace:*",
+		"@jridgewell/trace-mapping": "catalog:",
+		"effect": "catalog:"
+	}
+}

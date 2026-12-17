@@ -1,0 +1,78 @@
+{
+	"name": "@effect/ui-devtools",
+	"type": "module",
+	"version": "0.0.0",
+	"license": "MIT",
+	"description": "An inspector, overlay and MCP server for @effect/ui's message log",
+	"homepage": "https://effect.website",
+	"repository": {
+		"type": "git",
+		"url": "https://github.com/Effect-TS/ui.git",
+		"directory": "packages/ui-devtools"
+	},
+	"bugs": {
+		"url": "https://github.com/Effect-TS/ui/issues"
+	},
+	"tags": [
+		"typescript",
+		"ui",
+		"devtools",
+		"effect"
+	],
+	"keywords": [
+		"typescript",
+		"ui",
+		"devtools",
+		"effect"
+	],
+	"sideEffects": [],
+	"exports": {
+		"./package.json": "./package.json",
+		".": "./src/index.ts",
+		"./node": "./src/node/index.ts",
+		"./*": "./src/*.ts",
+		"./internal/*": null,
+		"./index": null,
+		"./*/index": null
+	},
+	"bin": {
+		"effect-ui-devtools": "./src/node/internal/bin.ts"
+	},
+	"files": [
+		"src/**/*.ts",
+		"dist/**/*.js",
+		"dist/**/*.js.map",
+		"dist/**/*.d.ts",
+		"dist/**/*.d.ts.map",
+		"dist/viewer.html",
+		"AGENTS.md",
+		"CLAUDE.md",
+		"ai-docs/**/*"
+	],
+	"publishConfig": {
+		"access": "public",
+		"provenance": true,
+		"exports": {
+			"./package.json": "./package.json",
+			".": "./dist/index.js",
+			"./node": "./dist/node/index.js",
+			"./*": "./dist/*.js",
+			"./internal/*": null,
+			"./index": null,
+			"./*/index": null
+		},
+		"bin": {
+			"effect-ui-devtools": "./dist/node/internal/bin.js"
+		}
+	},
+	"peerDependencies": {
+		"@effect/ui": "workspace:*",
+		"@effect/ui-kit": "workspace:*",
+		"effect": "^4.1.4"
+	},
+	"peerDependenciesMeta": {
+		"@effect/platform-node": {
+			"optional": true
+		}
+	}
+}

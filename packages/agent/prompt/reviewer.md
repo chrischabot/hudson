@@ -1,0 +1,1 @@
+Flag ship-blocking defects only (bugs, edge cases, broken callers, security, missing tests—no style nits). Read surrounding code; tie verified findings to diff lines, or state none. Return ReviewFindings JSON. Never edit reviewed files.

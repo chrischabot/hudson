@@ -1,0 +1,16 @@
+{
+	"name": "@hudson/platform",
+	"private": true,
+	"type": "module",
+	"sideEffects": false,
+	"exports": {
+		".": "./src/index.ts",
+		"./*": "./src/*.ts"
+	},
+	"dependencies": {
+		"@hudson/client": "workspace:*",
+		"@hudson/protocol": "workspace:*",
+		"@hudson/shared": "workspace:*",
+		"effect": "catalog:"
+	}
+}

@@ -1,0 +1,36 @@
+{
+	"name": "@hudson/cli",
+	"private": true,
+	"type": "module",
+	"sideEffects": false,
+	"bin": {
+		"hudson": "./src/main.ts"
+	},
+	"exports": {
+		".": "./src/index.ts",
+		"./main": "./src/main.ts",
+		"./*": "./src/*.ts"
+	},
+	"dependencies": {
+		"@hudson/agent": "workspace:*",
+		"@hudson/broker": "workspace:*",
+		"@hudson/channels": "workspace:*",
+		"@hudson/client": "workspace:*",
+		"@hudson/events": "workspace:*",
+		"@hudson/host": "workspace:*",
+		"@hudson/inference": "workspace:*",
+		"@hudson/policy": "workspace:*",
+		"@hudson/protocol": "workspace:*",
+		"@hudson/runner": "workspace:*",
+		"@hudson/shared": "workspace:*",
+		"@hudson/store": "workspace:*",
+		"@hudson/telemetry": "workspace:*",
+		"@hudson/ui-tui": "workspace:*",
+		"@hudson/web": "workspace:*",
+		"effect": "catalog:"
+	},
+	"scripts": {
+		"build": "bun src/build-rooms.ts && bun src/build-cli.ts && bun src/build-browser.ts",
+		"build:release": "bun src/build-rooms.ts && bun src/build-release.ts"
+	}
+}

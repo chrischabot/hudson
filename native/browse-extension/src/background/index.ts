@@ -1,0 +1,135 @@
+// Copied from https://github.com/anomalyco/browse/blob/ce5578e8bbd2e62b0016293ceb02c0202fd78053/src/background/index.ts
+// Licence: MIT. Copyright (c) 2025 opencode.
+// Modified by the Hudson authors.
+import {
+	AGENT_DIAGNOSTICS,
+	STATUS_PORT,
+	type FromStatusPage,
+	type ToStatusPage,
+} from "../shared/protocol";
+import { createAgentRelay } from "./agent-relay";
+import { TabCleanup } from "./tab-cleanup";
+
+const BADGE_COLORS: Record<string, string> = {
+	default: "#22201c",
+	RUN: "#24573e",
+	WAIT: "#8a5e14",
+};
+const pages = new Set<chrome.runtime.Port>();
+const agents = createAgentRelay({
+	changed: (state) => broadcast({ type: "agents", state }),
+	badgesChanged: () => void updateBadges(),
+});
+
+chrome.action.onClicked.addListener((tab) => {
+	const { status } = agents.state();
+	if (status === "unpaired" || status === "untrusted" || status === "incompatible")
+		return void openOnboarding();
+	if (tab.id !== undefined) agents.attachTab(tab.id);
+});
+
+declare const __OPENCODE_BROWSER_TEST_HOOKS__: boolean;
+if (__OPENCODE_BROWSER_TEST_HOOKS__)
+	Object.assign(globalThis, {
+		__opencodeBrowserTest: { toolbarClick: (tabId: number) => agents.attachTab(tabId) },
+	});
+
+chrome.runtime.onConnect.addListener((port) => {
+	const sender = port.sender;
+	const origin = `chrome-extension://${chrome.runtime.id}`;
+	const page =
+		sender?.id === chrome.runtime.id &&
+		sender.url?.startsWith(`${origin}/`) === true &&
+		(sender.origin === undefined || sender.origin === origin || sender.origin === `${origin}/`);
+	if (port.name !== STATUS_PORT || !page) return;
+	pages.add(port);
+	port.onDisconnect.addListener(() => pages.delete(port));
+	port.onMessage.addListener((message: FromStatusPage) => {
+		if (typeof message !== "object" || message === null) return;
+		if (message.type === "agents.reconnect") agents.reconnect();
+		if (message.type === "tabs.cleanup") void TabCleanup.cleanup({ minutes: 0 });
+		if (message.type === "autoUpdate.set") agents.setAutoUpdate(message.mode);
+		if (message.type === "pairing.link")
+			void agents
+				.pairLink(message.code, message.port)
+				.then((ok) => post(port, { type: "pairing.link.result", ok }));
+		if (message.type === "relay.connect")
+			void agents
+				.connectTo(message.address, message.code)
+				.then((result) => post(port, { type: "relay.result", ...result }));
+	});
+	post(port, { type: "agents", state: agents.state() });
+});
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+	const relay = agents.runtimeMessage(message, sender, sendResponse);
+	if (relay !== undefined) return relay;
+	const page =
+		sender.id === chrome.runtime.id &&
+		sender.url?.startsWith(`chrome-extension://${chrome.runtime.id}/`);
+	if (!page || typeof message !== "object" || message?.action !== AGENT_DIAGNOSTICS) return false;
+	void agents.diagnostics().then(
+		(text) => sendResponse({ text }),
+		(error: unknown) => sendResponse({ text: `Diagnostics failed: ${String(error)}` }),
+	);
+	return true;
+});
+
+chrome.runtime.onInstalled.addListener((details) => {
+	if (details.reason === "install")
+		void chrome.tabs.create({ url: chrome.runtime.getURL("onboarding.html?first-run") });
+});
+
+async function openOnboarding() {
+	const page = chrome.runtime.getURL("onboarding.html");
+	const open = (await chrome.tabs.query({}).catch(() => [])).find((tab) =>
+		tab.url?.startsWith(page),
+	);
+	if (open?.id === undefined) return void chrome.tabs.create({ url: page });
+	await chrome.tabs.update(open.id, { active: true });
+	if (open.windowId !== undefined) await chrome.windows.update(open.windowId, { focused: true });
+}
+
+chrome.tabs.onUpdated.addListener((_tabId, change, tab) => {
+	if (change.url || change.status === "loading") void updateBadges([tab]);
+});
+
+void chrome.action.setBadgeBackgroundColor({ color: BADGE_COLORS.default });
+void chrome.action.setBadgeTextColor?.({ color: "#faf7f2" });
+
+async function updateBadges(tabs?: chrome.tabs.Tab[]) {
+	const targets = tabs ?? (await chrome.tabs.query({}));
+	await Promise.all(
+		targets.map(async (tab) => {
+			if (tab.id === undefined) return;
+			const badge = agents.badge(tab.id);
+			await chrome.action
+				.setBadgeText({ tabId: tab.id, text: badge?.text ?? "" })
+				.catch(() => undefined);
+			await chrome.action
+				.setBadgeBackgroundColor({
+					tabId: tab.id,
+					color: BADGE_COLORS[badge?.text ?? ""] ?? BADGE_COLORS.default,
+				})
+				.catch(() => undefined);
+			await chrome.action
+				.setTitle({
+					tabId: tab.id,
+					title: badge?.title ?? "Hudson Browse · Click to let Hudson use this tab",
+				})
+				.catch(() => undefined);
+		}),
+	);
+}
+
+function broadcast(message: ToStatusPage) {
+	pages.forEach((port) => post(port, message));
+}
+
+function post(port: chrome.runtime.Port, message: ToStatusPage) {
+	try {
+		port.postMessage(message);
+	} catch {
+		pages.delete(port);
+	}
+}

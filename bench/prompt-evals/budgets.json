@@ -1,0 +1,74 @@
+{
+	"files": {
+		"packages/agent/prompt/reasoning.md": 130,
+		"packages/agent/prompt/base.md": 2598,
+		"packages/agent/prompt/helper.md": 343,
+		"packages/agent/prompt/reviewer.md": 239,
+		"packages/agent/prompt/skills.md": 250,
+		"packages/agent/prompt/thread.md": 1419,
+		"packages/agent/prompt/utility.md": 111,
+		"packages/agent/prompt/vision.md": 120,
+		"packages/agent/skills/hudson-guide/SKILL.md": 1240,
+		"packages/agent/skills/hudson-spaces/SKILL.md": 1314,
+		"packages/agent/skills/browser-commands/SKILL.md": 2116,
+		"packages/agent/skills/personal-cards-and-briefings/SKILL.md": 1191,
+		"packages/agent/skills/booking-and-travel/SKILL.md": 1118,
+		"packages/agent/skills/shopping-and-compare/SKILL.md": 1457,
+		"packages/agent/skills/personal-goals-and-tracking/SKILL.md": 1102,
+		"packages/agent/skills/forget-and-privacy/SKILL.md": 1359,
+		"packages/agent/skills/self-awareness/SKILL.md": 1159,
+		"packages/agent/skills/deliverable-verification/SKILL.md": 1301,
+		"packages/agent/skills/wide-research/SKILL.md": 1155,
+		"packages/agent/skills/skill-creator/SKILL.md": 1291
+	},
+	"assembled": {
+		"thread": {
+			"instructions": 5422,
+			"tools": 8468
+		},
+		"thread-reasoning": {
+			"instructions": 5553,
+			"tools": 0
+		},
+		"thread-utility": {
+			"instructions": 5534,
+			"tools": 0
+		},
+		"thread-vision": {
+			"instructions": 5543,
+			"tools": 0
+		},
+		"helper": {
+			"instructions": 2902,
+			"tools": 4950
+		},
+		"helper-reviewer": {
+			"instructions": 3142,
+			"tools": 0
+		},
+		"ops": {
+			"instructions": 4471,
+			"tools": 11047
+		},
+		"mission": {
+			"instructions": 4687,
+			"tools": 15319
+		},
+		"chief": {
+			"instructions": 4585,
+			"tools": 12452
+		},
+		"manager": {
+			"instructions": 4553,
+			"tools": 12452
+		},
+		"staff": {
+			"instructions": 4421,
+			"tools": 0
+		},
+		"errand": {
+			"instructions": 4363,
+			"tools": 4904
+		}
+	}
+}

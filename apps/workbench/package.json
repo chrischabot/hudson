@@ -1,0 +1,25 @@
+{
+	"name": "@hudson/workbench",
+	"private": true,
+	"type": "module",
+	"sideEffects": false,
+	"exports": {
+		".": "./src/index.ts",
+		"./*": "./src/*.ts"
+	},
+	"dependencies": {
+		"@effect/ui": "workspace:*",
+		"@hudson/app": "workspace:*",
+		"@hudson/client": "workspace:*",
+		"@hudson/elements": "workspace:*",
+		"@hudson/protocol": "workspace:*",
+		"@hudson/shared": "workspace:*",
+		"@hudson/ui": "workspace:*",
+		"@hudson/ui-logic": "workspace:*",
+		"effect": "catalog:"
+	},
+	"devDependencies": {
+		"happy-dom": "catalog:",
+		"playwright": "catalog:"
+	}
+}

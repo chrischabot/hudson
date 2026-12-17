@@ -1,0 +1,296 @@
+import type { FixedToolName } from "../types.ts";
+import { BOOL, closedObject, EMPTY_OBJ, NON_NEG_INT, STR, STR_ARRAY } from "./catalogue-helpers.ts";
+import type { FixedToolSpec } from "./types.ts";
+
+export const INTEGRATION_TOOL_SPECS = {
+	server_auth: {
+		name: "server_auth",
+		namespace: "connectors",
+		replay: "idempotent",
+		deferred: true,
+		description: "Check MCP sign-in. Linked Codex servers use the owner’s profile.",
+		parameters: closedObject({ server: STR }, ["server"]),
+		signature: "server_auth(args: { server: string }): Promise<AuthResult>;",
+		tags: ["connectors", "mcp", "oauth", "auth"],
+	},
+	server_add: {
+		name: "server_add",
+		namespace: "connectors",
+		replay: "idempotent",
+		deferred: true,
+		description:
+			"Connect an HTTP MCP entry for this thread or use a connected service by name. Local commands require owner installation.",
+		parameters: closedObject({
+			entry: closedObject({
+				name: STR,
+				url: STR,
+				command: STR,
+				args: STR_ARRAY,
+			}),
+			service: STR,
+			scope: { type: "string", enum: ["thread"] },
+		}),
+		signature:
+			"server_add(args: { entry?: McpEntry; service?: string; scope?: string }): Promise<ServerResult>;",
+		tags: ["connectors", "mcp", "add", "install"],
+	},
+	server_remove: {
+		name: "server_remove",
+		namespace: "connectors",
+		replay: "idempotent",
+		deferred: true,
+		description:
+			"Disconnect a server added by this thread. Owner connections are managed in Settings.",
+		parameters: closedObject({ server: STR }, ["server"]),
+		signature: "server_remove(args: { server: string }): Promise<ServerResult>;",
+		tags: ["connectors", "mcp", "remove"],
+	},
+	secrets_request: {
+		name: "secrets_request",
+		namespace: "secrets",
+		replay: "read",
+		readOnly: true,
+		deferred: true,
+		description: "Resolve credential to opaque vault handle (no raw secret).",
+		parameters: closedObject(
+			{
+				name: STR,
+				purpose: STR,
+				service: STR,
+			},
+			["name", "purpose"],
+		),
+		signature:
+			"secrets_request(args: { name: string; purpose: string; service?: string }): Promise<SecretHandleResult>;",
+		tags: ["secrets", "vault", "credentials", "handle"],
+	},
+	secrets_list: {
+		name: "secrets_list",
+		namespace: "secrets",
+		replay: "read",
+		readOnly: true,
+		deferred: true,
+		description: "List vault/1Password secret metadata (no raw values).",
+		parameters: closedObject({
+			query: STR,
+			category: STR,
+			origin: STR,
+			vault: STR,
+		}),
+		signature:
+			"secrets_list(args: { query?: string; category?: string; origin?: string; vault?: string }): Promise<SecretListResult>;",
+		tags: ["secrets", "vault", "1password", "list"],
+	},
+	web_fetch: {
+		name: "web_fetch",
+		namespace: "web",
+		replay: "read",
+		readOnly: true,
+		untrusted: true,
+		deferred: true,
+		description: "Fetch known URL as Markdown, text, raw, or JSON-LD.",
+		parameters: closedObject(
+			{
+				url: STR,
+				format: { type: "string", enum: ["markdown", "text", "raw", "jsonld"] },
+				offset: NON_NEG_INT,
+			},
+			["url"],
+		),
+		signature:
+			"web_fetch(args: { url: string; format?: 'markdown' | 'text' | 'raw' | 'jsonld'; offset?: number }): Promise<WebFetchResult>;",
+		tags: ["web", "fetch", "http", "page"],
+	},
+	web_search: {
+		name: "web_search",
+		namespace: "web",
+		replay: "read",
+		readOnly: true,
+		untrusted: true,
+		deferred: true,
+		description: "Web search returning numbered titles, URLs, snippets.",
+		parameters: closedObject(
+			{
+				query: STR,
+				max_results: { type: "integer", minimum: 1, maximum: 10 },
+			},
+			["query"],
+		),
+		signature:
+			"web_search(args: { query: string; max_results?: number }): Promise<WebSearchResult>;",
+		tags: ["web", "search", "query"],
+	},
+	web_structured: {
+		name: "web_structured",
+		namespace: "web",
+		replay: "read",
+		readOnly: true,
+		untrusted: true,
+		deferred: true,
+		description: "Extract product variants, feeds, OpenGraph, or JSON-LD.",
+		parameters: closedObject({ url: STR }, ["url"]),
+		signature: "web_structured(args: { url: string }): Promise<WebStructuredResult>;",
+		tags: ["web", "metadata", "jsonld", "opengraph"],
+	},
+	website_build: {
+		name: "website_build",
+		namespace: "website",
+		replay: "idempotent",
+		untrusted: true,
+		deferred: true,
+		description:
+			"Build a private draft from a completed demonstration ID. Slot and submit indexes start at zero in the recording. Fill and select values become required inputs. Give CSS selectors for outputs. A submit needs confirmation text and owner approval. Validation never submits.",
+		parameters: closedObject(
+			{
+				site: STR,
+				goal: STR,
+				name: STR,
+				demonstration: STR,
+				slots: {
+					type: "array",
+					items: closedObject(
+						{
+							name: STR,
+							step: NON_NEG_INT,
+							kind: { type: "string", enum: ["string", "number", "integer", "boolean"] },
+						},
+						["name", "step"],
+					),
+				},
+				submit_step: NON_NEG_INT,
+				hold_before_step: NON_NEG_INT,
+				confirmation: STR,
+				outputs: STR_ARRAY,
+				input_schema: {
+					type: "object",
+					additionalProperties: false,
+					patternProperties: { "^.*$": {} },
+				},
+				output_schema: {
+					type: "object",
+					additionalProperties: false,
+					patternProperties: { "^.*$": {} },
+				},
+				effect: STR,
+				validate: BOOL,
+			},
+			["site", "goal", "name", "demonstration"],
+		),
+		signature:
+			"website_build(args: { site: string; goal: string; name: string; demonstration: string; validate?: boolean }): Promise<WebsiteDraft>;",
+		tags: ["website", "workflow", "build", "automation"],
+	},
+	website_publish: {
+		name: "website_publish",
+		namespace: "website",
+		replay: "idempotent",
+		untrusted: true,
+		deferred: true,
+		description: "Publish a signed, versioned website operation to this thread.",
+		parameters: closedObject(
+			{
+				draft_id: STR,
+				summary: STR,
+				scope: { type: "string", enum: ["thread"] },
+			},
+			["draft_id"],
+		),
+		signature:
+			"website_publish(args: { draft_id: string; summary?: string; scope?: string }): Promise<WebsitePublication>;",
+		tags: ["website", "workflow", "publish"],
+	},
+	website_run: {
+		name: "website_run",
+		namespace: "website",
+		replay: "keyed",
+		untrusted: true,
+		deferred: true,
+		description:
+			"Run a published operation in an isolated browser. Use the input schema from website_search. Payments require a separate owner-approved checkout.",
+		parameters: closedObject(
+			{
+				operation: STR,
+				version: STR,
+				input: { type: "object", additionalProperties: false, patternProperties: { "^.*$": {} } },
+				target: { type: "string", enum: ["isolated"] },
+			},
+			["operation"],
+		),
+		signature:
+			"website_run(args: { operation: string; version?: string; input?: Record<string, unknown>; target?: 'isolated' }): Promise<WebsiteJob>;",
+		tags: ["website", "workflow", "run", "job"],
+	},
+	website_jobs: {
+		name: "website_jobs",
+		namespace: "website",
+		replay: "read",
+		readOnly: true,
+		untrusted: true,
+		deferred: true,
+		description: "List website operation jobs, states, and evidence.",
+		parameters: closedObject({
+			job_id: STR,
+			state: STR,
+		}),
+		signature:
+			"website_jobs(args: { job_id?: string; state?: string }): Promise<WebsiteJobsResult>;",
+		tags: ["website", "workflow", "jobs", "status"],
+	},
+	website_cancel: {
+		name: "website_cancel",
+		namespace: "website",
+		replay: "idempotent",
+		untrusted: true,
+		deferred: true,
+		description: "Cancel queued/running website operation job.",
+		parameters: closedObject({ job_id: STR }, ["job_id"]),
+		signature: "website_cancel(args: { job_id: string }): Promise<WebsiteJob>;",
+		tags: ["website", "workflow", "cancel"],
+	},
+	website_reconcile: {
+		name: "website_reconcile",
+		namespace: "website",
+		replay: "idempotent",
+		untrusted: true,
+		deferred: true,
+		description: "Settle unknown job outcome without resubmitting.",
+		parameters: closedObject({ job_id: STR }, ["job_id"]),
+		signature: "website_reconcile(args: { job_id: string }): Promise<WebsiteJob>;",
+		tags: ["website", "workflow", "reconcile"],
+	},
+	website_search: {
+		name: "website_search",
+		namespace: "website",
+		replay: "read",
+		readOnly: true,
+		untrusted: true,
+		deferred: true,
+		description: "List published website operations.",
+		parameters: closedObject({ query: STR, site: STR }),
+		signature:
+			"website_search(args: { query?: string; site?: string }): Promise<WebsiteSearchResult>;",
+		tags: ["website", "workflow", "search"],
+	},
+	fixture_echo: {
+		name: "fixture_echo",
+		namespace: "fixtures",
+		replay: "read",
+		readOnly: true,
+		deferred: true,
+		description: "Echo text verbatim for replay tests.",
+		parameters: closedObject({ text: STR }, ["text"]),
+		signature: "fixture_echo(args: { text: string }): Promise<{ text: string }>;",
+		tags: ["fixtures", "echo", "replay"],
+	},
+	fixture_revision: {
+		name: "fixture_revision",
+		namespace: "fixtures",
+		replay: "read",
+		readOnly: true,
+		deferred: true,
+		description: "Read conversation pinned prompt revision.",
+		parameters: EMPTY_OBJ,
+		signature: "fixture_revision(args: {}): Promise<{ epoch: number }>;",
+		tags: ["fixtures", "revision", "replay"],
+	},
+} satisfies Partial<Record<FixedToolName, FixedToolSpec>>;

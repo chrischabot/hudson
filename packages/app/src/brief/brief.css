@@ -1,0 +1,374 @@
+[data-slot="brief-lead"] {
+	max-width: 860px;
+	margin: 0 0 14px;
+	padding: 4px 28px 18px;
+	border-bottom: 1px solid var(--mc-hair);
+}
+[data-slot="brief-lead"] h2,
+[data-slot="brief-project"] > h2 {
+	margin: 0 0 4px;
+	font: 550 15px / 22px var(--font-sans);
+}
+:is([data-slot="brief-lead"], [data-slot="brief-project"]) h2 > button {
+	padding: 0;
+	font: inherit;
+}
+:is([data-slot="brief-lead"], [data-slot="brief-project"]) h2 > button:hover {
+	text-decoration: underline;
+	text-underline-offset: 3px;
+}
+[data-slot="brief-entry"] {
+	max-width: 780px;
+}
+[data-slot="brief-entry"] > p {
+	margin: 0;
+	font: 400 17px / 26px var(--font-sans);
+	overflow-wrap: anywhere;
+}
+[data-slot="brief-entry"] > p > strong {
+	font-weight: 550;
+}
+[data-slot="brief-entry"] + [data-slot="brief-entry"] {
+	margin-top: 22px;
+}
+[data-slot="brief-entry"] > [data-slot="brief-before"] {
+	margin-top: 4px;
+	color: var(--mc-quiet);
+	font-size: 15px;
+	line-height: 22px;
+}
+[data-slot="brief-actions"] {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px 8px;
+	margin-top: 8px;
+}
+[data-slot="brief-actions"] > time {
+	color: var(--mc-quiet);
+	font: 400 14px / 20px var(--font-sans);
+}
+[data-slot="brief-link"] {
+	display: inline-flex;
+	align-items: center;
+	gap: 7px;
+	min-height: 32px;
+	padding: 0 12px;
+	border-radius: 16px;
+	box-shadow: 0 0 0 1px var(--mc-line);
+	color: var(--mc-ink);
+	font: 500 14px / 20px var(--font-sans);
+}
+[data-slot="brief-link"]:hover {
+	background: var(--mc-hover);
+}
+[data-slot="brief-link"][aria-expanded="true"] {
+	box-shadow: 0 0 0 1px var(--mc-edge);
+}
+[data-slot="brief-link"] svg {
+	flex: none;
+	color: var(--mc-quiet);
+}
+[data-slot="brief-link"][data-quiet="true"] {
+	padding: 0 4px;
+	box-shadow: none;
+	color: var(--mc-quiet);
+	font-weight: 450;
+}
+[data-slot="brief-link"][data-quiet="true"]:hover {
+	background: none;
+	color: var(--mc-ink);
+	text-decoration: underline;
+	text-underline-offset: 3px;
+}
+:is([data-slot="brief-actions"], [data-slot="brief-lead"]) > [data-quiet="true"]:first-child {
+	margin-inline-start: -4px;
+}
+[data-slot="brief-lead"] > [data-slot="brief-link"] {
+	margin: 4px 0 0 -4px;
+}
+[data-slot="brief-play"] {
+	width: 0;
+	height: 0;
+	border: 5px solid transparent;
+	border-inline-start: 9px solid currentcolor;
+	margin-inline-end: -4px;
+}
+[data-slot="brief-basis"] {
+	display: grid;
+	gap: 8px;
+	margin-top: 10px;
+	color: var(--mc-soft);
+	font: 400 16px / 24px var(--font-sans);
+}
+[data-slot="brief-basis"] p {
+	margin: 0;
+}
+
+[data-slot="brief-page"] {
+	width: min(942px, calc(100% - 64px));
+	margin: 0 0 0 135px;
+	padding: 31px 0 96px;
+	animation: inbox-fade 240ms var(--mc-ease);
+}
+[data-slot="brief-title"] {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px 20px;
+}
+[data-slot="brief-title"] h1 {
+	font: 550 27px / 34px var(--font-sans);
+	letter-spacing: -0.6px;
+}
+[data-slot="brief-title"] h1:focus {
+	outline: none;
+}
+[data-slot="brief-title"] input {
+	padding: 4px 8px;
+	border: 0;
+	border-radius: 8px;
+	background: var(--mc-paper);
+	box-shadow: 0 0 0 1px var(--mc-edge);
+	color: var(--mc-ink);
+	font: inherit;
+}
+[data-slot="brief-title"] input::-webkit-datetime-edit {
+	display: none;
+}
+[data-slot="brief-title"] input::-webkit-calendar-picker-indicator {
+	width: 18px;
+	height: 18px;
+	margin: 0;
+	cursor: pointer;
+}
+:is([data-slot="brief-basis-note"], [data-slot="brief-cohort"]) {
+	color: var(--mc-quiet);
+	font: 400 15px / 22px var(--font-sans);
+}
+[data-slot="brief-basis-note"] {
+	margin-top: 6px;
+}
+[data-slot="brief-cohort"] {
+	margin-top: 14px;
+}
+[data-slot="brief-page"] > [data-slot="inbox-coverage"] {
+	padding: 6px 0 0;
+}
+:is(
+	[data-slot="brief-project"],
+	[data-slot="brief-page"] > section,
+	[data-slot="brief-page"] > footer
+) {
+	margin-top: 28px;
+}
+[data-slot="brief-goal"] {
+	margin-top: 10px;
+}
+[data-slot="brief-goal"] > p {
+	color: var(--mc-soft);
+	font: 400 19px / 28px var(--font-sans);
+	text-wrap: pretty;
+}
+[data-slot="brief-goal"] > [data-slot="brief-pending"] {
+	margin-top: 10px;
+	padding-inline-start: 14px;
+	border-inline-start: 2px solid var(--mc-edge);
+	color: var(--mc-quiet);
+	font-size: 16px;
+	line-height: 24px;
+}
+[data-slot="brief-pending"] > span {
+	display: block;
+	color: var(--mc-ink);
+	font-weight: 450;
+}
+:is([data-slot="brief-goal"], [data-slot="brief-page"] > section) > [data-quiet="true"] {
+	margin-inline-start: -4px;
+}
+[data-slot="brief-form"] {
+	display: grid;
+	gap: 10px;
+	max-width: 700px;
+	margin-top: 12px;
+	padding: 14px 14px 12px 16px;
+	border-radius: 16px;
+	box-shadow: 0 0 0 1px var(--mc-edge);
+}
+[data-slot="brief-form"]:has(textarea:focus-visible) {
+	box-shadow: 0 0 0 2px var(--mc-focus);
+}
+[data-slot="inbox-screen"] [data-slot="brief-form"] textarea:focus-visible {
+	outline: none;
+}
+[data-slot="brief-form"] textarea {
+	width: 100%;
+	max-height: 40vh;
+	padding: 0;
+	border: 0;
+	outline: none;
+	resize: none;
+	field-sizing: content;
+	background: none;
+	color: var(--mc-ink);
+	font: 400 17px / 26px var(--font-sans);
+}
+[data-slot="brief-form"] textarea + textarea {
+	padding-top: 10px;
+	border-top: 1px solid var(--mc-hair);
+	font-size: 16px;
+	line-height: 24px;
+}
+[data-slot="brief-form"] select {
+	justify-self: start;
+	max-width: 100%;
+	min-height: 32px;
+	border: 0;
+	background: none;
+	color: var(--mc-soft);
+	font: 500 15px / 20px var(--font-sans);
+}
+[data-slot="brief-form"] > [role="alert"] {
+	color: var(--mc-ink);
+	font: 400 15px / 22px var(--font-sans);
+}
+[data-slot="brief-form"] > div {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: flex-end;
+	gap: 8px;
+}
+[data-slot="brief-form"] > div > select {
+	margin-inline-end: auto;
+	font-weight: 400;
+}
+[data-slot="brief-pictures"] {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 16px;
+	margin-top: 22px;
+}
+[data-slot="brief-picture"] {
+	width: 267px;
+	margin: 0;
+	overflow: hidden;
+	border-radius: 13px;
+	box-shadow: 0 0 0 1px var(--mc-line);
+}
+[data-slot="brief-picture"]:is([data-kind="sketch"], [data-kind="generated"]) {
+	box-shadow: none;
+	outline: 1.5px dashed var(--mc-edge);
+	outline-offset: -1px;
+}
+[data-slot="brief-picture"] figcaption {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+	padding: 10px 12px 12px;
+}
+[data-slot="brief-picture"] small {
+	flex: 1 0 100%;
+	order: -1;
+	color: var(--mc-quiet);
+	font: 400 13px / 18px var(--font-sans);
+}
+[data-slot="brief-entries"] {
+	margin-top: 26px;
+}
+[data-slot="inbox-recap"] {
+	margin-top: 34px;
+	padding-top: 6px;
+	border-top: 1px solid var(--mc-hair);
+}
+[data-slot="inbox-recap"] h2 {
+	margin: 18px 0 2px;
+	font: 600 13px / 18px var(--font-sans);
+}
+[data-slot="inbox-recap"] p {
+	margin: 2px 0 0;
+	color: var(--mc-soft);
+	font: 400 15px / 21px var(--font-sans);
+}
+[data-slot="inbox-recap"] ol {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+[data-slot="inbox-recap-row"] {
+	display: grid;
+	grid-template-columns: 76px minmax(0, 1fr);
+	padding: 8px 0;
+}
+[data-slot="inbox-recap-row"] + [data-slot="inbox-recap-row"] {
+	border-top: 1px solid var(--mc-line);
+}
+[data-slot="inbox-recap"] :is(time, small) {
+	color: var(--mc-quiet);
+	font: 400 13px / 21px var(--font-sans);
+}
+[data-slot="inbox-recap"] li strong,
+[data-slot="inbox-recap-open"] {
+	padding: 0;
+	font: 550 15px / 21px var(--font-sans);
+	text-align: start;
+}
+[data-slot="inbox-recap-open"]:hover {
+	text-decoration: underline;
+}
+[data-slot="brief-page"] > section > h2 {
+	margin-bottom: 6px;
+	color: var(--mc-quiet);
+	font: 500 14px / 20px var(--font-sans);
+}
+[data-slot="brief-page"] > section > ul > li {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px 10px;
+	padding: 6px 0;
+	font: 400 16px / 24px var(--font-sans);
+}
+[data-slot="brief-page"] > section > ul > li > p {
+	flex: 1 0 100%;
+	color: var(--mc-soft);
+	font-size: 15px;
+}
+@container inbox (max-width: 1080px) {
+	[data-slot="brief-page"] {
+		margin-inline: auto;
+	}
+}
+@container inbox (max-width: 720px) {
+	[data-slot="brief-page"] {
+		width: calc(100% - 32px);
+		padding-top: 20px;
+	}
+	[data-slot="brief-lead"] {
+		padding-inline: 16px 4px;
+	}
+	[data-view="brief"] [data-slot="inbox-header"] nav > :not([aria-current]) {
+		display: revert;
+	}
+	[data-view="brief"] [data-slot="inbox-header"] nav {
+		gap: 8px;
+		overflow-x: auto;
+	}
+}
+@media (pointer: coarse) {
+	[data-slot="brief-link"] {
+		min-height: 44px;
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	[data-slot="brief-page"] {
+		animation: none;
+	}
+}
+@media (forced-colors: active) {
+	[data-slot="brief-link"] {
+		border: 1px solid ButtonBorder;
+	}
+}

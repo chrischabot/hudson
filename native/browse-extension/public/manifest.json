@@ -1,0 +1,40 @@
+{
+	"manifest_version": 3,
+	"name": "Hudson Browse",
+	"description": "Lets your Hudson agents use your real Chrome: open their own tabs, take screenshots, and hand logins and payments back to you.",
+	"version": "0.1.5",
+	"minimum_chrome_version": "125",
+	"key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0PTbvwxTBW8hfiuaUUxFfVubi3tteSeMtD452wq9UlvbxTCsobLJMVr1S7qr+UA1ABQVTP57FOR6kSiEFwM7wE8ZeJMnbClDDilpdI+9aNzUfcBLIzPvpFMmHtIEKEDLhb2M8KLVZ/vf/2/g088JPQV02hG9LFbCWvcByqPQcLQVXgyhRUob/On/l3Hw2We7rojQrgxo0exU3wiJ0xOb2CjcQKwP/eRt9WvrkAdtuxyrN46Q7J1PLCXJGappBhwSTVXqmmDhSe7sXmzxiIP+df/2hr+ai2IC4eaxqO1iw1Bxil3ZHVP+oJGu6TpAekbPMM568OFENGoPcZgUhzvDawIDAQAB",
+	"icons": {
+		"16": "icons/icon-16.png",
+		"32": "icons/icon-32.png",
+		"48": "icons/icon-48.png",
+		"128": "icons/icon-128.png"
+	},
+	"action": {
+		"default_title": "Hudson Browse · Click to let Hudson use this tab",
+		"default_icon": {
+			"16": "icons/icon-16.png",
+			"32": "icons/icon-32.png"
+		}
+	},
+	"options_ui": {
+		"page": "settings.html",
+		"open_in_tab": true
+	},
+	"background": {
+		"service_worker": "background.js",
+		"type": "module"
+	},
+	"permissions": [
+		"debugger",
+		"tabs",
+		"tabGroups",
+		"storage",
+		"alarms",
+		"webNavigation",
+		"scripting",
+		"notifications"
+	],
+	"host_permissions": ["<all_urls>"]
+}

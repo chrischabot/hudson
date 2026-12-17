@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en" data-surface="web" data-hudson-sw="/sw.js">
+	<head>
+		<meta charset="utf-8" />
+		<meta
+			http-equiv="Content-Security-Policy"
+			content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self'; connect-src 'self' https: wss:; frame-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'"
+		/>
+		<meta name="referrer" content="no-referrer" />
+		<meta name="hudson-worker" content="/sw.js" />
+		<link rel="manifest" href="/manifest.webmanifest" />
+		<link rel="icon" type="image/svg+xml" href="/icons/hudson-bell.svg" />
+		<link rel="apple-touch-icon" href="/icons/icon-192.png" />
+		<meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff" />
+		<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#191919" />
+		<meta
+			name="viewport"
+			content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"
+		/>
+		<meta name="description" content="Hudson — durable AI agent workbench on your own machines." />
+		<link rel="stylesheet" href="/src/theme.css" />
+		<title>Hudson</title>
+	</head>
+	<body>
+		<div id="root"></div>
+		<script type="module" src="/src/main.ts"></script>
+	</body>
+</html>

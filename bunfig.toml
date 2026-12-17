@@ -1,0 +1,26 @@
+[install]
+peer = false
+minimumReleaseAge = 604800
+minimumReleaseAgeExcludes = [
+	"effect",
+	"@opentui/core",
+	"@biomejs/biome",
+	"openai",
+	"@anthropic-ai/sdk",
+	"@google/genai",
+	"@modelcontextprotocol/client",
+	"@modelcontextprotocol/ext-apps",
+	"@pierre/diffs",
+	"shiki",
+	"electron"
+]
+
+[test]
+pathIgnorePatterns = [
+	"vendor/**",
+	"docs/**",
+	"native/**",
+	"dist/**",
+	"out/**",
+	"node_modules/**"
+]

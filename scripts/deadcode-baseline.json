@@ -1,0 +1,9 @@
+{
+	"exports": [
+		"e2e/channels/driver.ts#TelegramCall",
+		"e2e/channels/driver.ts#SlackPost",
+		"e2e/executive/p5/release-cases.ts#CaseEvidence"
+	],
+	"files": [],
+	"dependencies": []
+}

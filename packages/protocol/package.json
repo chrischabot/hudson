@@ -1,0 +1,21 @@
+{
+	"name": "@hudson/protocol",
+	"private": true,
+	"type": "module",
+	"sideEffects": false,
+	"exports": {
+		".": "./src/index.ts",
+		"./encoding": "./src/encoding.ts",
+		"./ssp": "./src/ssp.ts",
+		"./ssp/*": "./src/ssp/*.ts",
+		"./rp": "./src/rp.ts",
+		"./rp/*": "./src/rp/*.ts",
+		"./*": "./src/*.ts"
+	},
+	"dependencies": {
+		"effect": "catalog:",
+		"@noble/curves": "catalog:",
+		"@noble/hashes": "catalog:",
+		"@hpke/core": "catalog:"
+	}
+}

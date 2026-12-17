@@ -1,0 +1,23 @@
+{
+	"name": "@hudson/broker",
+	"private": true,
+	"type": "module",
+	"sideEffects": false,
+	"exports": {
+		".": "./src/index.ts",
+		"./*": "./src/*.ts"
+	},
+	"dependencies": {
+		"@1password/sdk": "catalog:",
+		"@hudson/protocol": "workspace:*",
+		"@hudson/shared": "workspace:*",
+		"@hudson/store": "workspace:*",
+		"@hudson/telemetry": "workspace:*",
+		"@modelcontextprotocol/client": "catalog:",
+		"effect": "catalog:",
+		"htmlparser2": "catalog:"
+	},
+	"devDependencies": {
+		"fast-check": "catalog:"
+	}
+}

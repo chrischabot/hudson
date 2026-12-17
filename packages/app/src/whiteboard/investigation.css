@@ -1,0 +1,111 @@
+.wb-project-access {
+	border-block: 1px solid var(--line);
+	padding-block: 15px;
+	overflow-wrap: anywhere;
+}
+.wb-access .wb-project-access > p:last-child {
+	margin-bottom: 0;
+}
+.wb-dialog .wb-project-access > button {
+	border: 1px solid var(--line);
+	height: 36px;
+	padding: 0 10px;
+	font-size: 13px;
+}
+.wb-project-access > .wb-file {
+	color: var(--focus);
+	padding-left: 9px;
+	background: color-mix(in srgb, var(--focus) 9%, var(--paper));
+	border-radius: 7px;
+}
+.wb-share-heading {
+	display: block;
+	margin: 15px 0 12px;
+}
+.wb-investigation {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: 12px;
+	padding: 5px 14px;
+	border-bottom: 1px solid var(--line);
+	color: var(--soft);
+	font-size: 13px;
+	background: var(--base);
+}
+.wb-investigation > span {
+	overflow-wrap: anywhere;
+}
+.wb-investigation [data-wb="evidence"] {
+	color: var(--focus);
+}
+.wb-investigation [data-wb="stop-inquiry"] {
+	color: var(--warn);
+}
+.wb-panel.wb-evidence {
+	width: clamp(305px, 31vw, 440px);
+	max-width: 100%;
+}
+.wb-findings {
+	padding: 0 18px 16px;
+	font-size: 14px;
+	line-height: 1.5;
+	user-select: text;
+	overflow: auto;
+	overflow-wrap: anywhere;
+}
+.wb-findings section {
+	border-bottom: 1px solid var(--line);
+	padding: 8px 0 18px;
+	margin-bottom: 14px;
+}
+.wb-findings p {
+	margin: 6px 0 0;
+}
+.wb-outcome {
+	display: block;
+	color: var(--soft);
+	margin-bottom: 6px;
+	font-size: 12px;
+	font-weight: 560;
+}
+.wb-outcome[data-status="succeeded"] {
+	color: var(--good);
+}
+.wb-outcome:is([data-status="partial"], [data-status="failed"]) {
+	color: var(--warn);
+}
+.wb-finding {
+	padding-top: 14px;
+	font-size: 13px;
+}
+.wb-finding p,
+.wb-retention {
+	color: var(--soft);
+}
+.wb-finding details {
+	margin-top: 8px;
+}
+.wb-finding summary {
+	cursor: pointer;
+	color: var(--focus);
+}
+.wb-finding pre {
+	white-space: pre-wrap;
+	font:
+		12px / 1.5 ui-monospace,
+		monospace;
+	background: var(--base);
+	border: 1px solid var(--line);
+	padding: 10px;
+	border-radius: 7px;
+	margin: 6px 0;
+}
+.wb-retention {
+	font-size: 12px;
+}
+@media (max-height: 520px) {
+	.wb-investigation {
+		padding-block: 1px;
+	}
+}

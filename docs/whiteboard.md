@@ -1,0 +1,58 @@
+# Talk through a diagram in Hudson
+
+Open **Whiteboard** in the header of a local Chief, project or thread conversation in Hudson desktop. Each conversation keeps its own drawing on this Mac. From the welcome screen, **Open personal whiteboard** gives you a separate board even before you connect a host.
+
+You can draw and save offline. Double-click empty space to make a note. Pick the arrow tool and click two notes in order. The arrow follows when you drag either note. Double-click the arrow to label it. You can also draw freehand, erase, pan, zoom and fit the diagram to the window.
+
+## Try a conversation
+
+1. Sign in to the local Codex CLI with ChatGPT. Voice needs a compatible Codex app-server with realtime voice and reasoning model access. Hudson uses the default reasoning model offered by your Codex account and lets Codex select its realtime voice model. To select specific supported models, set `HUDSON_WHITEBOARD_MODEL` and `HUDSON_WHITEBOARD_VOICE_MODEL` before opening Hudson.
+2. Choose **Context** if you want to include recent messages, a project brief or a few text files. Review the material before sharing.
+3. Choose **Start voice** and grant microphone access. Try “Draw a browser and a server. Show me where the request starts.”
+4. Select the arrow and ask “Why do we need this step? Show me what changes if we add a cache.” Speak over the reply to interrupt. You can also mute your microphone and type a question during the call.
+5. Use **Undo** to take back a drawing, including a change by Hudson. **End call** releases the microphone and leaves the drawing open.
+
+Press Enter to save a note or Shift-Enter to insert a line. Use the arrow keys to nudge the selected note or stroke. Delete removes it and any attached arrows. Command-Z undoes the last edit and Shift-Command-Z redoes it. Undo history lasts until you close the board.
+
+## Investigate a project
+
+Open **Whiteboard** in a local project conversation, then choose **Context** before starting the call.
+
+- **Allow project access** lets Hudson look up the current project's goal, decisions, work, reports and mission results. The project name appears beside the control. The separate **Include project brief** button shares a snapshot instead.
+- **Choose project folder** opens a native picker. Select the repository or a narrower folder for questions about implementation. This also works from a personal, Chief or thread whiteboard. The room alone never grants access to a checkout.
+
+You can choose either source or both. Choose **Start voice** and try “Compare what we promised about checkout expiry with what the code enforces. Draw the gap.” To ask in writing, mute the microphone and use **Ask Hudson**.
+
+Hudson starts a private investigation. An orchestrator assigns one or two workers to read the approved sources and compares their findings. A worker can list paths, search text and read excerpts. It cannot run commands, edit project files, dispatch more work or draw. Hudson uses the same mission dispatch, assignment, wait and settlement operations as project work in a temporary project store. It leaves ongoing assignments and the real project queue alone.
+
+Open **Findings** to see what each worker found. Expand a location to inspect the actual excerpt. For code, the numbers refer to lines in the file at the time of the read. For project records, they refer to the lines in Hudson's text view. These excerpts establish what was read. Check the reasoning against them, especially when a decision, a report and a checkout disagree. A checkout alone cannot establish what is deployed.
+
+Try “What would that mean for someone returning a minute later?” Hudson can reuse the last finding in this call. Say “Check again” for a fresh lookup. Speak over Hudson, edit the diagram or choose **Stop investigation** to interrupt. The most recent eight investigations stay in memory until you close the board. Ending the call clears project and folder access.
+
+### Scope and limits
+
+The project lookup requires a local project room on its current host. Hudson checks the room and project binding before reading and before using results. Workers can see selected fields from up to 100 records of each kind within a bounded scan. Older records or large reports may be missing.
+
+Folder access covers supported text and source files up to 512 KiB. Hudson skips hidden files, symbolic and hard links, common generated and credential paths, and files matching common credential patterns. It applies exclusions from readable local Git ignore files conservatively. These filters cannot recognize every secret. Only select material you are comfortable sharing with OpenAI.
+
+The folder index has a 24,000-file limit. Each worker has up to 14 read operations and a search budget. Investigations time out after 90 seconds. A worker must cite an excerpt it actually received. Hudson marks partial results, and a failed investigation cannot draw a new answer. If evidence is missing, narrow the folder or ask about one file, symbol or decision at a time.
+
+## What leaves the Mac
+
+Voice sends your microphone audio to OpenAI. The backing reasoning session can read the current diagram, selection, typed questions and any context you choose. It can add, update, remove and point at objects. If you allow investigations, the orchestrator and workers also use your Codex sign-in. Questions, source names, file paths, excerpts and findings can reach OpenAI. The investigation tools have no write access to your project.
+
+The project brief can include the project name and goal, an available plan summary and up to three reports. It may finish loading after the board opens. Preview the brief in **Context**. Choosing **Include project brief** keeps that version until you deselect it.
+
+At call start you can also share up to 12 recent messages and up to eight small UTF-8 files within a combined 20,000-character limit. Drafts, attachments and tool output are excluded from conversation sharing. Hudson blocks several common credential formats. Review the text yourself before sending it. End the call to change what you share.
+
+Hudson saves the drawing under the desktop profile’s whiteboards directory. It keeps captions in memory while the board is open. Copy the transcript from **Conversation** before closing if you want to keep it. Clearing the drawing and closing the board removes its contents from the current local board. It cannot recall data already shared with OpenAI.
+
+## Included usage
+
+Voice uses the local Codex sign-in. Hudson refuses API-key authentication, unrecognized or metered plans, provider overrides and missing permission for ordinary included usage. It checks reported usage at startup and every 15 seconds and listens for limit updates. It stops at 95% of a reported usage window or on a drop in reported credits. There is no API-key fallback or automatic purchase.
+
+These checks depend on the timestamps and accuracy of provider reports. Only the provider can enforce a hard spending limit. A call can consume included allowance. If a call stops, the diagram is still available for local editing.
+
+## Verification
+
+Run `bun scripts/test.ts e2e/desktop/whiteboard.test.ts e2e/desktop/whiteboard-mission.test.ts` for isolated desktop and mission journeys. They use a local WebRTC peer, a virtual microphone and a test Codex process. They do not contact a model or use a personal sign-in. The [desktop security journeys](../e2e/desktop/desktop-security.test.ts) also verify project context and cross-room isolation.

@@ -1,0 +1,64 @@
+{
+	"id": "/",
+	"name": "Hudson",
+	"short_name": "Hudson",
+	"description": "Durable AI agent workbench on your own machines.",
+	"start_url": "/",
+	"scope": "/",
+	"display": "standalone",
+	"theme_color": "#ffffff",
+	"background_color": "#ffffff",
+	"icons": [
+		{
+			"src": "/icons/icon-192.png",
+			"sizes": "192x192",
+			"type": "image/png",
+			"purpose": "any"
+		},
+		{
+			"src": "/icons/icon-512.png",
+			"sizes": "512x512",
+			"type": "image/png",
+			"purpose": "any"
+		},
+		{
+			"src": "/icons/icon-maskable-512.png",
+			"sizes": "512x512",
+			"type": "image/png",
+			"purpose": "maskable"
+		}
+	],
+	"shortcuts": [
+		{
+			"name": "New thread",
+			"short_name": "New",
+			"url": "/new"
+		},
+		{
+			"name": "Needs you",
+			"short_name": "Needs you",
+			"url": "/needs-you"
+		},
+		{
+			"name": "Chief",
+			"short_name": "Chief",
+			"url": "/chief"
+		}
+	],
+	"share_target": {
+		"action": "/_share-target",
+		"method": "POST",
+		"enctype": "multipart/form-data",
+		"params": {
+			"title": "title",
+			"text": "text",
+			"url": "url",
+			"files": [
+				{
+					"name": "files",
+					"accept": ["*/*"]
+				}
+			]
+		}
+	}
+}

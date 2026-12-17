@@ -1,0 +1,461 @@
+{
+	"targets": [
+		{
+			"file": "packages/policy/src/rules.ts",
+			"tests": [
+				"packages/policy/test/preflight-mutation.test.ts",
+				"packages/policy/test/policy-invariants.test.ts"
+			]
+		},
+		{
+			"file": "packages/policy/src/snapshot.ts",
+			"tests": [
+				"packages/policy/test/preflight-mutation.test.ts",
+				"packages/policy/test/policy-invariants.test.ts"
+			]
+		},
+		{
+			"file": "packages/policy/src/held.ts",
+			"tests": [
+				"packages/policy/test/held-mutation.test.ts",
+				"packages/policy/test/policy-invariants.test.ts"
+			]
+		},
+		{
+			"file": "packages/protocol/src/canonical.ts",
+			"tests": [
+				"packages/protocol/test/canonical-mutation.test.ts",
+				"packages/protocol/test/wire-corpus.test.ts",
+				"packages/protocol/test/decoder-fuzz.test.ts"
+			]
+		},
+		{
+			"file": "packages/protocol/src/codec.ts",
+			"tests": [
+				"packages/protocol/test/codec-mutation.test.ts",
+				"packages/protocol/test/wire-corpus.test.ts",
+				"packages/protocol/test/decoder-fuzz.test.ts"
+			]
+		},
+		{
+			"file": "packages/protocol/src/ids.ts",
+			"tests": [
+				"packages/protocol/test/canonical-mutation.test.ts",
+				"packages/protocol/test/wire-corpus.test.ts",
+				"packages/protocol/test/decoder-fuzz.test.ts"
+			]
+		},
+		{
+			"file": "packages/protocol/src/encoding.ts",
+			"tests": [
+				"packages/protocol/test/canonical-mutation.test.ts",
+				"packages/protocol/test/wire-corpus.test.ts",
+				"packages/protocol/test/decoder-fuzz.test.ts"
+			]
+		},
+		{
+			"file": "packages/telemetry/src/redact.ts",
+			"tests": [
+				"packages/telemetry/test/redact-mutation.test.ts",
+				"packages/telemetry/test/telemetry-invariants.test.ts"
+			]
+		}
+	],
+	"equivalent": [
+		{
+			"file": "packages/protocol/src/canonical.ts",
+			"id": "relational:compareUtf16:8dce3119:0",
+			"reason": "compareUtf16 only sorts Object.keys output, which never contains two equal keys, so the equality case is unreachable."
+		},
+		{
+			"file": "packages/protocol/src/canonical.ts",
+			"id": "relational:compareUtf16:f9ae34d3:0",
+			"reason": "compareUtf16 only sorts Object.keys output, which never contains two equal keys, so the equality case is unreachable."
+		},
+		{
+			"file": "packages/protocol/src/canonical.ts",
+			"id": "off-by-one:compareUtf16:5b2d0832:0",
+			"reason": "compareUtf16 only sorts Object.keys output, which never contains two equal keys, so the equality case is unreachable."
+		},
+		{
+			"file": "packages/protocol/src/canonical.ts",
+			"id": "off-by-one:compareUtf16:39e2da9e:0",
+			"reason": "compareUtf16 only sorts Object.keys output, which never contains two equal keys, so the equality case is unreachable."
+		},
+		{
+			"file": "packages/protocol/src/canonical.ts",
+			"id": "off-by-one:compareUtf16:0bba05f5:0",
+			"reason": "Array.prototype.sort only uses the sign of the comparator result; -2 and 2 order exactly like -1 and 1."
+		},
+		{
+			"file": "packages/protocol/src/canonical.ts",
+			"id": "off-by-one:compareUtf16:0bba05f5:1",
+			"reason": "Array.prototype.sort only uses the sign of the comparator result; -2 and 2 order exactly like -1 and 1."
+		},
+		{
+			"file": "packages/protocol/src/canonical.ts",
+			"id": "conditional-swap:compareUtf16:61904963:0",
+			"reason": "Engine-specific: JavaScriptCore's sort only asks whether the comparator is negative, so returning 0 instead of 1 for distinct keys gives the same order in Bun (checked on 20,000 random key sets). Revisit if canonical.ts ever runs on another engine."
+		},
+		{
+			"file": "packages/protocol/src/canonical.ts",
+			"id": "off-by-one:compareUtf16:dc5086eb:1",
+			"reason": "Engine-specific: JavaScriptCore's sort only asks whether the comparator is negative, so returning 0 instead of 1 for distinct keys gives the same order in Bun (checked on 20,000 random key sets). Revisit if canonical.ts ever runs on another engine."
+		},
+		{
+			"file": "packages/protocol/src/canonical.ts",
+			"id": "logical:validateNode:68d63892:6",
+			"reason": "Keys come from Object.keys, so the descriptor always exists; an accessor descriptor has no value, and validateNode(undefined) already returns false."
+		},
+		{
+			"file": "packages/protocol/src/codec.ts",
+			"id": "arithmetic:utf8ByteLength:6d72596e:0",
+			"reason": "Reading one past the end yields NaN, which fails the low-surrogate test and lands in the same 3-byte branch as the guarded path."
+		},
+		{
+			"file": "packages/protocol/src/codec.ts",
+			"id": "off-by-one:utf8ByteLength:dc5086eb:1",
+			"reason": "Reading one past the end yields NaN, which fails the low-surrogate test and lands in the same 3-byte branch as the guarded path."
+		},
+		{
+			"file": "packages/protocol/src/codec.ts",
+			"id": "relational:utf8ByteLength:8dce3119:3",
+			"reason": "Reading one past the end yields NaN, which fails the low-surrogate test and lands in the same 3-byte branch as the guarded path."
+		},
+		{
+			"file": "packages/protocol/src/codec.ts",
+			"id": "relational:readVarint:8dce3119:0",
+			"reason": "A fifth byte either terminates the varint or exceeds 0x0f and throws, so a sixth iteration is unreachable."
+		},
+		{
+			"file": "packages/protocol/src/codec.ts",
+			"id": "off-by-one:readVarint:845e4e65:0",
+			"reason": "A fifth byte either terminates the varint or exceeds 0x0f and throws, so a sixth iteration is unreachable."
+		},
+		{
+			"file": "packages/protocol/src/codec.ts",
+			"id": "relational:encodeEnvelopeWithPrefix:f9ae34d3:4",
+			"reason": "bodyLen is derived from body, and copying an empty body writes nothing."
+		},
+		{
+			"file": "packages/protocol/src/codec.ts",
+			"id": "off-by-one:encodeEnvelopeWithPrefix:39e2da9e:2",
+			"reason": "bodyLen is derived from body, and copying an empty body writes nothing."
+		},
+		{
+			"file": "packages/protocol/src/codec.ts",
+			"id": "logical:encodeEnvelopeWithPrefix:9d185741:1",
+			"reason": "bodyLen is derived from body, and copying an empty body writes nothing."
+		},
+		{
+			"file": "packages/protocol/src/codec.ts",
+			"id": "conditional-swap:decodeEnvelopeEffect.catch.message:4ebc72ff:0",
+			"reason": "decodeEnvelope only throws ProtocolCodecError for Uint8Array input, so the fallback message branch is unreachable."
+		},
+		{
+			"file": "packages/protocol/src/codec.ts",
+			"id": "conditional-swap:decodeEnvelopeBody:29006556:0",
+			"reason": "inputChunkBytes only sets streaming granularity and falls back to the default when undefined; the decoded bytes are identical."
+		},
+		{
+			"file": "packages/protocol/src/codec.ts",
+			"id": "equality:decodeEnvelopeBody:9e8cafab:0",
+			"reason": "inputChunkBytes only sets streaming granularity and falls back to the default when undefined; the decoded bytes are identical."
+		},
+		{
+			"file": "packages/protocol/src/codec.ts",
+			"id": "conditional-swap:encodeCompressedEnvelopeEffect:2907b243:0",
+			"reason": "checkedWireLimits always throws ProtocolCodecError with reason invalid_limits; re-wrapping it yields the same reason and message, and the non-codec branch is unreachable."
+		},
+		{
+			"file": "packages/protocol/src/codec.ts",
+			"id": "conditional-swap:encodeCompressedEnvelopeEffect.message:4ebc72ff:0",
+			"reason": "checkedWireLimits always throws ProtocolCodecError with reason invalid_limits; re-wrapping it yields the same reason and message, and the non-codec branch is unreachable."
+		},
+		{
+			"file": "packages/protocol/src/encoding.ts",
+			"id": "off-by-one:constantTimeEqual.i:39e2da9e:0",
+			"reason": "Lengths are checked equal first, so the fallback operand is only used for out-of-range indices, where both sides are undefined and contribute zero."
+		},
+		{
+			"file": "packages/protocol/src/encoding.ts",
+			"id": "relational:constantTimeEqual:8dce3119:0",
+			"reason": "Lengths are checked equal first, so the fallback operand is only used for out-of-range indices, where both sides are undefined and contribute zero."
+		},
+		{
+			"file": "packages/protocol/src/encoding.ts",
+			"id": "off-by-one:constantTimeEqual:5b2d0832:0",
+			"reason": "Lengths are checked equal first, so the fallback operand is only used for out-of-range indices, where both sides are undefined and contribute zero."
+		},
+		{
+			"file": "packages/protocol/src/encoding.ts",
+			"id": "off-by-one:constantTimeEqual:39e2da9e:0",
+			"reason": "Lengths are checked equal first, so the fallback operand is only used for out-of-range indices, where both sides are undefined and contribute zero."
+		},
+		{
+			"file": "packages/protocol/src/encoding.ts",
+			"id": "off-by-one:constantTimeEqual:39e2da9e:1",
+			"reason": "Lengths are checked equal first, so the fallback operand is only used for out-of-range indices, where both sides are undefined and contribute zero."
+		},
+		{
+			"file": "packages/protocol/src/encoding.ts",
+			"id": "off-by-one:constantTimeEqual:5b2d0832:1",
+			"reason": "Lengths are checked equal first, so the fallback operand is only used for out-of-range indices, where both sides are undefined and contribute zero."
+		},
+		{
+			"file": "packages/protocol/src/encoding.ts",
+			"id": "off-by-one:base64UrlEncode.chunkSize:a8494ef7:0",
+			"reason": "The chunk size only bounds String.fromCharCode's argument count; a different size or one extra empty slice produces the same binary string."
+		},
+		{
+			"file": "packages/protocol/src/encoding.ts",
+			"id": "off-by-one:base64UrlEncode.chunkSize:bc4cbece:0",
+			"reason": "The chunk size only bounds String.fromCharCode's argument count; a different size or one extra empty slice produces the same binary string."
+		},
+		{
+			"file": "packages/protocol/src/encoding.ts",
+			"id": "relational:base64UrlEncode:8dce3119:0",
+			"reason": "The chunk size only bounds String.fromCharCode's argument count; a different size or one extra empty slice produces the same binary string."
+		},
+		{
+			"file": "packages/protocol/src/encoding.ts",
+			"id": "arithmetic:base64UrlDecode.padLen:4182516c:0",
+			"reason": "atob implements forgiving-base64, which accepts input without padding, and the canonical re-encode check still runs."
+		},
+		{
+			"file": "packages/protocol/src/encoding.ts",
+			"id": "off-by-one:base64UrlDecode.i:39e2da9e:0",
+			"reason": "Writes to out-of-range Uint8Array indices are ignored, so the extra iteration has no effect."
+		},
+		{
+			"file": "packages/protocol/src/encoding.ts",
+			"id": "relational:base64UrlDecode:8dce3119:0",
+			"reason": "Writes to out-of-range Uint8Array indices are ignored, so the extra iteration has no effect."
+		},
+		{
+			"file": "packages/protocol/src/encoding.ts",
+			"id": "off-by-one:hexDecode.i:39e2da9e:0",
+			"reason": "Writes to out-of-range Uint8Array indices are ignored, so the extra iteration has no effect."
+		},
+		{
+			"file": "packages/protocol/src/encoding.ts",
+			"id": "relational:hexDecode:8dce3119:0",
+			"reason": "Writes to out-of-range Uint8Array indices are ignored, so the extra iteration has no effect."
+		},
+		{
+			"file": "packages/protocol/src/encoding.ts",
+			"id": "off-by-one:base32Encode.buffer:5b2d0832:0",
+			"reason": "Stray initial bits sit above every 5-bit window read from the buffer and are shifted out of the 32-bit range before they could be read; the final flush only uses the low bits."
+		},
+		{
+			"file": "packages/protocol/src/encoding.ts",
+			"id": "off-by-one:base32Encode.buffer:39e2da9e:0",
+			"reason": "Stray initial bits sit above every 5-bit window read from the buffer and are shifted out of the 32-bit range before they could be read; the final flush only uses the low bits."
+		},
+		{
+			"file": "packages/protocol/src/encoding.ts",
+			"id": "relational:base32Encode:a6348ec9:0",
+			"reason": "Holding exactly five bits back only delays one character: the next byte or the final flush emits the same character, and the buffer never exceeds 13 live bits."
+		},
+		{
+			"file": "packages/protocol/src/encoding.ts",
+			"id": "off-by-one:base32Encode:845e4e65:0",
+			"reason": "Holding exactly five bits back only delays one character: the next byte or the final flush emits the same character, and the buffer never exceeds 13 live bits."
+		},
+		{
+			"file": "packages/protocol/src/encoding.ts",
+			"id": "off-by-one:base32Encode:8da002f6:1",
+			"reason": "In the final flush 1 to 4 bits remain, so the left-shifted value always has bit 0 clear and masking with 30 equals masking with 31."
+		},
+		{
+			"file": "packages/policy/src/rules.ts",
+			"id": "off-by-one:matchesDestination:0bba05f5:1",
+			"reason": "Missing an adjacent second star cannot reach a true branch: domain:*. and email:*@ need a non-star after the first star, and repo:/* needs the star last."
+		},
+		{
+			"file": "packages/policy/src/rules.ts",
+			"id": "off-by-one:compileDestinationMatcher:0bba05f5:1",
+			"reason": "Missing an adjacent second star cannot reach a true branch: domain:*. and email:*@ need a non-star after the first star, and repo:/* needs the star last."
+		},
+		{
+			"file": "packages/policy/src/rules.ts",
+			"id": "off-by-one:scopeContains.now:39e2da9e:0",
+			"reason": "inScope never reads now; only grant expiry does, and scopeContains does not consult expiry."
+		},
+		{
+			"file": "packages/policy/src/rules.ts",
+			"id": "off-by-one:scopeContains.now:5b2d0832:0",
+			"reason": "inScope never reads now; only grant expiry does, and scopeContains does not consult expiry."
+		},
+		{
+			"file": "packages/policy/src/rules.ts",
+			"id": "off-by-one:matchingAction.i:39e2da9e:0",
+			"reason": "Out-of-range records read as undefined and are skipped by the kind check."
+		},
+		{
+			"file": "packages/policy/src/rules.ts",
+			"id": "relational:matchingAction:8dce3119:0",
+			"reason": "Out-of-range records read as undefined and are skipped by the kind check."
+		},
+		{
+			"file": "packages/policy/src/rules.ts",
+			"id": "off-by-one:matchingSend.i:39e2da9e:0",
+			"reason": "Out-of-range records read as undefined and are skipped by the kind check."
+		},
+		{
+			"file": "packages/policy/src/rules.ts",
+			"id": "relational:matchingSend:8dce3119:0",
+			"reason": "Out-of-range records read as undefined and are skipped by the kind check."
+		},
+		{
+			"file": "packages/policy/src/rules.ts",
+			"id": "off-by-one:matchingSpend.i:39e2da9e:0",
+			"reason": "Out-of-range records read as undefined and are skipped by the kind check."
+		},
+		{
+			"file": "packages/policy/src/rules.ts",
+			"id": "relational:matchingSpend:8dce3119:0",
+			"reason": "Out-of-range records read as undefined and are skipped by the kind check."
+		},
+		{
+			"file": "packages/policy/src/rules.ts",
+			"id": "off-by-one:coverageCases.n:5b2d0832:0",
+			"reason": "The probe name only has to be fresh, and the loop keeps searching until it is, whatever the start or step."
+		},
+		{
+			"file": "packages/policy/src/rules.ts",
+			"id": "off-by-one:coverageCases.n:39e2da9e:0",
+			"reason": "The probe name only has to be fresh, and the loop keeps searching until it is, whatever the start or step."
+		},
+		{
+			"file": "packages/policy/src/rules.ts",
+			"id": "arithmetic:coverageCases:6eb2216f:0",
+			"reason": "The probe name only has to be fresh, and the loop keeps searching until it is, whatever the start or step."
+		},
+		{
+			"file": "packages/policy/src/held.ts",
+			"id": "equality:makePolicyHeldService:420e1a09:0",
+			"reason": "The startup scan only pre-registers waiters as an optimisation: ensureWaiter creates a deferred on demand and waitFor re-reads the row after registering, so skipping or truncating the scan changes no result."
+		},
+		{
+			"file": "packages/policy/src/held.ts",
+			"id": "off-by-one:makePolicyHeldService:5b2d0832:0",
+			"reason": "The startup scan only pre-registers waiters as an optimisation: ensureWaiter creates a deferred on demand and waitFor re-reads the row after registering, so skipping or truncating the scan changes no result."
+		},
+		{
+			"file": "packages/policy/src/held.ts",
+			"id": "off-by-one:makePolicyHeldService:39e2da9e:0",
+			"reason": "The startup scan only pre-registers waiters as an optimisation: ensureWaiter creates a deferred on demand and waitFor re-reads the row after registering, so skipping or truncating the scan changes no result."
+		},
+		{
+			"file": "packages/policy/src/held.ts",
+			"id": "relational:makePolicyHeldService:8dce3119:0",
+			"reason": "The startup scan only pre-registers waiters as an optimisation: ensureWaiter creates a deferred on demand and waitFor re-reads the row after registering, so skipping or truncating the scan changes no result."
+		},
+		{
+			"file": "packages/policy/src/held.ts",
+			"id": "relational:makePolicyHeldService.waitFor:0c31234c:0",
+			"reason": "Moving the immediate-expiry shortcut by a millisecond hands the hold to the deadline loop, which expires it at the same clock instant with the same record."
+		},
+		{
+			"file": "packages/policy/src/held.ts",
+			"id": "off-by-one:makePolicyHeldService.waitFor:5b2d0832:0",
+			"reason": "Moving the immediate-expiry shortcut by a millisecond hands the hold to the deadline loop, which expires it at the same clock instant with the same record."
+		},
+		{
+			"file": "packages/policy/src/held.ts",
+			"id": "off-by-one:makePolicyHeldService.waitFor:39e2da9e:0",
+			"reason": "Moving the immediate-expiry shortcut by a millisecond hands the hold to the deadline loop, which expires it at the same clock instant with the same record."
+		},
+		{
+			"file": "packages/policy/src/held.ts",
+			"id": "equality:makePolicyHeldService.waitFor:9e8cafab:1",
+			"reason": "An expiry at or after the deadline always resolves the open row, so the record is never missing or open here; a skipped early return falls through to the re-read, which returns the same expired record."
+		},
+		{
+			"file": "packages/policy/src/held.ts",
+			"id": "logical:makePolicyHeldService.waitFor:9d185741:0",
+			"reason": "An expiry at or after the deadline always resolves the open row, so the record is never missing or open here; a skipped early return falls through to the re-read, which returns the same expired record."
+		},
+		{
+			"file": "packages/policy/src/held.ts",
+			"id": "equality:makePolicyHeldService.waitFor:9e8cafab:2",
+			"reason": "An expiry at or after the deadline always resolves the open row, so the record is never missing or open here; a skipped early return falls through to the re-read, which returns the same expired record."
+		},
+		{
+			"file": "packages/policy/src/held.ts",
+			"id": "string-empty:makePolicyHeldService.waitFor:41d04033:1",
+			"reason": "An expiry at or after the deadline always resolves the open row, so the record is never missing or open here; a skipped early return falls through to the re-read, which returns the same expired record."
+		},
+		{
+			"file": "packages/policy/src/held.ts",
+			"id": "equality:makePolicyHeldService.waitFor.deadlineEffect:9e8cafab:0",
+			"reason": "An expiry at or after the deadline always resolves the open row, so the record is never missing or open here; a skipped early return falls through to the re-read, which returns the same expired record."
+		},
+		{
+			"file": "packages/policy/src/held.ts",
+			"id": "logical:makePolicyHeldService.waitFor.deadlineEffect:9d185741:0",
+			"reason": "An expiry at or after the deadline always resolves the open row, so the record is never missing or open here; a skipped early return falls through to the re-read, which returns the same expired record."
+		},
+		{
+			"file": "packages/policy/src/held.ts",
+			"id": "equality:makePolicyHeldService.waitFor.deadlineEffect:9e8cafab:1",
+			"reason": "An expiry at or after the deadline always resolves the open row, so the record is never missing or open here; a skipped early return falls through to the re-read, which returns the same expired record."
+		},
+		{
+			"file": "packages/policy/src/held.ts",
+			"id": "string-empty:makePolicyHeldService.waitFor.deadlineEffect:41d04033:0",
+			"reason": "An expiry at or after the deadline always resolves the open row, so the record is never missing or open here; a skipped early return falls through to the re-read, which returns the same expired record."
+		},
+		{
+			"file": "packages/policy/src/held.ts",
+			"id": "conditional-swap:makePolicyHeldService.waitFor.deadlineEffect.latestRow.catch.message:4ebc72ff:0",
+			"reason": "The re-read and poll branch runs only if a deadline expiry leaves the row open, which cannot happen: a hold's revision changes only when it is resolved, so the expiry's compare-and-swap always succeeds or finds the hold already resolved."
+		},
+		{
+			"file": "packages/policy/src/held.ts",
+			"id": "equality:makePolicyHeldService.waitFor.deadlineEffect:9e8cafab:2",
+			"reason": "The re-read and poll branch runs only if a deadline expiry leaves the row open, which cannot happen: a hold's revision changes only when it is resolved, so the expiry's compare-and-swap always succeeds or finds the hold already resolved."
+		},
+		{
+			"file": "packages/policy/src/held.ts",
+			"id": "boolean-literal:makePolicyHeldService.waitFor.deadlineEffect.latest.try:28bed6fd:0",
+			"reason": "The re-read and poll branch runs only if a deadline expiry leaves the row open, which cannot happen: a hold's revision changes only when it is resolved, so the expiry's compare-and-swap always succeeds or finds the hold already resolved."
+		},
+		{
+			"file": "packages/policy/src/held.ts",
+			"id": "conditional-swap:makePolicyHeldService.waitFor.deadlineEffect.latest.catch:869dc531:0",
+			"reason": "The re-read and poll branch runs only if a deadline expiry leaves the row open, which cannot happen: a hold's revision changes only when it is resolved, so the expiry's compare-and-swap always succeeds or finds the hold already resolved."
+		},
+		{
+			"file": "packages/policy/src/held.ts",
+			"id": "conditional-swap:makePolicyHeldService.waitFor.deadlineEffect.latest.catch.message:4ebc72ff:0",
+			"reason": "The re-read and poll branch runs only if a deadline expiry leaves the row open, which cannot happen: a hold's revision changes only when it is resolved, so the expiry's compare-and-swap always succeeds or finds the hold already resolved."
+		},
+		{
+			"file": "packages/policy/src/held.ts",
+			"id": "equality:makePolicyHeldService.waitFor.deadlineEffect:9e8cafab:3",
+			"reason": "The re-read and poll branch runs only if a deadline expiry leaves the row open, which cannot happen: a hold's revision changes only when it is resolved, so the expiry's compare-and-swap always succeeds or finds the hold already resolved."
+		},
+		{
+			"file": "packages/policy/src/held.ts",
+			"id": "string-empty:makePolicyHeldService.waitFor.deadlineEffect:41d04033:1",
+			"reason": "The re-read and poll branch runs only if a deadline expiry leaves the row open, which cannot happen: a hold's revision changes only when it is resolved, so the expiry's compare-and-swap always succeeds or finds the hold already resolved."
+		},
+		{
+			"file": "packages/policy/src/held.ts",
+			"id": "off-by-one:makePolicyHeldService.waitFor.deadlineEffect:8554164e:0",
+			"reason": "The re-read and poll branch runs only if a deadline expiry leaves the row open, which cannot happen: a hold's revision changes only when it is resolved, so the expiry's compare-and-swap always succeeds or finds the hold already resolved."
+		},
+		{
+			"file": "packages/policy/src/held.ts",
+			"id": "off-by-one:makePolicyHeldService.waitFor.deadlineEffect:55c554a4:0",
+			"reason": "The re-read and poll branch runs only if a deadline expiry leaves the row open, which cannot happen: a hold's revision changes only when it is resolved, so the expiry's compare-and-swap always succeeds or finds the hold already resolved."
+		},
+		{
+			"file": "packages/policy/src/held.ts",
+			"id": "early-return:makePolicyHeldService.waitFor:2b9b1a95:0",
+			"reason": "Not removing the abort listener leaks a closure until the signal is collected, but the listener is registered once and completing an already-settled deferred has no effect, so no result changes. A leak check would need heap inspection, not the public API."
+		}
+	]
+}

@@ -1,0 +1,31 @@
+{
+	"name": "@hudson/e2e",
+	"private": true,
+	"type": "module",
+	"dependencies": {
+		"@hudson/agent": "workspace:*",
+		"@hudson/app": "workspace:*",
+		"@hudson/broker": "workspace:*",
+		"@hudson/runner": "workspace:*",
+		"@hudson/control": "workspace:*",
+		"@hudson/cli": "workspace:*",
+		"@hudson/channels": "workspace:*",
+		"@hudson/client": "workspace:*",
+		"@hudson/hub": "workspace:*",
+		"@hudson/host": "workspace:*",
+		"@hudson/inference": "workspace:*",
+		"@hudson/platform": "workspace:*",
+		"@hudson/project": "workspace:*",
+		"@hudson/protocol": "workspace:*",
+		"@hudson/shared": "workspace:*",
+		"@hudson/store": "workspace:*",
+		"@hudson/telemetry": "workspace:*",
+		"@hudson/ui-logic": "workspace:*",
+		"effect": "catalog:",
+		"@hudson/web": "workspace:*"
+	},
+	"devDependencies": {
+		"playwright": "catalog:",
+		"werift": "catalog:"
+	}
+}

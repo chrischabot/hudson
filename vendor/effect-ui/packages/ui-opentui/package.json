@@ -1,0 +1,70 @@
+{
+	"name": "@effect/ui-opentui",
+	"type": "module",
+	"version": "0.0.0",
+	"license": "MIT",
+	"description": "OpenTUI terminal vocabulary and host for @effect/ui",
+	"homepage": "https://effect.website",
+	"repository": {
+		"type": "git",
+		"url": "https://github.com/Effect-TS/ui.git",
+		"directory": "packages/ui-opentui"
+	},
+	"bugs": {
+		"url": "https://github.com/Effect-TS/ui/issues"
+	},
+	"tags": [
+		"typescript",
+		"ui",
+		"opentui",
+		"tui",
+		"terminal",
+		"effect"
+	],
+	"keywords": [
+		"typescript",
+		"ui",
+		"opentui",
+		"tui",
+		"terminal",
+		"effect"
+	],
+	"sideEffects": [],
+	"exports": {
+		"./package.json": "./package.json",
+		".": "./src/index.ts",
+		"./testing": "./src/testing/index.ts",
+		"./*": "./src/*.ts",
+		"./internal/*": null,
+		"./index": null,
+		"./*/index": null
+	},
+	"files": [
+		"src/**/*.ts",
+		"dist/**/*.js",
+		"dist/**/*.js.map",
+		"dist/**/*.d.ts",
+		"dist/**/*.d.ts.map",
+		"AGENTS.md",
+		"CLAUDE.md",
+		"ai-docs/**/*"
+	],
+	"publishConfig": {
+		"access": "public",
+		"provenance": true,
+		"exports": {
+			"./package.json": "./package.json",
+			".": "./dist/index.js",
+			"./testing": "./dist/testing/index.js",
+			"./*": "./dist/*.js",
+			"./internal/*": null,
+			"./index": null,
+			"./*/index": null
+		}
+	},
+	"peerDependencies": {
+		"@effect/ui": "workspace:*",
+		"@opentui/core": "^0.9.9",
+		"effect": "^4.1.4"
+	}
+}

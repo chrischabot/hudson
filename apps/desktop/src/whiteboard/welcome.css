@@ -1,0 +1,120 @@
+:root {
+	color-scheme: light dark;
+	--base: light-dark(#fafaf8, #18191c);
+	--ink: light-dark(#191a1d, #f6f6f7);
+	--paper: light-dark(white, #202125);
+	--line: light-dark(#dedee2, #44464d);
+	--soft: light-dark(#62636a, #b7b9c0);
+	--focus: light-dark(#2458c6, #96baff);
+	font:
+		14px / 1.5 -apple-system,
+		BlinkMacSystemFont,
+		system-ui,
+		sans-serif;
+	color: var(--ink);
+	background: var(--base);
+}
+body {
+	margin: 0;
+	padding: 0 24px;
+}
+main {
+	max-width: 660px;
+	margin: clamp(28px, 8vh, 72px) auto 32px;
+}
+h1,
+h2 {
+	font-size: 17px;
+	letter-spacing: -0.35px;
+	font-weight: 610;
+	margin: 28px 0 6px;
+}
+h2 {
+	padding-top: 22px;
+	border-top: 1px solid var(--line);
+	margin-top: 24px;
+}
+p {
+	margin: 0 0 12px;
+	color: var(--soft);
+	text-wrap: pretty;
+}
+form {
+	display: flex;
+	align-items: flex-end;
+	gap: 10px;
+	flex-wrap: wrap;
+}
+label {
+	display: grid;
+	min-width: 140px;
+	gap: 4px;
+	flex: 1;
+	font-size: 13px;
+	font-weight: 540;
+}
+input,
+button {
+	border-radius: 8px;
+	border: 1px solid var(--line);
+	background: var(--paper);
+	height: 36px;
+	box-sizing: border-box;
+	padding: 0 12px;
+	min-width: 0;
+	font: inherit;
+	color: inherit;
+	box-shadow: 0 1px 3px #14141809;
+}
+input {
+	width: 100%;
+	font-size: 14px;
+	font-weight: 400;
+}
+button {
+	cursor: pointer;
+	font-size: 13px;
+	font-weight: 540;
+}
+button:hover {
+	border-color: var(--soft);
+}
+:is(button, input):focus-visible {
+	outline: 2px solid var(--focus);
+	outline-offset: 2px;
+}
+.personal {
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 16px;
+	border: 1px solid var(--line);
+	border-radius: 14px;
+	background: var(--paper);
+	padding: 18px 20px;
+	box-shadow: 0 2px 6px #14141808;
+}
+.personal svg {
+	color: var(--soft);
+}
+.personal div {
+	flex: 1;
+	min-width: 180px;
+}
+.personal strong {
+	font-size: 17px;
+	letter-spacing: -0.35px;
+	font-weight: 610;
+}
+.personal p {
+	font-size: 13px;
+	margin: 2px 0 0;
+	max-width: 26em;
+}
+.personal button {
+	color: var(--base);
+	background: var(--ink);
+	border: 0;
+}
+.personal button:hover {
+	opacity: 0.87;
+}

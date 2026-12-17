@@ -1,0 +1,125 @@
+{
+	"format": "hudson.ssp-trace/1",
+	"scenario": "owner-call-errors",
+	"description": "Error payloads for an unknown method, malformed params and a missing thread.",
+	"socket": "owner",
+	"frames": [
+		{
+			"dir": "c2s",
+			"atMs": 12,
+			"header": {
+				"t": "hello",
+				"protocol": 1,
+				"minor": 2,
+				"role": "client",
+				"auth": "<auth>",
+				"features": [],
+				"compression": [],
+				"calls": 64,
+				"limits": {
+					"message": 16777216,
+					"decoded": 67108864
+				},
+				"time": "<num>"
+			}
+		},
+		{
+			"dir": "s2c",
+			"atMs": 13,
+			"header": {
+				"t": "hello.ack",
+				"protocol": 1,
+				"minor": 2,
+				"features": [],
+				"compression": null,
+				"calls": 64,
+				"limits": {
+					"message": 16777216,
+					"decoded": 67108864
+				},
+				"epoch": "<epoch:1>",
+				"skewMs": "<num>",
+				"warnClock": false,
+				"tokenIssuanceAllowed": true,
+				"browserFrameBytes": true,
+				"daemonPrincipal": "<id:p:1>"
+			}
+		},
+		{
+			"dir": "c2s",
+			"atMs": 13,
+			"header": {
+				"t": "call",
+				"id": 1,
+				"method": "no.such.method",
+				"params": {},
+				"requestId": "<uuid:1>"
+			}
+		},
+		{
+			"dir": "s2c",
+			"atMs": 14,
+			"header": {
+				"t": "res",
+				"id": 1,
+				"ok": false,
+				"error": {
+					"code": "unsupported",
+					"message": "Unknown SSP method: no.such.method"
+				}
+			}
+		},
+		{
+			"dir": "c2s",
+			"atMs": 14,
+			"header": {
+				"t": "call",
+				"id": 2,
+				"method": "thread.get",
+				"params": {
+					"threadId": 42
+				},
+				"requestId": "<uuid:2>"
+			}
+		},
+		{
+			"dir": "s2c",
+			"atMs": 16,
+			"header": {
+				"t": "res",
+				"id": 2,
+				"ok": false,
+				"error": {
+					"code": "invalid",
+					"message": "Expected string\n  at [\"threadId\"]"
+				}
+			}
+		},
+		{
+			"dir": "c2s",
+			"atMs": 16,
+			"header": {
+				"t": "call",
+				"id": 3,
+				"method": "thread.get",
+				"params": {
+					"threadId": "<id:thr:1>"
+				},
+				"requestId": "<uuid:3>"
+			}
+		},
+		{
+			"dir": "s2c",
+			"atMs": 18,
+			"header": {
+				"t": "res",
+				"id": 3,
+				"ok": false,
+				"error": {
+					"code": "unknown_thread",
+					"message": "Thread <id:thr:1> not found"
+				}
+			}
+		}
+	]
+}

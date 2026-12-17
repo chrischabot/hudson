@@ -1,0 +1,48 @@
+{
+	"exceptions": {
+		"@fontsource-variable/geist-mono": {
+			"license": "OFL-1.1",
+			"reason": "Geist Mono webfont files bundled by @hudson/ui. The SIL Open Font License allows embedding and redistributing the font with software; its copyleft binds only modified versions of the font itself, which Hudson does not make, and the font may not be sold on its own."
+		},
+		"@fontsource-variable/inter": {
+			"license": "OFL-1.1",
+			"reason": "Inter webfont files bundled by @hudson/ui. The SIL Open Font License allows embedding and redistributing the font with software; its copyleft binds only modified versions of the font itself, which Hudson does not make, and the font may not be sold on its own."
+		},
+		"@opentui/core-darwin-arm64": {
+			"license": "MIT AND LGPL-2.1-or-later",
+			"reason": "Prebuilt native library for @opentui/core, the terminal renderer behind @hudson/ui-tui and @effect/ui-opentui. The MIT part is opentui itself; LGPL-2.1-or-later covers the decode-only FFmpeg build (GPL and nonfree parts disabled) statically linked into libopentui, per the package FFMPEG-SOURCE.md. Hudson loads the unmodified shared library through bun:ffi and never links FFmpeg into its own code, so the LGPL reaches only that replaceable library. Any Hudson artifact that redistributes it must ship its LICENSE-FFMPEG notice and FFmpeg source offer and keep the library replaceable."
+		},
+		"@opentui/core-darwin-x64": {
+			"license": "MIT AND LGPL-2.1-or-later",
+			"reason": "Prebuilt native library for @opentui/core, the terminal renderer behind @hudson/ui-tui and @effect/ui-opentui. The MIT part is opentui itself; LGPL-2.1-or-later covers the decode-only FFmpeg build (GPL and nonfree parts disabled) statically linked into libopentui, per the package FFMPEG-SOURCE.md. Hudson loads the unmodified shared library through bun:ffi and never links FFmpeg into its own code, so the LGPL reaches only that replaceable library. Any Hudson artifact that redistributes it must ship its LICENSE-FFMPEG notice and FFmpeg source offer and keep the library replaceable."
+		},
+		"@opentui/core-linux-arm64": {
+			"license": "MIT AND LGPL-2.1-or-later",
+			"reason": "Prebuilt native library for @opentui/core, the terminal renderer behind @hudson/ui-tui and @effect/ui-opentui. The MIT part is opentui itself; LGPL-2.1-or-later covers the decode-only FFmpeg build (GPL and nonfree parts disabled) statically linked into libopentui, per the package FFMPEG-SOURCE.md. Hudson loads the unmodified shared library through bun:ffi and never links FFmpeg into its own code, so the LGPL reaches only that replaceable library. Any Hudson artifact that redistributes it must ship its LICENSE-FFMPEG notice and FFmpeg source offer and keep the library replaceable."
+		},
+		"@opentui/core-linux-arm64-musl": {
+			"license": "MIT AND LGPL-2.1-or-later",
+			"reason": "Prebuilt native library for @opentui/core, the terminal renderer behind @hudson/ui-tui and @effect/ui-opentui. The MIT part is opentui itself; LGPL-2.1-or-later covers the decode-only FFmpeg build (GPL and nonfree parts disabled) statically linked into libopentui, per the package FFMPEG-SOURCE.md. Hudson loads the unmodified shared library through bun:ffi and never links FFmpeg into its own code, so the LGPL reaches only that replaceable library. Any Hudson artifact that redistributes it must ship its LICENSE-FFMPEG notice and FFmpeg source offer and keep the library replaceable."
+		},
+		"@opentui/core-linux-x64": {
+			"license": "MIT AND LGPL-2.1-or-later",
+			"reason": "Prebuilt native library for @opentui/core, the terminal renderer behind @hudson/ui-tui and @effect/ui-opentui. The MIT part is opentui itself; LGPL-2.1-or-later covers the decode-only FFmpeg build (GPL and nonfree parts disabled) statically linked into libopentui, per the package FFMPEG-SOURCE.md. Hudson loads the unmodified shared library through bun:ffi and never links FFmpeg into its own code, so the LGPL reaches only that replaceable library. Any Hudson artifact that redistributes it must ship its LICENSE-FFMPEG notice and FFmpeg source offer and keep the library replaceable."
+		},
+		"@opentui/core-linux-x64-musl": {
+			"license": "MIT AND LGPL-2.1-or-later",
+			"reason": "Prebuilt native library for @opentui/core, the terminal renderer behind @hudson/ui-tui and @effect/ui-opentui. The MIT part is opentui itself; LGPL-2.1-or-later covers the decode-only FFmpeg build (GPL and nonfree parts disabled) statically linked into libopentui, per the package FFMPEG-SOURCE.md. Hudson loads the unmodified shared library through bun:ffi and never links FFmpeg into its own code, so the LGPL reaches only that replaceable library. Any Hudson artifact that redistributes it must ship its LICENSE-FFMPEG notice and FFmpeg source offer and keep the library replaceable."
+		},
+		"@opentui/core-win32-arm64": {
+			"license": "MIT AND LGPL-2.1-or-later",
+			"reason": "Prebuilt native library for @opentui/core, the terminal renderer behind @hudson/ui-tui and @effect/ui-opentui. The MIT part is opentui itself; LGPL-2.1-or-later covers the decode-only FFmpeg build (GPL and nonfree parts disabled) statically linked into libopentui, per the package FFMPEG-SOURCE.md. Hudson loads the unmodified shared library through bun:ffi and never links FFmpeg into its own code, so the LGPL reaches only that replaceable library. Any Hudson artifact that redistributes it must ship its LICENSE-FFMPEG notice and FFmpeg source offer and keep the library replaceable."
+		},
+		"@opentui/core-win32-x64": {
+			"license": "MIT AND LGPL-2.1-or-later",
+			"reason": "Prebuilt native library for @opentui/core, the terminal renderer behind @hudson/ui-tui and @effect/ui-opentui. The MIT part is opentui itself; LGPL-2.1-or-later covers the decode-only FFmpeg build (GPL and nonfree parts disabled) statically linked into libopentui, per the package FFMPEG-SOURCE.md. Hudson loads the unmodified shared library through bun:ffi and never links FFmpeg into its own code, so the LGPL reaches only that replaceable library. Any Hudson artifact that redistributes it must ship its LICENSE-FFMPEG notice and FFmpeg source offer and keep the library replaceable."
+		},
+		"khroma": {
+			"license": null,
+			"reason": "Colour library pulled in by mermaid. Its package.json omits the license field, but the package ships the MIT licence text (Copyright Fabio Spampinato, Andrew Maney)."
+		}
+	}
+}

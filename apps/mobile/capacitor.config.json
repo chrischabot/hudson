@@ -1,0 +1,38 @@
+{
+	"appId": "com.hudson.app",
+	"appName": "Hudson",
+	"webDir": "dist",
+	"loggingBehavior": "none",
+	"server": {
+		"hostname": "localhost",
+		"iosScheme": "capacitor",
+		"cleartext": false,
+		"allowNavigation": []
+	},
+	"ios": {
+		"scheme": "hudson",
+		"contentInset": "never",
+		"scrollEnabled": false,
+		"allowsLinkPreview": false,
+		"cordovaDeployDisabled": true,
+		"handleApplicationNotifications": true,
+		"preferredContentMode": "mobile",
+		"limitsNavigationsToAppBoundDomains": true
+	},
+	"plugins": {
+		"Keyboard": {
+			"resize": "native",
+			"resizeOnFullScreen": true
+		},
+		"StatusBar": {
+			"overlaysWebView": true
+		},
+		"HudsonShell": {
+			"urlScheme": "hudson://",
+			"appGroup": "group.com.hudson.mobile"
+		},
+		"HudsonDevice": {
+			"keychainService": "com.hudson.mobile.device"
+		}
+	}
+}

@@ -1,0 +1,26 @@
+{
+	"name": "@hudson/desktop",
+	"private": true,
+	"scripts": {
+		"build:room": "bun src/build-owner-room.ts dist/owner-room",
+		"package": "bun src/package-desktop.ts"
+	},
+	"type": "module",
+	"sideEffects": false,
+	"exports": {
+		".": "./src/index.ts",
+		"./*": "./src/*.ts"
+	},
+	"dependencies": {
+		"@effect/ui": "workspace:*",
+		"@hudson/app": "workspace:*",
+		"@hudson/client": "workspace:*",
+		"@hudson/platform": "workspace:*",
+		"@hudson/protocol": "workspace:*",
+		"@hudson/shared": "workspace:*",
+		"effect": "catalog:"
+	},
+	"devDependencies": {
+		"happy-dom": "catalog:"
+	}
+}

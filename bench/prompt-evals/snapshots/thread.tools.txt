@@ -1,0 +1,457 @@
+## exec_command [function]
+Run a shell command. Returns an output preview (full saved) or session_id. Exit notifies. Use await, avoid polling.
+{
+  "type": "object",
+  "properties": {
+    "cmd": {
+      "type": "string"
+    },
+    "workdir": {
+      "type": "string"
+    },
+    "yield_time_ms": {
+      "type": "integer",
+      "minimum": 250,
+      "maximum": 300000
+    },
+    "timeout_s": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 86400
+    },
+    "max_output_tokens": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "env": {
+      "type": "object",
+      "additionalProperties": false,
+      "patternProperties": {
+        "^[A-Za-z_][A-Za-z0-9_]*$": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "required": [
+    "cmd"
+  ],
+  "additionalProperties": false
+}
+
+## write_stdin [function]
+Send stdin and read output. Empty chars waits. terminate stops.
+{
+  "type": "object",
+  "properties": {
+    "session_id": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "chars": {
+      "type": "string"
+    },
+    "yield_time_ms": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 300000
+    },
+    "max_output_tokens": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "terminate": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "session_id"
+  ],
+  "additionalProperties": false
+}
+
+## apply_patch [custom]
+Atomic V4A edits (*** Begin/End Patch, Add|Update|Delete File, @@, -/+). Keeps BOM/EOL.
+{
+  "type": "object",
+  "properties": {
+    "input": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "input"
+  ],
+  "additionalProperties": false
+}
+
+## read [function]
+Read files, dirs, images or PDF info. 1-based offset (negative from end) and Unicode column.
+{
+  "type": "object",
+  "properties": {
+    "path": {
+      "type": "string"
+    },
+    "offset": {
+      "type": "integer"
+    },
+    "column": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2000
+    },
+    "ranges": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 12,
+      "items": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2000
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}
+
+## grep [function]
+Ripgrep up to 8 patterns respecting .gitignore. Returns path:line:text.
+{
+  "type": "object",
+  "properties": {
+    "pattern": {
+      "type": "string"
+    },
+    "patterns": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "maxItems": 8
+    },
+    "path": {
+      "type": "string"
+    },
+    "offset": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "glob": {
+      "type": "string"
+    },
+    "fixed_strings": {
+      "type": "boolean"
+    },
+    "ignore_case": {
+      "type": "boolean"
+    },
+    "context": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 10
+    },
+    "files_with_matches": {
+      "type": "boolean"
+    },
+    "max_count": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "hidden": {
+      "type": "boolean"
+    }
+  },
+  "additionalProperties": false
+}
+
+## tool_search [function]
+Find tools by keyword, "+required" or "select:a,b". Continue with next_offset.
+{
+  "type": "object",
+  "properties": {
+    "query": {
+      "type": "string"
+    },
+    "offset": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 20
+    },
+    "part": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "query"
+  ],
+  "additionalProperties": false
+}
+
+## load_skill [function]
+Load skill instructions or relative file by exact name.
+{
+  "type": "object",
+  "properties": {
+    "name": {
+      "type": "string"
+    },
+    "file": {
+      "type": "string"
+    },
+    "args": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "name"
+  ],
+  "additionalProperties": false
+}
+
+## update_plan [function]
+Replace full 3+ step task plan (<=1 in_progress).
+{
+  "type": "object",
+  "properties": {
+    "explanation": {
+      "type": "string"
+    },
+    "plan": {
+      "type": "array",
+      "maxItems": 50,
+      "items": {
+        "type": "object",
+        "properties": {
+          "step": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "in_progress",
+              "completed"
+            ]
+          }
+        },
+        "required": [
+          "step",
+          "status"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "plan"
+  ],
+  "additionalProperties": false
+}
+
+## request_user_input [function]
+Ask 1-4 owner questions; wait:false continues non-blocking.
+{
+  "type": "object",
+  "properties": {
+    "context": {
+      "type": "string"
+    },
+    "wait": {
+      "type": "boolean"
+    },
+    "urgency": {
+      "type": "string",
+      "enum": [
+        "blocking",
+        "soon",
+        "whenever"
+      ]
+    },
+    "questions": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 4,
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "header": {
+            "type": "string"
+          },
+          "question": {
+            "type": "string"
+          },
+          "multi_select": {
+            "type": "boolean"
+          },
+          "allow_freeform": {
+            "type": "boolean"
+          },
+          "placeholder": {
+            "type": "string"
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "label": {
+                  "type": "string"
+                },
+                "description": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "label"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "id",
+          "header",
+          "question"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "questions"
+  ],
+  "additionalProperties": false
+}
+
+## await [function]
+Sleep until targets (exec sessions, helpers, wait:false questions) finish, timeout (default 24h; aborts unfinished Mission targets), or message arrives. Re-await remainder after any/n.
+{
+  "type": "object",
+  "properties": {
+    "targets": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "mode": {
+      "type": "string",
+      "enum": [
+        "any",
+        "all",
+        "n",
+        "sleep"
+      ]
+    },
+    "n": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "timeout_s": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 86400
+    }
+  },
+  "additionalProperties": false
+}
+
+## spawn_agent [function]
+Start a helper in this workspace. Only workers can write and must receive write_paths. A browser helper reads and operates pages.
+{
+  "type": "object",
+  "properties": {
+    "message": {
+      "type": "string"
+    },
+    "task_name": {
+      "type": "string"
+    },
+    "agent_type": {
+      "type": "string",
+      "enum": [
+        "explorer",
+        "worker",
+        "reviewer",
+        "verifier",
+        "specialist",
+        "browser"
+      ]
+    },
+    "write_paths": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "required": [
+    "message"
+  ],
+  "additionalProperties": false
+}
+
+## send_input [function]
+Message a helper to steer/continue (interrupt:true preempts).
+{
+  "type": "object",
+  "properties": {
+    "target": {
+      "type": "string"
+    },
+    "message": {
+      "type": "string"
+    },
+    "interrupt": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "target",
+    "message"
+  ],
+  "additionalProperties": false
+}
+
+## close_agent [function]
+Stop and close a helper.
+{
+  "type": "object",
+  "properties": {
+    "target": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "target"
+  ],
+  "additionalProperties": false
+}

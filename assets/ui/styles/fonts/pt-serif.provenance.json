@@ -1,0 +1,13 @@
+{
+	"name": "@fontsource/pt-serif",
+	"version": "5.3.0",
+	"licence": "OFL-1.1",
+	"origin": "https://registry.npmjs.org/@fontsource/pt-serif/-/pt-serif-5.3.0.tgz",
+	"notices": ["packages/ui/LICENSE.pt-serif"],
+	"sources": ["packages/ui/src/styles/fonts/pt-serif-latin-400-normal.woff2"],
+	"revision": "02b28c06b126c852a5b966b44aef777ca923f6f6",
+	"archiveSha256": "656a3f5ab62846715a6e933a1a850514c6b7aed018de6b0443f1a44ee77d7fd5",
+	"archiveEntry": "package/files/pt-serif-latin-400-normal.woff2",
+	"sourceSha256": "4271064a37f3ffc0aac5f3806db8a72acc23e19447d1804e4e80d8796cbf6330",
+	"noticeSha256": "28d2f6e154d4860524f6d5f7851c9a3b69492b82642e282381260bee7ab2f0a4"
+}

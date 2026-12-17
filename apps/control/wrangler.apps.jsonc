@@ -1,0 +1,5 @@
+{
+	"name": "hudson-apps",
+	"main": "src/apps-sandbox.ts",
+	"compatibility_date": "2026-11-17"
+}

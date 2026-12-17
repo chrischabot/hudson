@@ -1,0 +1,22 @@
+{
+	"name": "@hudson/mobile",
+	"private": true,
+	"type": "module",
+	"sideEffects": false,
+	"exports": {
+		".": "./src/index.ts",
+		"./*": "./src/*.ts"
+	},
+	"dependencies": {
+		"@hudson/app": "workspace:*",
+		"@hudson/client": "workspace:*",
+		"@hudson/platform": "workspace:*",
+		"@hudson/protocol": "workspace:*",
+		"@hudson/ui": "workspace:*",
+		"@hudson/ui-logic": "workspace:*",
+		"effect": "catalog:"
+	},
+	"devDependencies": {
+		"happy-dom": "catalog:"
+	}
+}

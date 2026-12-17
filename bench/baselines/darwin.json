@@ -1,0 +1,190 @@
+{
+	"version": 2,
+	"platform": "darwin",
+	"arch": "arm64",
+	"generatedAt": "2026-12-09T10:00:01.102Z",
+	"bun": "1.4.6+dac8e3b0f",
+	"host": {
+		"cpus": 18,
+		"cpuModel": "Apple M5 Max",
+		"memoryBytes": 137438953472
+	},
+	"calibration": {
+		"cpuMs": 14.6531,
+		"commitMs": 3.41442
+	},
+	"runs": 3,
+	"timeFactor": 2,
+	"memoryFactor": 1.5,
+	"benches": {
+		"w1-startup": {
+			"waterfall.s1FirstPartyModules.max": {
+				"kind": "count",
+				"max": 8,
+				"measured": 8
+			},
+			"waterfall.s1VendorModules.max": {
+				"kind": "count",
+				"max": 164,
+				"measured": 164
+			},
+			"waterfall.s3DynamicEvalModules.max": {
+				"kind": "count",
+				"max": 217,
+				"measured": 217
+			},
+			"waterfall.s3WorkspaceModules.max": {
+				"kind": "count",
+				"max": 38,
+				"measured": 38
+			},
+			"waterfall.s3WallMs.p95": {
+				"kind": "time",
+				"max": 202.962,
+				"measured": 101.481
+			},
+			"waterfall.s3CpuMs.p95": {
+				"kind": "time",
+				"max": 245.742,
+				"measured": 122.871
+			},
+			"waterfall.s4WallMs.p95": {
+				"kind": "time",
+				"max": 413.494,
+				"measured": 206.747
+			},
+			"waterfall.s3RssBytes.p95": {
+				"kind": "memory",
+				"max": 66184464,
+				"measured": 44122976
+			},
+			"waterfall.s5RssBytes.p95": {
+				"kind": "memory",
+				"max": 103761204,
+				"measured": 69174136
+			}
+		},
+		"w2-subscribers": {
+			"slowPeerIsolation.rows[subscribers=1].baselineP99Us": {
+				"kind": "time",
+				"max": 659.5,
+				"measured": 329.75
+			},
+			"slowPeerIsolation.rows[subscribers=10].baselineP99Us": {
+				"kind": "time",
+				"max": 817.25,
+				"measured": 408.625
+			},
+			"slowPeerIsolation.rows[subscribers=50].baselineP99Us": {
+				"kind": "time",
+				"max": 2208.83,
+				"measured": 1104.417
+			},
+			"slowPeerIsolation.rows[subscribers=50].withSlowPeerP99Us": {
+				"kind": "time",
+				"max": 2231.25,
+				"measured": 1115.625
+			}
+		},
+		"w4-integrated": {
+			"burst.elapsedMs": {
+				"kind": "time",
+				"max": 4.75488,
+				"measured": 2.37744140625
+			},
+			"serialDeliveryAck.p50Ms": {
+				"kind": "time",
+				"max": 0.140166,
+				"measured": 0.070083
+			},
+			"serialDeliveryAck.p99Ms": {
+				"kind": "time",
+				"max": 0.23475,
+				"measured": 0.117375
+			}
+		},
+		"w6-preflight": {
+			"fixture1_unflagged_5000.p99Us": {
+				"kind": "time",
+				"max": 1.418,
+				"measured": 0.709
+			},
+			"fixture2_mixed_2000.toolP99Us": {
+				"kind": "time",
+				"max": 1.25,
+				"measured": 0.625
+			},
+			"fixture2_mixed_2000.shellP99Us": {
+				"kind": "time",
+				"max": 70.668,
+				"measured": 35.334
+			}
+		},
+		"w7-browse": {
+			"liveView.coalescing.delivered": {
+				"kind": "count",
+				"max": 2,
+				"measured": 2
+			},
+			"liveView.binary.wireBytesAvg": {
+				"kind": "count",
+				"max": 24785,
+				"measured": 24785
+			},
+			"liveView.binary.p95Ms": {
+				"kind": "time",
+				"max": 0.03,
+				"measured": 0.015
+			},
+			"pageFact.p95Ms": {
+				"kind": "time",
+				"max": 0.006,
+				"measured": 0.003
+			},
+			"computerBridge.addedOverhead.p50Ms": {
+				"kind": "time",
+				"max": 0.377,
+				"measured": 0.1885
+			}
+		},
+		"w8-full": {
+			"durationMs": {
+				"kind": "time",
+				"max": 764.68,
+				"measured": 382.33983300000006
+			}
+		},
+		"unix-framing": {
+			"results[cell=64 B x 1].throughputFramesPerSec": {
+				"kind": "throughput",
+				"min": 57330,
+				"measured": 114661
+			},
+			"results[cell=10 KiB x 1].throughputFramesPerSec": {
+				"kind": "throughput",
+				"min": 19503,
+				"measured": 39006
+			},
+			"results[cell=10 KiB x 16].throughputFramesPerSec": {
+				"kind": "throughput",
+				"min": 50219,
+				"measured": 100439
+			},
+			"results[cell=64 B x 16].throughputFramesPerSec": {
+				"kind": "throughput",
+				"min": 587026,
+				"measured": 1174053
+			},
+			"results[cell=64 B x 1].p95Us": {
+				"kind": "time",
+				"max": 20.92,
+				"measured": 10.46
+			},
+			"results[cell=10 KiB x 16].p95Us": {
+				"kind": "time",
+				"max": 731.34,
+				"measured": 365.67
+			}
+		}
+	}
+}

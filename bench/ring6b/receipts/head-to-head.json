@@ -1,0 +1,491 @@
+{
+	"schemaVersion": 1,
+	"host": "darwin-arm64",
+	"datasetSha256": "dce81524b7c13094b3ebe13655aca21f0625857a75cacc38408a384ef7ef4ce8",
+	"baseline": {
+		"path": "apps/cli/receipts/ring-6a-w1.json",
+		"sha256": "96aec47393bd197c6d22264a6b7f7e1e7bb3fc3511ae8017f324c65b674730a7",
+		"platform": "darwin-arm64",
+		"artifactSha256": "914bc0ecda2feba0c53540626e9b85c5555e7bd396e441dff3894420937e6d2e",
+		"compiledArtifact": "apps/cli/dist/hudson",
+		"source": { "runs": 50, "p50Ms": 10.591457999999989, "p95Ms": 11.906666999999999 },
+		"compiled": { "runs": 50, "p50Ms": 8.802874999999972, "p95Ms": 9.83104200000001 }
+	},
+	"cli": {
+		"source": {
+			"runs": 50,
+			"minMs": 11.328499999999849,
+			"p50Ms": 11.819500000000062,
+			"p95Ms": 13.447709000000003,
+			"maxMs": 18.144459000000097,
+			"samplesMs": [
+				13.447709000000003, 18.144459000000097, 14.963334000000032, 12.482291999999916,
+				11.744457999999895, 12.306874999999991, 11.480457999999999, 11.902249999999867,
+				12.171959000000015, 11.548624999999902, 12.00020799999993, 12.312374999999975,
+				11.625417000000198, 11.586958999999979, 12.064542000000074, 12.015499999999975,
+				11.328499999999849, 11.75570800000014, 11.798958000000084, 11.708250000000135,
+				12.344749999999976, 12.386042000000089, 11.781416000000036, 11.36020899999994,
+				12.370709000000033, 11.614833999999973, 11.428042000000005, 12.441000000000258,
+				11.645666999999776, 11.407582999999704, 11.819500000000062, 12.246958000000177,
+				11.347125000000233, 11.743625000000065, 12.072791000000052, 11.444875000000138,
+				11.666333000000122, 11.968833000000359, 12.02816699999994, 11.555541999999605,
+				11.943874999999935, 11.769708000000264, 11.815625000000182, 12.172417000000223,
+				12.035165999999663, 11.563916999999947, 12.01333300000033, 12.512957999999799,
+				11.881333000000268, 11.456417000000329
+			]
+		},
+		"compiled": {
+			"runs": 50,
+			"minMs": 9.945208000000093,
+			"p50Ms": 10.476709000000028,
+			"p95Ms": 12.355166000000054,
+			"maxMs": 1219.324917,
+			"samplesMs": [
+				1219.324917, 14.478916000000027, 12.355166000000054, 10.46699999999987, 11.094666999999845,
+				10.429665999999997, 10.146625000000085, 11.236709000000019, 10.305041999999958,
+				10.422207999999955, 10.866584000000103, 10.213958000000048, 10.223875000000135,
+				10.219749999999976, 11.424250000000029, 10.144457999999986, 9.949624999999969,
+				11.209374999999909, 10.215791000000081, 10.634999999999991, 11.054542000000083,
+				10.795667000000094, 10.218208000000004, 10.724166000000196, 10.878917000000001,
+				10.142417000000023, 10.82770900000014, 10.87133300000005, 10.000958999999966,
+				10.028874999999971, 11.053416999999627, 10.476709000000028, 10.012374999999793,
+				10.842458000000079, 10.484541000000263, 10.135083000000122, 10.21329199999991,
+				11.169584000000214, 10.163083999999799, 9.945416000000023, 11.105667000000267,
+				10.519083000000137, 10.33450000000039, 11.501291000000037, 10.290583999999853,
+				9.945208000000093, 11.654708000000028, 11.225207999999839, 10.18704200000002,
+				10.640750000000025
+			]
+		},
+		"artifactSha256": "8a9b1f1f7edb1e0631f409e70e9e01f27ebb08fe1fa9d53e3bdfeba7d180da36",
+		"matchesLockedArtifact": false,
+		"withinBudget": true
+	},
+	"rendererWorkloads": {
+		"electron": {
+			"W1": {
+				"rendererMountMs": {
+					"count": 2,
+					"p50Ms": 5.719,
+					"p95Ms": 21.8478,
+					"maxMs": 21.8478,
+					"totalMs": 27.5668
+				}
+			},
+			"W2": {
+				"measurementMode": "headless-dom-flush",
+				"settledRows": 50,
+				"tokenLatency": {
+					"count": 200,
+					"p50Ms": 1.2656,
+					"p95Ms": 1.3252,
+					"maxMs": 2.9055,
+					"totalMs": 254.9633
+				},
+				"settledRowRerendersDuringStream": 0,
+				"liveTailUpdateObserved": true,
+				"passed": true
+			},
+			"W7": {
+				"browserFrameBitmap": {
+					"passed": true,
+					"timing": {
+						"count": 30,
+						"p50Ms": 0.0124,
+						"p95Ms": 0.0413,
+						"maxMs": 0.5844,
+						"totalMs": 0.9943
+					},
+					"details": {
+						"decodedFrames": 30,
+						"bitmapsCreated": 30,
+						"bitmapsClosed": 30,
+						"verifiedJpegHeaders": 30,
+						"lastDecodePath": "image-bitmap"
+					}
+				},
+				"browserFrameHtmlImageFallback": {
+					"passed": true,
+					"timing": {
+						"count": 15,
+						"p50Ms": 0.0177,
+						"p95Ms": 0.427,
+						"maxMs": 0.427,
+						"totalMs": 0.7312
+					},
+					"details": {
+						"decodedFrames": 15,
+						"createdObjectUrls": 15,
+						"revokedObjectUrls": 15,
+						"activeObjectUrls": 0
+					}
+				},
+				"pierreDiff50Files": {
+					"passed": true,
+					"timing": {
+						"count": 50,
+						"p50Ms": 1.9662,
+						"p95Ms": 4.7762,
+						"maxMs": 15.2771,
+						"totalMs": 117.8513
+					},
+					"details": {
+						"filesRendered": 50,
+						"pierreEngineCount": 50,
+						"pierreHunksParsed": 150,
+						"totalDiffLinesComputed": 2550,
+						"cleanupsRun": 50
+					}
+				},
+				"pdf50PagesCancellation": {
+					"passed": true,
+					"timing": {
+						"count": 50,
+						"p50Ms": 0.0019,
+						"p95Ms": 0.0091,
+						"maxMs": 0.1213,
+						"totalMs": 0.241
+					},
+					"details": {
+						"loadedPageCount": 50,
+						"pageCount": 50,
+						"startedRenders": 50,
+						"completedRenders": 1,
+						"abortedRenders": 49,
+						"pdfBytesLength": 5172
+					}
+				},
+				"terminalPtyFloodAndWebglFallback": {
+					"passed": true,
+					"timing": {
+						"count": 500,
+						"p50Ms": 0.0009,
+						"p95Ms": 0.002,
+						"maxMs": 0.0423,
+						"totalMs": 0.5794
+					},
+					"details": {
+						"initialRenderer": "dom",
+						"recoveredRenderer": "dom",
+						"fallbackReason": "value must not be falsy",
+						"scrollbackLines": 500,
+						"foundTailLine": true
+					}
+				},
+				"mcpAppPlacementContinuity": {
+					"passed": true,
+					"timing": {
+						"count": 5,
+						"p50Ms": 0.0415,
+						"p95Ms": 0.333,
+						"maxMs": 0.333,
+						"totalMs": 0.4957
+					},
+					"details": {
+						"placementsVisited": 5,
+						"handshakeCount": 1,
+						"disposeCountDuringMoves": 0,
+						"rpcCallsVerified": 5
+					}
+				},
+				"teardown50xLeakCheck": {
+					"cycles": 50,
+					"totalControllersDisposed": 250,
+					"leakedObservers": 0,
+					"leakedListeners": 0,
+					"leakedObjectUrls": 0,
+					"leakedAbortControllers": 0,
+					"leakedWorkers": 0,
+					"undisposedControllers": 0,
+					"leakedWindowListeners": 1,
+					"leakedInstrumentedObjectUrls": 0,
+					"leakedInstrumentedObservers": 0,
+					"passed": false
+				},
+				"passed": false
+			},
+			"W8": {
+				"tokens": 6,
+				"durationMs": 376.2505000000001,
+				"finalText": "Three surfaces share one live thread.",
+				"settled": {
+					"desktopA": { "count": 2, "stable": true, "rerenders": 0 },
+					"desktopB": { "count": 2, "stable": true, "rerenders": 0 }
+				},
+				"wireSends": 3,
+				"duplicateSends": 0,
+				"previousLeaderFenced": true,
+				"successorGeneration": 2,
+				"initialGeneration": 1,
+				"persistedGeneration": 6,
+				"observations": [
+					{
+						"seq": 2,
+						"expected": "Three",
+						"surfaces": {
+							"desktopA": { "text": "Three", "ms": 3.1160829999998896 },
+							"desktopB": { "text": "Three", "ms": 3.144416999999976 },
+							"tui": { "text": "Three", "ms": 12.085582999999588 }
+						}
+					},
+					{
+						"seq": 3,
+						"expected": "Three surfaces",
+						"surfaces": {
+							"desktopA": { "text": "Three surfaces", "ms": 2.655250000000251 },
+							"desktopB": { "text": "Three surfaces", "ms": 2.6946670000002086 },
+							"tui": { "text": "Three surfaces", "ms": 11.974292000000332 }
+						}
+					},
+					{
+						"seq": 4,
+						"expected": "Three surfaces share",
+						"surfaces": {
+							"desktopA": { "text": "Three surfaces share", "ms": 2.568667000000005 },
+							"desktopB": { "text": "Three surfaces share", "ms": 2.6095000000000255 },
+							"tui": { "text": "Three surfaces share", "ms": 12.09741699999995 }
+						}
+					},
+					{
+						"seq": 5,
+						"expected": "Three surfaces share one",
+						"surfaces": {
+							"desktopA": { "text": "Three surfaces share one", "ms": 2.4815419999999904 },
+							"desktopB": { "text": "Three surfaces share one", "ms": 2.539541999999983 },
+							"tui": { "text": "Three surfaces share one", "ms": 11.89933400000018 }
+						}
+					},
+					{
+						"seq": 6,
+						"expected": "Three surfaces share one live",
+						"surfaces": {
+							"desktopA": { "text": "Three surfaces share one live", "ms": 2.5719169999997575 },
+							"desktopB": { "text": "Three surfaces share one live", "ms": 2.6104169999998703 },
+							"tui": { "text": "Three surfaces share one live", "ms": 11.90774999999985 }
+						}
+					},
+					{
+						"seq": 7,
+						"expected": "Three surfaces share one live thread.",
+						"surfaces": {
+							"desktopA": {
+								"text": "Three surfaces share one live thread.",
+								"ms": 2.4736250000000837
+							},
+							"desktopB": {
+								"text": "Three surfaces share one live thread.",
+								"ms": 2.4989999999997963
+							},
+							"tui": { "text": "Three surfaces share one live thread.", "ms": 11.819625000000087 }
+						}
+					}
+				],
+				"surfaceLatencyMs": {
+					"desktopA": {
+						"count": 6,
+						"p50Ms": 2.5687,
+						"p95Ms": 3.1161,
+						"maxMs": 3.1161,
+						"totalMs": 15.8671
+					},
+					"desktopB": {
+						"count": 6,
+						"p50Ms": 2.6095,
+						"p95Ms": 3.1444,
+						"maxMs": 3.1444,
+						"totalMs": 16.0975
+					},
+					"tui": {
+						"count": 6,
+						"p50Ms": 11.9077,
+						"p95Ms": 12.0974,
+						"maxMs": 12.0974,
+						"totalMs": 71.784
+					}
+				}
+			}
+		}
+	},
+	"packagedRuns": [],
+	"closure": {
+		"passed": true,
+		"targetsAudited": 10,
+		"totalChunks": 1865,
+		"totalRawBytes": 89304456,
+		"forbiddenBytes": 0,
+		"results": [
+			{
+				"name": "apps/web/main",
+				"entryRelativePath": "apps/web/src/main.ts",
+				"target": "browser",
+				"success": true,
+				"chunkCount": 419,
+				"totalRawBytes": 16566709,
+				"forbiddenBytes": 0,
+				"violations": []
+			},
+			{
+				"name": "apps/web/worker",
+				"entryRelativePath": "apps/web/worker/main.ts",
+				"target": "browser",
+				"success": true,
+				"chunkCount": 1,
+				"totalRawBytes": 109984,
+				"forbiddenBytes": 0,
+				"violations": []
+			},
+			{
+				"name": "apps/desktop/renderer",
+				"entryRelativePath": "apps/desktop/src/renderer.ts",
+				"target": "browser",
+				"success": true,
+				"chunkCount": 419,
+				"totalRawBytes": 16549929,
+				"forbiddenBytes": 0,
+				"violations": []
+			},
+			{
+				"name": "apps/mobile/main",
+				"entryRelativePath": "apps/mobile/src/main.ts",
+				"target": "browser",
+				"success": true,
+				"chunkCount": 419,
+				"totalRawBytes": 16605923,
+				"forbiddenBytes": 0,
+				"violations": []
+			},
+			{
+				"name": "apps/workbench/index",
+				"entryRelativePath": "apps/workbench/src/index.ts",
+				"target": "browser",
+				"success": true,
+				"chunkCount": 418,
+				"totalRawBytes": 16808753,
+				"forbiddenBytes": 0,
+				"violations": []
+			},
+			{
+				"name": "apps/cli/main",
+				"entryRelativePath": "apps/cli/src/main.ts",
+				"target": "bun",
+				"success": true,
+				"chunkCount": 150,
+				"totalRawBytes": 14855333,
+				"forbiddenBytes": 0,
+				"violations": []
+			},
+			{
+				"name": "packages/ui-tui/index",
+				"entryRelativePath": "packages/ui-tui/src/index.ts",
+				"target": "bun",
+				"success": true,
+				"chunkCount": 36,
+				"totalRawBytes": 7273017,
+				"forbiddenBytes": 0,
+				"violations": []
+			},
+			{
+				"name": "apps/desktop/main",
+				"entryRelativePath": "apps/desktop/src/main.ts",
+				"target": "bun",
+				"success": true,
+				"chunkCount": 1,
+				"totalRawBytes": 255385,
+				"forbiddenBytes": 0,
+				"violations": []
+			},
+			{
+				"name": "apps/desktop/preload",
+				"entryRelativePath": "apps/desktop/src/preload.ts",
+				"target": "browser",
+				"success": true,
+				"chunkCount": 1,
+				"totalRawBytes": 139727,
+				"forbiddenBytes": 0,
+				"violations": []
+			},
+			{
+				"name": "apps/desktop/utility",
+				"entryRelativePath": "apps/desktop/src/utility-connector.ts",
+				"target": "bun",
+				"success": true,
+				"chunkCount": 1,
+				"totalRawBytes": 139696,
+				"forbiddenBytes": 0,
+				"violations": []
+			}
+		],
+		"violations": []
+	},
+	"hardwareEvidenceStatus": "hardware-required",
+	"hardwareRequired": [
+		"matched packaged Electron whole-tree footprint/PSS and Windows private working set",
+		"visible packaged cold/warm input-to-paint",
+		"Windows remote-shell session",
+		"interactive passkeys",
+		"APNs/notification delivery",
+		"installed signed update and rollback"
+	],
+	"decisions": [
+		{
+			"platform": "darwin-arm64",
+			"selectedShell": "ring6a-thin-electron",
+			"deploymentMode": "local-daemon",
+			"packagedEvidenceStatus": "hardware-required",
+			"missingEvidence": [
+				"W7 viewer or teardown failed",
+				"W1 matched packaged Electron run missing",
+				"W2 matched packaged Electron run missing",
+				"W7 matched packaged Electron run missing",
+				"W8 matched packaged Electron run missing"
+			]
+		},
+		{
+			"platform": "darwin-x64",
+			"selectedShell": "ring6a-thin-electron",
+			"deploymentMode": "local-daemon",
+			"packagedEvidenceStatus": "hardware-required",
+			"missingEvidence": [
+				"W1 matched packaged Electron run missing",
+				"W2 matched packaged Electron run missing",
+				"W7 matched packaged Electron run missing",
+				"W8 matched packaged Electron run missing"
+			]
+		},
+		{
+			"platform": "linux-arm64",
+			"selectedShell": "ring6a-thin-electron",
+			"deploymentMode": "local-daemon",
+			"packagedEvidenceStatus": "hardware-required",
+			"missingEvidence": [
+				"W1 matched packaged Electron run missing",
+				"W2 matched packaged Electron run missing",
+				"W7 matched packaged Electron run missing",
+				"W8 matched packaged Electron run missing"
+			]
+		},
+		{
+			"platform": "linux-x64",
+			"selectedShell": "ring6a-thin-electron",
+			"deploymentMode": "local-daemon",
+			"packagedEvidenceStatus": "hardware-required",
+			"missingEvidence": [
+				"W1 matched packaged Electron run missing",
+				"W2 matched packaged Electron run missing",
+				"W7 matched packaged Electron run missing",
+				"W8 matched packaged Electron run missing"
+			]
+		},
+		{
+			"platform": "win32-x64",
+			"selectedShell": "ring6a-thin-electron",
+			"deploymentMode": "remote-shell",
+			"packagedEvidenceStatus": "hardware-required",
+			"missingEvidence": [
+				"W1 matched packaged Electron run missing",
+				"W2 matched packaged Electron run missing",
+				"W7 matched packaged Electron run missing",
+				"W8 matched packaged Electron run missing"
+			]
+		}
+	]
+}

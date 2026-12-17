@@ -1,0 +1,127 @@
+{
+	"format": "hudson.ssp-trace/1",
+	"scenario": "owner-host-identity",
+	"description": "Owner socket handshake followed by host.identity and host.status reads.",
+	"socket": "owner",
+	"frames": [
+		{
+			"dir": "c2s",
+			"atMs": 199,
+			"header": {
+				"t": "hello",
+				"protocol": 1,
+				"minor": 2,
+				"role": "client",
+				"auth": "<auth>",
+				"features": [],
+				"compression": [],
+				"calls": 64,
+				"limits": {
+					"message": 16777216,
+					"decoded": 67108864
+				},
+				"time": "<num>"
+			}
+		},
+		{
+			"dir": "s2c",
+			"atMs": 201,
+			"header": {
+				"t": "hello.ack",
+				"protocol": 1,
+				"minor": 2,
+				"features": [],
+				"compression": null,
+				"calls": 64,
+				"limits": {
+					"message": 16777216,
+					"decoded": 67108864
+				},
+				"epoch": "<epoch:1>",
+				"skewMs": "<num>",
+				"warnClock": false,
+				"tokenIssuanceAllowed": true,
+				"browserFrameBytes": true,
+				"daemonPrincipal": "<id:p:1>"
+			}
+		},
+		{
+			"dir": "c2s",
+			"atMs": 202,
+			"header": {
+				"t": "call",
+				"id": 1,
+				"method": "host.identity",
+				"params": {},
+				"requestId": "<uuid:1>"
+			}
+		},
+		{
+			"dir": "s2c",
+			"atMs": 207,
+			"header": {
+				"t": "res",
+				"id": 1,
+				"ok": true,
+				"result": {
+					"hostId": "<id:host:1>",
+					"principalId": "<id:p:1>",
+					"signingPublicJwk": {
+						"kty": "EC",
+						"crv": "P-256",
+						"x": "<opaque:1>",
+						"y": "<opaque:2>"
+					},
+					"signingKeyThumbprint": "<opaque:3>",
+					"kxPublicJwk": {
+						"kty": "EC",
+						"crv": "P-256",
+						"x": "<opaque:4>",
+						"y": "<opaque:5>"
+					},
+					"ed25519PublicKeyPem": "<opaque:6>",
+					"x25519PublicKeyB64": "<opaque:7>",
+					"sspEpoch": "<epoch:1>",
+					"createdAtMs": "<num>"
+				}
+			}
+		},
+		{
+			"dir": "c2s",
+			"atMs": 207,
+			"header": {
+				"t": "call",
+				"id": 2,
+				"method": "host.status",
+				"params": {},
+				"requestId": "<uuid:2>"
+			}
+		},
+		{
+			"dir": "s2c",
+			"atMs": 229,
+			"header": {
+				"t": "res",
+				"id": 2,
+				"ok": true,
+				"result": {
+					"hostId": "<id:host:1>",
+					"principalId": "<id:p:1>",
+					"daemonInstanceId": "<opaque:8>",
+					"version": "1.0.0",
+					"epoch": "<epoch:1>",
+					"activeCalls": 1,
+					"activeRunners": 0,
+					"suspensions": [],
+					"publisher": {
+						"channels": 1,
+						"subscribers": 0,
+						"slowPeerDrops": 0,
+						"historyBytes": "<num>"
+					},
+					"store": "<runtime-stats>"
+				}
+			}
+		}
+	]
+}
