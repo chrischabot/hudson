@@ -142,13 +142,15 @@ test("MC27 the pricing page waits for the billing team, survives a restart and s
 		text: "Everything is live now.",
 		whenBusy: "steer",
 	});
-	await until(
-		async () => ((await item(host, pricing.itemId))?.tab === "closed" ? true : undefined),
-		60_000,
-	);
+	const confirmation = "Annual plans are live for everyone.";
+	const transcript = await until(async () => {
+		if ((await item(host, pricing.itemId))?.tab !== "closed") return;
+		const entries = await heard(host, fieldnotes.manager);
+		return entries.includes(confirmation) ? entries : undefined;
+	}, 60_000);
 	expect(starts).toHaveLength(1);
-	expect(starts[0]).toContain("Annual plans are live for everyone.");
-	expect(await heard(host, fieldnotes.manager)).toContain("Annual plans are live for everyone.");
+	expect(starts[0]).toContain(confirmation);
+	expect(transcript).toContain(confirmation);
 }, 180_000);
 
 test("MC27 work whose condition is never confirmed does not start, and dropping it leaves nothing behind", async () => {
