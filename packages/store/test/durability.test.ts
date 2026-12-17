@@ -2009,8 +2009,13 @@ describe("Group 2: Real separate-PID IsolatedReader, cross-process flock, dirty-
 							"INSERT INTO thread_entries(id, conversation_id, commit_seq, kind, created_ms, payload_json, search_text) VALUES(?, 1, 999, 'user', 1700000000000, ?, ?)",
 						).run(10_000 + i, JSON.stringify({ text: pad }), pad);
 					}
-					process.stdout.write("WAL_SWITCH_HOT_READY\\n");
-					setInterval(() => {}, 1000);
+					setInterval(() => {
+						if (!db.inTransaction) throw new Error("Crash fixture lost its open transaction");
+					}, 1000);
+					setImmediate(() => {
+						Bun.gc(true);
+						process.stdout.write("WAL_SWITCH_HOT_READY\\n");
+					});
 					`,
 					dir,
 				],
@@ -2036,6 +2041,7 @@ describe("Group 2: Real separate-PID IsolatedReader, cross-process flock, dirty-
 				}
 				child.once("exit", () => resolveExit());
 			});
+			expect(child.signalCode).toBe("SIGKILL");
 		};
 
 		await spawnHotJournalCrash(walSwitchHotDir);
