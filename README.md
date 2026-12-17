@@ -1,38 +1,46 @@
 # Hudson
 
-The nicest thing Hudson can tell me when I've got twenty agents working is that nobody needs me.
+**Run several teams of AI agents from one inbox.**
 
-It used to take me quite a while to find that out. Even if each agent wrote a perfectly good summary, I still had to stop what I was doing, remember where we'd got to on that project and read far enough to work out whether I had to do anything about it. By the time I'd caught up, there were more updates.
+With twenty agents working, I could spend the better part of the day catching up with them. Even the ones that had everything under control needed a few minutes of my time to tell me so.
 
-I built Hudson so I could leave them to it. Each project has a **product manager agent**. We agree on priorities and it organises the work and follows up with the team. I can glance at one inbox to see what needs me across all my projects and get back to what I was doing.
+I built Hudson to give each project a **product manager agent**. We agree on what we're trying to get done. The product manager organises the work and follows up with the team. I can go off and do something else.
 
-![The product manager discussing the European launch and the outstanding billing decision](docs/images/product-manager.png)
+When I come back, I open one inbox and see which decisions are holding things up across all my projects.
 
-## When something does need me
+![Five decisions across three projects, with the work in progress in a separate tab](docs/images/inbox.png)
 
-Take the European launch in this example. The team is waiting for a decision on pricing. I can see that in the inbox, along with what it'll hold up if I leave it until tomorrow.
+## Would you delay the launch by a week?
 
-![Decisions from the European launch and two other projects in one inbox](docs/images/inbox.png)
+Take the European launch in the example above. Monthly billing is ready. Annual invoices still need a check on German VAT numbers. We can launch on Thursday with monthly billing or wait a week and offer both.
 
-Opening the decision tells me we're still waiting for VAT registration and what each option would mean for the launch. The supporting documents are there if I want to check them.
+The bit that makes up my mind is that the pilot teams in Berlin and London both preferred monthly billing anyway.
 
-![The VAT registration issue, the available choices and the evidence for each one](docs/images/inbox-decision.png)
+![The billing decision with the pilot teams’ preferences, the two launch options and a link to the evidence](docs/images/inbox-decision.png)
 
-## A closer look at the checkout
+I'd go ahead on Thursday. I can send that answer straight back to the team. If I want to check what the pilot customers said first, I can open the evidence right there.
 
-Sometimes I want to talk a decision through. On the shared whiteboard I can point at the queue and ask out loud, “If that worker dies after Stripe takes the payment, do we charge the customer twice?”
+## What if I have a question of my own?
 
-The voice agent can ask one worker to check the project records and another to read the implementation. We can draw the answer on the board as we talk. In this example, the important detail is when we save the idempotency key. The worker writes it to the outbox before contacting Stripe, so a retry uses the same key.
+Suppose I'm happy with the price but worried about the checkout. I can point at the queue on the shared whiteboard and ask out loud, “If that worker dies after Stripe takes the payment, do we charge the customer twice?”
+
+The voice agent can send one worker to check the design and another to read the code. As we talk, it can draw what happens on a retry. Here the billing worker saves the idempotency key before contacting Stripe, so the next attempt uses the same key.
 
 ![The shared whiteboard showing where the billing worker records the payment and how it retries](docs/images/whiteboard.png)
 
+That’s as far into the implementation as I wanted to go. The other teams have been getting on with their work all this time.
+
 ## Why the product manager has no shell
 
-My first attempts got progressively worse as the day went on. Give an agent a few hundred turns of shell output, diffs and retries and sooner or later it starts talking to you about shell output, diffs and retries.
+I learnt this the hard way. Give an agent a few hundred turns of shell output, diffs and retries and sooner or later that's what it talks to you about, even when you ask how the launch is going.
 
 So I gave the product manager a different set of tools. It can read the goals, change the brief, ask for work and bring a decision to me. It can't open a shell. A separate orchestrator assigns the work to engineers, designers and other specialists. They report what they found and where to check it. The build logs and diffs stay out of the conversation about the product.
 
-If I want to know how the launch is going, the product manager can tell me what's ready for customers and what's holding us up. I can still open the drawer to see who is working on what.
+Here I can see what the team has ready for customers and the two things the product manager needs me to decide.
+
+![The product manager briefing me on the pilot customers and the budget and billing decisions](docs/images/product-manager.png)
+
+I can still open the drawer to see who is working on what.
 
 ![The team working on the European launch, with the work log and project goals open](docs/images/backstage-team.png)
 
@@ -48,7 +56,7 @@ Workers can propose a finding for the project memory. Hudson keeps its source an
 
 Hudson runs on your machines. I built it in TypeScript with [Effect v4](https://effect.website), [Effect UI](vendor/effect-ui), SQLite and Bun. Each agent has its own process and journal. A worker can crash and recover without interrupting the conversation with the product manager.
 
-An agent can't jump the queue by calling something urgent. Hudson [checks the deadline, how much work is blocked and how long the request has been waiting](packages/host/src/inbox/rank.ts). I can see why a decision came up first. If someone changes the price while I'm reading, my answer can't approve the new price. Hudson checks the decision revision and row version together before accepting it.
+An agent can't jump the queue by calling something urgent. Hudson [checks the deadline, how much work is blocked and how long the request has been waiting](packages/host/src/inbox/rank.ts). If someone changes the price while I'm reading, my answer can't approve the new price. Hudson checks the decision revision and row version together before accepting it.
 
 The screenshots show Hudson running against a local SQLite database with a sample European launch and scripted replies. The [design of the product manager](https://chabot.dev/blog/how-to-design-a-product-manager-agent-and-reduce-cognitive-overhead/) explains why I separated the conversation from the work.
 
