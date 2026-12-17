@@ -1,38 +1,40 @@
 # Hudson
 
-“Can we launch on Monday?” is a perfectly reasonable question to ask a product manager. It took me rather a long time to get a useful answer to it from a team of coding agents.
+Hudson lets you run a team of agents across several projects without having to keep up with every conversation.
 
-I built Hudson to give each of my projects a **product manager agent**. We agree on what we're trying to do and for whom. The product manager briefs the team, follows up on the work and brings me the decisions I need to make. I can leave a dozen agents working and come back to one conversation about the product.
+I can have twenty agents working at once. Even if each writes a perfectly good summary, that's twenty times I have to stop what I'm doing, remember where we'd got to on that project and read far enough to find out whether anybody needs me.
+
+I built Hudson to give that job to a **product manager agent** on each project. We agree on priorities. It organises the work, briefs the team and follows up. If I want to know how a product is doing, I get an answer in terms of what customers can do now and what's holding us up.
 
 ![The product manager discussing the European launch and the outstanding billing decision](docs/images/product-manager.png)
 
-## What the product manager gets to see
+## One inbox across all your projects
 
-My first attempts got progressively worse as the day went on. Give an agent a few hundred turns of shell output, diffs and retries and sooner or later it starts talking to you about shell output, diffs and retries.
+I can leave the agents to get on with it. When I open my inbox, I can see which decisions need me across all my projects. Here a pricing decision is holding up the European launch.
 
-So I gave the product manager a different set of tools. It can read the goals, change the brief, ask for work and bring a decision to me. It can't open a shell. A separate orchestrator assigns the work to engineers, designers and other specialists. They report what they found and where to check it. The build logs stay with the people or agents who need them.
+![Decisions from the European launch and two other projects in one inbox](docs/images/inbox.png)
 
-I can still open the drawer and see who is working on what. Here the team is getting ready to launch in Europe.
+We're still waiting for VAT registration. I can see what each option would mean for the launch and open the supporting documents if I need them. If someone changes the price while I'm reading, my answer can't approve the new price. Hudson checks the decision revision and row version together before accepting it.
 
-![The team working on the European launch, with the work log and project goals open](docs/images/backstage-team.png)
+![The VAT registration issue, the available choices and the evidence for each one](docs/images/inbox-decision.png)
 
-## Talking through the checkout
+## A closer look at the checkout
 
-The product manager needs a decision on pricing and VAT. Before I sign off, I have a question about the checkout. I point at the queue on our shared whiteboard and ask out loud, “If that worker dies after Stripe takes the payment, do we charge the customer twice?”
+Sometimes I want to talk a decision through. On the shared whiteboard I can point at the queue and ask out loud, “If that worker dies after Stripe takes the payment, do we charge the customer twice?”
 
 The voice agent can ask one worker to check the project records and another to read the implementation. We can draw the answer on the board as we talk. In this example, the important detail is when we save the idempotency key. The worker writes it to the outbox before contacting Stripe, so a retry uses the same key.
 
 ![The shared whiteboard showing where the billing worker records the payment and how it retries](docs/images/whiteboard.png)
 
-## What lands in my inbox
+## Why the product manager has no shell
 
-All my product managers use the same inbox. I can see which decisions are holding up a launch and which can wait.
+My first attempts got progressively worse as the day went on. Give an agent a few hundred turns of shell output, diffs and retries and sooner or later it starts talking to you about shell output, diffs and retries.
 
-![Decisions from the European launch and two other projects in one inbox](docs/images/inbox.png)
+So I gave the product manager a different set of tools. It can read the goals, change the brief, ask for work and bring a decision to me. It can't open a shell. A separate orchestrator assigns the work to engineers, designers and other specialists. They report what they found and where to check it. The build logs and diffs stay out of the conversation about the product.
 
-The VAT registration is still outstanding. I can open the evidence and read the consequences of each option. If someone changes the price while I'm reading, my answer can't approve the new price. Hudson checks the decision revision and row version together before accepting it.
+I can still open the drawer to see who is working on what.
 
-![The VAT registration issue, the available choices and the evidence for each one](docs/images/inbox-decision.png)
+![The team working on the European launch, with the work log and project goals open](docs/images/backstage-team.png)
 
 ## What the team remembers
 
