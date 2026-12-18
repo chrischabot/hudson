@@ -13,6 +13,7 @@ export * from "./mirror.ts";
 export * from "./notice-dispatch.ts";
 export * from "./notifications.ts";
 export * from "./outbox.ts";
+export { OUTBOX_DUPLICATE_WARNING } from "./outbox-lookup.ts";
 export * from "./profiles.ts";
 export * from "./storage.ts";
 export * from "./streams.ts";

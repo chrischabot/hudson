@@ -70,7 +70,6 @@ import {
 	executiveDecisionCard,
 	githubDisclosureFooter,
 	isPublicUnicastAddress,
-	isSlackNativeStreamEligible,
 	isWorkerdGatewayEligible,
 	LINK_CODE_TTL_MS,
 	makeAdapterRegistry,
@@ -85,7 +84,6 @@ import {
 	makeInMemoryMediaObjectStore,
 	makeSlackAdapter,
 	matchConfirmationWord,
-	NATIVE_STREAM_CADENCE_MS,
 	normalizeMoveTargetKey,
 	OUTBOUND_STREAM_FLOW_WINDOW,
 	OUTBOUND_STREAM_PART_BYTES,
@@ -412,7 +410,7 @@ describe("@hudson/channels invariants & end-to-end scenarios", () => {
 				});
 				expect(channelProfile("slack")).toMatchObject({
 					supportsEdit: true,
-					nativeStream: true,
+					nativeStream: false,
 					maxLength: 4000,
 					buttons: 25,
 					dialect: "mrkdwn",
@@ -541,14 +539,6 @@ describe("@hudson/channels invariants & end-to-end scenarios", () => {
 					),
 				);
 				expect(Exit.isFailure(slackStale)).toBe(true);
-				expect(isSlackNativeStreamEligible({ conversation: "slack:D12345:" })).toBe(true);
-				expect(
-					isSlackNativeStreamEligible({
-						conversation: "slack:C12345:1700.1",
-						recipientUserId: "U1",
-					}),
-				).toBe(true);
-				expect(isSlackNativeStreamEligible({ conversation: "slack:C12345:" })).toBe(false);
 
 				const discordBody = JSON.stringify({ type: 1 });
 				const discordTs = String(Math.floor(clock.nowMs / 1000));
@@ -1961,7 +1951,7 @@ describe("@hudson/channels invariants & end-to-end scenarios", () => {
 		);
 	});
 
-	test("8. Streaming mirror (250ms/1100ms cadence, NO_REPLY suppression, plan steps, revision tracking) and quiet-hours notifications", async () => {
+	test("8. Streaming mirror (1100ms cadence, NO_REPLY suppression, plan steps, revision tracking) and quiet-hours notifications", async () => {
 		const clock = makeMutableClock(Date.UTC(2026, 11, 2, 23, 30, 0));
 		const ingressKey = randomBytes(32);
 		const hpke = await Effect.runPromise(generateHpkeKeyPair("p256"));
@@ -2052,7 +2042,7 @@ describe("@hudson/channels invariants & end-to-end scenarios", () => {
 					],
 				});
 
-				expect(noReplyMirror.cadenceMsFor(slBinding.bindingId)).toBe(NATIVE_STREAM_CADENCE_MS);
+				expect(noReplyMirror.cadenceMsFor(slBinding.bindingId)).toBe(EDITABLE_STREAM_CADENCE_MS);
 				expect(noReplyMirror.cadenceMsFor(tgBinding.bindingId)).toBe(EDITABLE_STREAM_CADENCE_MS);
 				yield* noReplyMirror.text("NO_");
 				yield* noReplyMirror.flushNow();
@@ -2907,12 +2897,6 @@ describe("@hudson/channels invariants & end-to-end scenarios", () => {
 					messages: [{ ts: "1700000001.000100", user: "UBOT1", text: "Hello Slack" }],
 				});
 			}
-			if (url.endsWith("/chat.startStream")) {
-				return Response.json({ ok: true, ts: "1700000002.000200" });
-			}
-			if (url.endsWith("/chat.appendStream") || url.endsWith("/chat.stopStream")) {
-				return Response.json({ ok: true, ts: "1700000002.000200" });
-			}
 			if (url.endsWith("/files.getUploadURLExternal")) {
 				return Response.json({
 					ok: true,
@@ -3060,14 +3044,14 @@ describe("@hudson/channels invariants & end-to-end scenarios", () => {
 					cause: "sl-stream",
 					placeholder: "Working...",
 				});
-				expect(slStreamOpen).toEqual({ kind: "sent", ids: ["1700000002.000200"] });
+				expect(slStreamOpen).toEqual({ kind: "sent", ids: ["1700000001.000100"] });
 				yield* sl.perform({
 					kind: "delta",
 					bindingId: slBinding.bindingId,
 					generation: 1,
 					conversation: "slack:D9988:",
 					cause: "sl-stream",
-					id: "1700000002.000200",
+					id: "1700000001.000100",
 					body: { text: "Step 1", delta: "Step 1" },
 				});
 				yield* sl.perform({
@@ -3076,7 +3060,7 @@ describe("@hudson/channels invariants & end-to-end scenarios", () => {
 					generation: 1,
 					conversation: "slack:D9988:",
 					cause: "sl-stream",
-					id: "1700000002.000200",
+					id: "1700000001.000100",
 					body: { text: "Complete" },
 				});
 				const slFilePost = yield* sl.perform({
@@ -3312,9 +3296,6 @@ describe("@hudson/channels invariants & end-to-end scenarios", () => {
 				expect(stagedWa).toHaveLength(1);
 				expect(stagedWa[0]?.mimeType).toBe("image/png");
 				expect(waSeenAuth).toEqual([`Bearer ${waBinding.credentials.accessToken}`]);
-				expect(requests.some((r) => r.url.includes("/chat.startStream"))).toBe(true);
-				expect(requests.some((r) => r.url.includes("/chat.appendStream"))).toBe(true);
-				expect(requests.some((r) => r.url.includes("/chat.stopStream"))).toBe(true);
 				expect(requests.some((r) => r.url.includes("/files.getUploadURLExternal"))).toBe(true);
 				expect(
 					requests.some((r) => r.url.includes("/issues/comments/55501") && r.method === "PATCH"),

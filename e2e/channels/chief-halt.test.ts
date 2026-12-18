@@ -4,6 +4,7 @@ import {
 	chiefThreadId,
 	connectTelegram,
 	createChief,
+	profileId,
 	startChannelHost,
 	startTelegramDouble,
 	until,
@@ -13,6 +14,7 @@ const OWNER_CHAT = 6262;
 const QUESTION = "Is the filing ready?";
 const ANSWER = "The filing is ready for your review";
 const HOUR_MS = 3_600_000;
+const OTHER_WORK = "Sort the photo archive.";
 
 test("a halted chief takes no turn and sends no briefing until the owner resumes it", async () => {
 	await using clean = new AsyncDisposableStack();
@@ -44,13 +46,28 @@ test("a halted chief takes no turn and sends no briefing until the owner resumes
 		});
 		return (listed.deliveries as unknown[]).length > 0 ? true : undefined;
 	});
-	await Bun.sleep(1500);
+	await host.pass(1_500);
+	const fence = "thr_01J9CHAN000000000000000971";
+	await host.call("thread.create", {
+		threadId: fence,
+		title: "Other work",
+		inferenceProfileId: profileId,
+	});
+	await host.call("thread.submit", { threadId: fence, text: OTHER_WORK });
+	await until(async () => {
+		const entries = await host.call("thread.entries", {
+			thread: fence,
+			conversation: "active",
+			bodies: "full",
+		});
+		return JSON.stringify(entries).includes("Noted.") ? true : undefined;
+	}, 30000);
 	const briefings = () =>
 		telegram.calls.filter(
 			(c) => c.method === "sendMessage" && String(c.body.text).startsWith("Good morning"),
 		);
 	const answered = () => [...telegram.messages.values()].some((m) => m.text === ANSWER);
-	expect(model.requests).toHaveLength(0);
+	expect(model.requests.filter((body) => !body.includes(OTHER_WORK))).toEqual([]);
 	expect(answered()).toBe(false);
 	expect(briefings()).toHaveLength(0);
 	const refused = await host.call("chief.briefing", { dispatch: true }).then(

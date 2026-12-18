@@ -14,6 +14,10 @@ export interface LocalMacMessagesTransport {
 		readonly text: string;
 		readonly files: readonly OutboundFileDescriptor[];
 	}) => Effect.Effect<readonly string[], CarrierFailure>;
+	readonly find?: (params: {
+		readonly conversation: string;
+		readonly text: string;
+	}) => Effect.Effect<readonly HistoryMessage[], CarrierFailure>;
 	readonly openDM?: (userId: string) => Effect.Effect<string | null, CarrierFailure>;
 	readonly history?: (params: {
 		readonly conversation: string;

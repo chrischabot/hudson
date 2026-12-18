@@ -9,7 +9,7 @@ import {
 } from "./driver.ts";
 
 const OWNER_CHAT = 4242;
-const SWEEPS = 1500;
+const SPAN_MS = 1_500;
 const ANSWER = "The quarterly filing is ready for your review";
 const isReply = (text: unknown) =>
 	text !== "Linked to Hudson" && !String(text).startsWith("Good morning");
@@ -34,7 +34,7 @@ async function ask(clean: AsyncDisposableStack) {
 	const shown = () => [...telegram.messages.values()].map((m) => m.text).filter(isReply);
 	const quiet = async () => {
 		const before = telegram.calls.length;
-		await Bun.sleep(SWEEPS);
+		await host.pass(SPAN_MS);
 		return telegram.calls.length - before;
 	};
 	return { host, telegram, texts, shown, quiet };
@@ -96,12 +96,13 @@ test("UJ-12: Hudson waits as long as Telegram asks before it tries an edit again
 			: undefined,
 	);
 	telegram.sendText(OWNER_CHAT, QUESTION);
-	await until(() => (texts("editMessageText").length >= 2 ? true : undefined));
+	await until(() => (texts("editMessageText").length > 0 ? true : undefined));
 	expect(await quiet()).toBe(0);
 	telegram.refuse(undefined);
 	expect(await quiet()).toBe(0);
 	await host.advance(601_000);
 	await until(() => (shown().includes(ANSWER) ? true : undefined));
 	expect(texts("sendMessage")).toEqual(["…"]);
+	expect(texts("editMessageText")).toEqual([ANSWER, ANSWER]);
 	expect(await quiet()).toBe(0);
 }, 90000);

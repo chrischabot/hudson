@@ -75,7 +75,7 @@ export interface ChannelProfile {
 const PROFILES: Readonly<Record<ChannelPlatform, ChannelProfile>> = {
 	slack: {
 		supportsEdit: true,
-		nativeStream: true,
+		nativeStream: false,
 		maxLength: 4_000,
 		richCards: true,
 		buttons: 25,

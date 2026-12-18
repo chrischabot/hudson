@@ -17,7 +17,7 @@ export {
 	bindDerivedOwnerAllowList,
 	validateCardButtonsForPlatform,
 } from "./adapters/shared.ts";
-export { isSlackNativeStreamEligible, makeSlackAdapter } from "./adapters/slack.ts";
+export { makeSlackAdapter } from "./adapters/slack.ts";
 export {
 	answerTelegramCallbackQuery,
 	makeTelegramAdapter,

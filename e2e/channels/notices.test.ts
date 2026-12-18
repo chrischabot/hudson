@@ -53,7 +53,7 @@ test("important notices are held through quiet hours, released as one summary, a
 	});
 	expect(routine.disposition).toBe("logged");
 
-	await Bun.sleep(250);
+	await host.pass(250);
 	expect(noticeSends()).toHaveLength(0);
 	const listed = await host.call("channel.notices.list", {});
 	expect(
@@ -82,7 +82,7 @@ test("important notices are held through quiet hours, released as one summary, a
 	expect(replayed.seq).toBe(secondHeld.seq);
 	await host.crash();
 	await host.restart();
-	await Bun.sleep(250);
+	await host.pass(250);
 	expect(noticeSends()).toHaveLength(1);
 
 	const first = (await host.call("chief.briefing", {})).briefing as {
@@ -161,7 +161,7 @@ test("a turn that calls notify reaches the owner's Telegram once, even when the 
 	]);
 	await host.crash();
 	await host.restart();
-	await Bun.sleep(250);
+	await host.pass(250);
 	expect(
 		telegram.calls.filter((c) => String(c.body.text).includes("staging database is down")),
 	).toHaveLength(1);

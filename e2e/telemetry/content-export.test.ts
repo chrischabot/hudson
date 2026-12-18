@@ -84,24 +84,19 @@ test("agent content reaches the OTLP log collector only once the owner consents 
 	const { endpoint } = scripted();
 	const host = await startHost(endpoint.url.origin);
 	try {
-		const threadId = "thr_01J9MANT000000000000000401";
-		await host.call("thread.create", { threadId, title: "Capture", inferenceProfileId: PROFILE });
-		await host.call("access.set", { threadId, setting: { level: "full" } });
-		await host.call("host.settings.set", {
-			settings: { "telemetry.otlp.logs": `${server.url.origin}/v1/logs` },
-		});
-		await runTurn(host, threadId, "MARKER-ALPHA");
-		await Bun.sleep(250);
-		expect(received.filter((post) => post.body.includes("MARKER-ALPHA"))).toEqual([]);
-
-		await host.call("host.settings.set", {
-			settings: { "telemetry.otlp.content": "SPAN_AND_EVENT" },
-		});
-		await Bun.sleep(1_200);
-		await runTurn(host, threadId, "MARKER-BRAVO");
-		const logs = await until(async () => {
+		const earlier = "thr_01J9MANT000000000000000401";
+		const threadId = "thr_01J9MANT000000000000000403";
+		for (const id of [earlier, threadId]) {
+			await host.call("thread.create", {
+				threadId: id,
+				title: "Capture",
+				inferenceProfileId: PROFILE,
+			});
+			await host.call("access.set", { threadId: id, setting: { level: "full" } });
+		}
+		const captured = (marker: string) => {
 			const bodies = received
-				.filter((post) => post.path === "/v1/logs" && post.body.includes("MARKER-BRAVO"))
+				.filter((post) => post.path === "/v1/logs" && post.body.includes(marker))
 				.map((post) => post.body)
 				.join("\n");
 			return ["gen_ai.input", "gen_ai.output", "gen_ai.tool_arguments", "gen_ai.tool_result"].every(
@@ -109,15 +104,34 @@ test("agent content reaches the OTLP log collector only once the owner consents 
 			)
 				? bodies
 				: undefined;
-		}, 20000);
+		};
+		const mentions = (marker: string) => received.filter((post) => post.body.includes(marker));
+		await host.call("host.settings.set", {
+			settings: { "telemetry.otlp.logs": `${server.url.origin}/v1/logs` },
+		});
+		await runTurn(host, earlier, "MARKER-ALPHA");
+
+		await host.call("host.settings.set", {
+			settings: { "telemetry.otlp.content": "SPAN_AND_EVENT" },
+		});
+		await runTurn(host, threadId, "MARKER-BRAVO");
+		const logs = await until(async () => captured("MARKER-BRAVO"), 20000);
 		expect(logs).not.toContain(SECRET);
 		expect(received.every((post) => post.path === "/v1/logs")).toBe(true);
+		expect(mentions("MARKER-ALPHA")).toEqual([]);
 
 		await host.call("host.settings.set", { settings: { "telemetry.otlp.content": "NO_CONTENT" } });
-		await Bun.sleep(1_200);
 		await runTurn(host, threadId, "MARKER-CHARLIE");
-		await Bun.sleep(250);
-		expect(received.filter((post) => post.body.includes("MARKER-CHARLIE"))).toEqual([]);
+		await host.call("host.settings.set", {
+			settings: { "telemetry.otlp.content": "SPAN_AND_EVENT" },
+		});
+		let turn = 0;
+		await until(async () => {
+			const marker = `MARKER-DELTA${String.fromCharCode(65 + turn++)}`;
+			await runTurn(host, earlier, marker);
+			return captured(marker);
+		}, 30000);
+		expect(mentions("MARKER-CHARLIE")).toEqual([]);
 	} finally {
 		await host.stop();
 		endpoint.stop(true);

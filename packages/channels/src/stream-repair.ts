@@ -36,7 +36,8 @@ export function makeStreamRepair(ports: {
 		const unfinished = new Set(behind.map((row) => row.outboundId));
 		for (const id of waiting.keys()) if (!unfinished.has(id)) waiting.delete(id);
 		for (const { outboundId, bindingId } of behind) {
-			if (ports.streams.busy(outboundId) || (waiting.get(outboundId)?.until ?? 0) > now) continue;
+			if (ports.streams.busy(outboundId, now) || (waiting.get(outboundId)?.until ?? 0) > now)
+				continue;
 			const adapter = yield* ports.adapterFor(bindingId);
 			if (!adapter) continue;
 			yield* ports.streams.reconcileInterrupted({ outboundId, adapter }).pipe(

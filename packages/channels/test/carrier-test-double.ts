@@ -12,7 +12,6 @@ import {
 	compareSnowflakes,
 	formatCarrierMessage,
 	type HistoryMessage,
-	isSlackNativeStreamEligible,
 	makeChannelAdapter,
 	type OutboundFileDescriptor,
 	renderCardCopiesPlainText,
@@ -449,22 +448,6 @@ export function makeCarrierTestDouble(
 					return { kind: "sent", ids } as const;
 				}
 				case "open": {
-					if (
-						binding.platform === "slack" &&
-						!isSlackNativeStreamEligible({
-							conversation: operation.conversation,
-							...(operation.recipientUserId ? { recipientUserId: operation.recipientUserId } : {}),
-						}) &&
-						!profile.supportsEdit
-					) {
-						return yield* Effect.fail(
-							new CarrierFailure({
-								code: "unsupported",
-								message: "Slack destination is not eligible for native streaming",
-								platform: "slack",
-							}),
-						);
-					}
 					const id = nextPlatformId(now);
 					streams.set(id, {
 						conversation: operation.conversation,

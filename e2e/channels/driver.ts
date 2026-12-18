@@ -4,6 +4,9 @@ import { join } from "node:path";
 import { openOwnerSocket } from "@hudson/client/owner-socket";
 import { recordToolReceipts } from "../executive/driver/tool-coverage.ts";
 import { killProcessGroup, trackProcessGroup, untrackProcessGroup } from "../process-group.ts";
+import { chatFaults } from "./chat-doubles.ts";
+
+const SWEEP_MS = 100;
 
 export async function until<T>(
 	probe: () => Promise<T | undefined> | T | undefined,
@@ -37,6 +40,7 @@ export function startTelegramDouble(token = "123456:local-double") {
 	const files = new Map<string, Uint8Array<ArrayBuffer>>();
 	let nextUpdate = 1;
 	let nextMessage = 100;
+	let confirmed = 0;
 	let holdEdit: ((call: TelegramCall) => boolean) | undefined;
 	let holdSend: ((call: TelegramCall) => boolean) | undefined;
 	let refuse: ((call: TelegramCall) => Response | undefined) | undefined;
@@ -68,6 +72,7 @@ export function startTelegramDouble(token = "123456:local-double") {
 			else Object.assign(body, await req.json().catch(() => ({})));
 			if (method === "getUpdates") {
 				const offset = Number(body.offset ?? 0);
+				confirmed = Math.max(confirmed, offset);
 				const deadline = performance.now() + Math.min(Number(body.timeout ?? 0), 1) * 1000;
 				for (;;) {
 					const ready = updates.filter((u) => Number(u.update_id) >= offset);
@@ -133,6 +138,7 @@ export function startTelegramDouble(token = "123456:local-double") {
 		calls,
 		messages,
 		files,
+		caughtUp: () => confirmed >= nextUpdate,
 		sendText(chatId: number, text: string, more: Record<string, unknown> = {}, edits?: number) {
 			const id = edits ?? nextMessage++;
 			updates.push({
@@ -253,8 +259,21 @@ export async function startChannelHost(
 		await rm(home, { recursive: true, force: true });
 		throw error;
 	});
+	const advance = (advanceMs: number) => request({ advanceMs });
 	return {
 		home,
+		advance,
+		pass: async (ms: number) => {
+			await advance(ms);
+			await request({ sweeps: Math.ceil(ms / SWEEP_MS) });
+		},
+		serveDiscord: (discord: { bindingId: string; apiBaseUrl: string }) => request({ discord }),
+		reply: (reply: {
+			bindingId: string;
+			conversationId: string;
+			threadId: string;
+			markdown: string;
+		}) => request({ reply }),
 		get hostId() {
 			return connected.record.hostId;
 		},
@@ -276,7 +295,6 @@ export async function startChannelHost(
 				);
 			return response;
 		},
-		advance: (advanceMs: number) => request({ advanceMs }),
 		notify: (notice: {
 			threadId: string;
 			noticeId: string;
@@ -386,6 +404,8 @@ export interface SlackPost {
 
 export function startSlackDouble(owner = "U0OWNER", dm = "D0OWNER") {
 	const posts: SlackPost[] = [];
+	const faults = chatFaults();
+	const messages = new Map<string, { text: string }>();
 	const acks: string[] = [];
 	const opens: string[] = [];
 	const sockets = new Set<import("bun").ServerWebSocket<unknown>>();
@@ -394,8 +414,10 @@ export function startSlackDouble(owner = "U0OWNER", dm = "D0OWNER") {
 	const server = Bun.serve({
 		hostname: "127.0.0.1",
 		port: 0,
+		idleTimeout: 0,
 		async fetch(request, srv) {
-			const path = new URL(request.url).pathname;
+			const url = new URL(request.url);
+			const path = url.pathname;
 			if (path === "/socket")
 				return srv.upgrade(request) ? undefined : new Response(null, { status: 400 });
 			const method = path.replace(/^\/api\//u, "");
@@ -410,17 +432,41 @@ export function startSlackDouble(owner = "U0OWNER", dm = "D0OWNER") {
 			} catch {
 				body = Object.fromEntries(new URLSearchParams(text));
 			}
+			if (method === "conversations.history" || method === "conversations.replies")
+				return (
+					faults.refused({ verb: "read", text: "" }) ??
+					Response.json({
+						ok: true,
+						messages: [...messages]
+							.reverse()
+							.map(([ts, m]) => ({ type: "message", ts, bot_id: "B0HUDSON", ...m })),
+					})
+				);
 			if (method === "chat.postMessage" || method === "chat.update") {
-				const ts = method === "chat.update" ? String(body.ts) : `${nextTs++}.000100`;
+				const edits = method === "chat.update";
+				const call = { verb: edits ? "edit" : "send", text: String(body.text ?? "") } as const;
+				const refusal = faults.refused(call);
+				if (refusal) return refusal;
+				if (edits && !messages.has(String(body.ts)))
+					return Response.json({ ok: false, error: "message_not_found" });
+				const ts = edits
+					? String(body.ts)
+					: `${Math.floor(Date.now() / 1000)}.${String(nextTs++).padStart(6, "0")}`;
+				messages.set(ts, { text: call.text });
 				posts.push({
 					method,
 					channel: String(body.channel ?? dm),
-					text: String(body.text ?? ""),
+					text: call.text,
 					ts,
 					blocks: (body.blocks as SlackPost["blocks"]) ?? [],
 				});
-				return Response.json({ ok: true, ts, channel: body.channel ?? dm });
+				return faults.landed(call, Response.json({ ok: true, ts, channel: body.channel ?? dm }));
 			}
+			if (/^chat\.(?:start|append|stop)Stream$/u.test(method))
+				return Response.json({
+					ok: false,
+					error: body.thread_ts ? "missing_recipient_team_id" : "invalid_thread_ts",
+				});
 			if (method === "conversations.open") return Response.json({ ok: true, channel: { id: dm } });
 			if (method === "auth.test")
 				return Response.json({ ok: true, user_id: "U0HUDSON", team_id: "T0TEAM" });
@@ -452,6 +498,8 @@ export function startSlackDouble(owner = "U0OWNER", dm = "D0OWNER") {
 		return envelopeId;
 	};
 	return {
+		...faults,
+		messages,
 		apiBaseUrl: `http://127.0.0.1:${server.port}/api`,
 		posts,
 		acks,
@@ -489,7 +537,10 @@ export function startSlackDouble(owner = "U0OWNER", dm = "D0OWNER") {
 			}
 			throw new Error(`No Slack button labelled ${label}`);
 		},
-		stop: () => server.stop(true),
+		stop() {
+			faults.release();
+			server.stop(true);
+		},
 	};
 }
 

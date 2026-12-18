@@ -16,7 +16,7 @@ import {
 	channelThreadLink,
 } from "./profiles.ts";
 
-export const NATIVE_STREAM_CADENCE_MS = 250;
+const NATIVE_STREAM_CADENCE_MS = 250;
 export const EDITABLE_STREAM_CADENCE_MS = 1_100;
 
 export interface ChannelMirrorOrigin {

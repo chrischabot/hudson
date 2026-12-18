@@ -85,7 +85,7 @@ const checkFileDelivery = async (kind: "direct" | "errand") => {
 
 	await host.crash();
 	await host.restart();
-	await Bun.sleep(250);
+	await host.pass(250);
 	expect(telegram.calls.filter((c) => c.method === "sendDocument")).toHaveLength(1);
 };
 test.each(["direct", "errand"] as const)(

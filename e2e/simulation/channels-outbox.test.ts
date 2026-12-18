@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { appendFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -9,13 +9,18 @@ import {
 	OUTBOX_SENDING_LEASE_MS,
 	type OutboxLedgerRecord,
 } from "@hudson/channels";
-import type { CarrierFetch } from "@hudson/channels/adapters";
-import { type LocalChannelRuntime, startLocalChannelRuntime } from "@hudson/channels/local-runtime";
-import { x25519Keygen } from "@hudson/protocol/crypto";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
-import * as Scope from "effect/Scope";
-import type { ClockDomain } from "./kit/clock.ts";
+import {
+	boot,
+	CARRIER,
+	type CarrierReply,
+	type ChannelHostWorld,
+	closeHost,
+	crash,
+	HUDSON,
+	SWEEP_MS,
+} from "./kit/channel-host.ts";
 import { SimNetwork } from "./kit/network.ts";
 import type { SimRandom } from "./kit/random.ts";
 import {
@@ -25,15 +30,11 @@ import {
 	type SimulationSpec,
 	soakTimeoutMs,
 } from "./kit/runner.ts";
-import { trackAsync } from "./kit/scheduler.ts";
 import type { SimWorld } from "./kit/world.ts";
 
-const HUDSON = "hudson";
-const CARRIER = "discord";
 const API = "https://discord.sim/api/v10";
 const BINDING = "bnd_sim_discord";
 const APP_ID = "4100000000000001";
-const SWEEP_MS = 15_000;
 const CHANNELS = ["5100000000000001", "5100000000000002"] as const;
 const FORBIDDEN = "5100000000000403";
 const SHARED_TEXT = "On it.";
@@ -62,11 +63,7 @@ class SimDiscord {
 		this.#random = random;
 	}
 
-	handle(
-		method: string,
-		url: URL,
-		body: string,
-	): { status: number; body: string; headers?: Record<string, string> } {
+	handle(method: string, url: URL, body: string): CarrierReply {
 		const match = /^\/api\/v10\/channels\/(\d+)\/messages$/u.exec(url.pathname);
 		if (!match?.[1]) return { status: 404, body: JSON.stringify({ message: "Unknown route" }) };
 		const channel = match[1];
@@ -119,19 +116,6 @@ class SimDiscord {
 	}
 }
 
-class SimResponse extends Response {
-	override text(): Promise<string> {
-		return trackAsync(super.text());
-	}
-}
-
-interface Incarnation {
-	readonly n: number;
-	readonly domain: ClockDomain;
-	readonly scope: Scope.Closeable;
-	readonly runtime: LocalChannelRuntime;
-}
-
 interface Outbound {
 	readonly outboundId: string;
 	readonly conversationId: string;
@@ -140,91 +124,10 @@ interface Outbound {
 	readonly shared: boolean;
 }
 
-interface ChannelWorld {
-	readonly sim: SimWorld;
-	readonly network: SimNetwork;
+interface ChannelWorld extends ChannelHostWorld {
 	readonly carrier: SimDiscord;
-	readonly directory: string;
-	readonly fetchTimeoutMs: number;
 	readonly outbounds: Outbound[];
-	readonly incarnations: Incarnation[];
 	ledger: ReadonlyMap<string, OutboxLedgerRecord>;
-	current: Incarnation;
-}
-
-const CHANNEL_KEYS = x25519Keygen();
-
-function simFetch(
-	world: () => ChannelWorld,
-	incarnation: () => Incarnation | undefined,
-	n: number,
-): CarrierFetch {
-	return (input, init) => {
-		const w = world();
-		const url = new URL(
-			typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
-		);
-		const method = init?.method ?? "GET";
-		const body = typeof init?.body === "string" ? init.body : "";
-		return new Promise<Response>((resolve, reject) => {
-			let settled = false;
-			const finish = (fn: () => void) => {
-				if (settled) return;
-				settled = true;
-				timeout.cancelled = true;
-				if (incarnation()?.n !== n) return;
-				fn();
-			};
-			const timeout = w.sim.clock.schedule(w.sim.now() + w.fetchTimeoutMs, () =>
-				finish(() => reject(new TypeError(`fetch failed: ${method} ${url.pathname} timed out`))),
-			);
-			w.network.send(HUDSON, CARRIER, () => {
-				const reply = w.carrier.handle(method, url, body);
-				w.network.send(CARRIER, HUDSON, () =>
-					finish(() =>
-						resolve(
-							new SimResponse(reply.body, {
-								status: reply.status,
-								headers: { "content-type": "application/json", ...reply.headers },
-							}),
-						),
-					),
-				);
-			});
-		});
-	};
-}
-
-async function boot(world: ChannelWorld, n: number): Promise<Incarnation> {
-	const domain = world.sim.clock.domain({ label: `hudson-${n}` });
-	const scope = await world.sim.run(Scope.make());
-	const runtime = await world.sim.run(
-		startLocalChannelRuntime({
-			accountId: "acct_sim",
-			hostId: "host_sim",
-			directory: world.directory,
-			inboundPublicKey: CHANNEL_KEYS.publicKey,
-			inboundPrivateKey: CHANNEL_KEYS.privateKey,
-			sweepIntervalMs: SWEEP_MS,
-			fetch: simFetch(
-				() => world,
-				() => world.incarnations.at(-1),
-				n,
-			),
-			home: {
-				epochFor: () => Effect.succeed(1),
-				threadFor: () => Effect.succeed("thr_sim"),
-				managerNamed: () => Effect.succeed(null),
-				insertDelivery: () => Effect.succeed({ submissionId: "sub_sim" }),
-			},
-		}).pipe(Scope.provide(scope)),
-		domain,
-	);
-	const incarnation = { n, domain, scope, runtime };
-	world.incarnations.push(incarnation);
-	world.current = incarnation;
-	world.sim.trace.record("hudson.boot", { incarnation: n });
-	return incarnation;
 }
 
 const baseText = (content: string) =>
@@ -384,20 +287,6 @@ const finalInvariants: readonly SimInvariant<ChannelWorld>[] = [
 	},
 ];
 
-async function crash(world: ChannelWorld, random: SimRandom): Promise<void> {
-	const old = world.current;
-	old.domain.kill();
-	const wal = join(world.directory, "channels.sqlite-wal");
-	const torn = existsSync(wal) && random.chance(0.5);
-	if (torn) {
-		const garbage = new Uint8Array(random.between(1, 4096));
-		for (let i = 0; i < garbage.length; i++) garbage[i] = random.int(256);
-		appendFileSync(wal, garbage);
-	}
-	world.sim.trace.record("hudson.crash", { incarnation: old.n, tornWalTail: torn });
-	await boot(world, old.n + 1);
-}
-
 const spec: SimulationSpec<ChannelWorld> = {
 	name: "channels outbox under transport faults",
 	file: import.meta.path,
@@ -532,13 +421,7 @@ const spec: SimulationSpec<ChannelWorld> = {
 		for (let i = 0; i < 12; i++) await world.sim.advance(10 * 60_000);
 	},
 	finalInvariants,
-	teardown: async (world) => {
-		for (const incarnation of world.incarnations) {
-			incarnation.domain.kill();
-			await Effect.runPromise(Scope.close(incarnation.scope, Exit.void)).catch(() => undefined);
-		}
-		rmSync(world.directory, { recursive: true, force: true });
-	},
+	teardown: closeHost,
 };
 
 test(

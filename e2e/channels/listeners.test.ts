@@ -56,7 +56,7 @@ test("the Telegram polling listener answers the owner and resumes from its curso
 
 	await host.crash();
 	await host.restart();
-	await Bun.sleep(250);
+	await host.pass(250);
 	expect(model.requests.length).toBe(modelCalls);
 	expect(
 		telegram.calls.filter((c) => c.method === "sendMessage" && isConversation(c.body.text)),
@@ -73,7 +73,7 @@ test("the Telegram polling listener answers the owner and resumes from its curso
 	expect(
 		(identities.identities as { platformUserId: string }[]).map((i) => i.platformUserId),
 	).not.toContain("9999");
-	await Bun.sleep(250);
+	await host.pass(250);
 	expect(model.requests.length).toBe(modelCalls);
 }, 90000);
 

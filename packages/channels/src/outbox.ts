@@ -18,6 +18,7 @@ import type {
 	RenderedCardButton,
 } from "./algebra.ts";
 import { isOwnerRecipientInState } from "./contacts.ts";
+import { findEarlierSend, withDuplicateWarning } from "./outbox-lookup.ts";
 import { ChannelError, conversationKey, outboundDisclosure } from "./profiles.ts";
 import {
 	type ChannelStateSnapshot,
@@ -33,7 +34,6 @@ import { incrementWhatsAppUsageInState, type WhatsAppWindowService } from "./wha
 export const OUTBOX_ABANDONMENT_MS = 24 * 60 * 60 * 1_000;
 export const OUTBOX_SENT_RETENTION_MS = 7 * 24 * 60 * 60 * 1_000;
 export const OUTBOX_SENDING_LEASE_MS = 60_000;
-export const OUTBOX_DUPLICATE_WARNING = "(may be a duplicate)";
 
 const OUTBOX_RETRY_POLICY: RetryPolicy = {
 	kind: "steps",
@@ -436,8 +436,7 @@ export function makeChannelOutbox(
 
 					const binding = state.bindings.get(row.deliveredBindingId ?? row.bindingId);
 					const listenerIdempotent =
-						binding?.platform === "imessage" &&
-						(binding.runtime === "listener" || binding.runtime === "local");
+						binding?.platform === "imessage" && binding.runtime === "listener";
 					if (listenerIdempotent) {
 						const receipt = state.listenerSendReceipts.get(
 							listenerReceiptKey(row.outboundId, row.bindingId, row.conversationId),
@@ -500,7 +499,6 @@ export function makeChannelOutbox(
 						row: updated,
 						wasSending,
 						listenerIdempotent,
-						priorAttemptAt: row.attemptAt ?? row.createdAt,
 					};
 				}),
 			);
@@ -551,7 +549,7 @@ export function makeChannelOutbox(
 				return { outboundId, state: "abandoned", abandoned: notice };
 			}
 
-			const { row, wasSending, listenerIdempotent, priorAttemptAt } = claim;
+			const { row, wasSending, listenerIdempotent } = claim;
 			if (!row.bodySealed) {
 				return yield* Effect.fail(
 					new ChannelError({
@@ -653,19 +651,21 @@ export function makeChannelOutbox(
 
 			let markdownToSend = payload.markdown;
 			let resentWithWarning = false;
+			let unread: CarrierFailure | undefined;
 
 			// invariant(N9): on crash-in-sending recovery, reconcile carrier receipt before resending; non-idempotent resend adds "(may be a duplicate)"
 			if (wasSending && !listenerIdempotent) {
-				const observed = yield* targetAdapter
-					.reconcile({
+				const lookup = yield* Effect.result(
+					findEarlierSend(targetAdapter, {
 						bindingId: targetBindingId,
-						generation: targetAdapter.generation,
 						conversation: targetConversationId,
 						cause: outboundId,
-						expectedText: payload.markdown,
-						sinceMs: priorAttemptAt,
-					})
-					.pipe(Effect.catch(() => Effect.succeed({ kind: "unknown" as const })));
+						sinceMs: row.createdAt,
+						markdown: payload.markdown,
+					}),
+				);
+				if (lookup._tag === "Failure") unread = lookup.failure;
+				const observed = lookup._tag === "Success" ? lookup.success : { kind: "unknown" as const };
 
 				if (observed.kind === "confirmed_sent" && observed.ids.length > 0) {
 					const reconcileCommit = yield* storage.transact((state) =>
@@ -713,7 +713,7 @@ export function makeChannelOutbox(
 				}
 
 				if (observed.kind !== "confirmed_unsent") {
-					markdownToSend = `${payload.markdown}\n\n${OUTBOX_DUPLICATE_WARNING}`;
+					markdownToSend = withDuplicateWarning(payload.markdown);
 					resentWithWarning = true;
 				}
 			}
@@ -742,7 +742,7 @@ export function makeChannelOutbox(
 						...(payload.replyTo ? { replyTo: payload.replyTo } : {}),
 					});
 
-			const sendResult = yield* Effect.result(sendEffect);
+			const sendResult = yield* Effect.result(unread ? Effect.fail(unread) : sendEffect);
 			const afterNow = yield* Clock.currentTimeMillis;
 
 			if (sendResult._tag === "Success") {

@@ -216,7 +216,7 @@ export interface CarrierReservation {
 	readonly sinceMs: number;
 }
 
-type CarrierObservation =
+export type CarrierObservation =
 	| { readonly kind: "confirmed_sent"; readonly ids: readonly string[] }
 	| { readonly kind: "confirmed_unsent" }
 	| { readonly kind: "unknown"; readonly reason?: string };

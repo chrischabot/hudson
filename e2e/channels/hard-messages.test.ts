@@ -33,7 +33,8 @@ test("MC02 MC13 MC20 A01 A02 A35 blank messages ask nothing, a file that can’t
 			.map(({ content }) => (content?.[0]?.text ?? "").split("\n").slice(1, -1).join("\n"));
 
 	telegram.sendText(OWNER, "  \u200b\n ");
-	await Bun.sleep(3_000);
+	await until(() => (telegram.caughtUp() ? true : undefined));
+	await host.pass(3_000);
 	expect(heard).toEqual([]);
 
 	const document = {
@@ -44,6 +45,7 @@ test("MC02 MC13 MC20 A01 A02 A35 blank messages ask nothing, a file that can’t
 	};
 	telegram.sendText(OWNER, "", { caption: "The signed form", document });
 	await hears("The signed form");
+	expect(heard[0]).toContain("The signed form");
 	telegram.sendText(OWNER, "", {
 		caption: "",
 		voice: { file_id: "quiet", mime_type: "audio/ogg", file_size: 14 },

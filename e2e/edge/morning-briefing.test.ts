@@ -56,6 +56,6 @@ test("SYS-05: an account reachable only through an edge gateway binding receives
 				(r) => r === `POST /v1/accounts/${owner.account}/channels/bindings/${bindingId}/output`,
 			),
 	).toBe(true);
-	await Bun.sleep(3_000);
+	for (let sweep = 0; sweep < 3; sweep++) await call("chief.briefing", { dispatch: true });
 	expect(posts.filter((post) => JSON.stringify(post).includes("Good morning")).length).toBe(1);
 }, 150_000);

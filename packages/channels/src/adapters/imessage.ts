@@ -9,7 +9,12 @@ import type {
 } from "../algebra.ts";
 import { CarrierFailure } from "../algebra.ts";
 import { channelProfile, formatCarrierMessage, renderCardCopiesPlainText } from "../profiles.ts";
-import { carrierHttpRequest, defaultFetch, type HttpCarrierAdapterOptions } from "./http.ts";
+import {
+	carrierHttpRequest,
+	defaultFetch,
+	type HttpCarrierAdapterOptions,
+	type LocalMacMessagesTransport,
+} from "./http.ts";
 import {
 	asArr,
 	asNum,
@@ -293,22 +298,25 @@ export function makeIMessageAdapter(
 					reservation.bindingId,
 					reservation.generation,
 				);
-				if (useLocalMac && !options?.localMacTransport?.history) {
+				const mac: Partial<LocalMacMessagesTransport> | undefined = useLocalMac
+					? (options?.localMacTransport ?? {})
+					: undefined;
+				const { conversation, expectedText } = reservation;
+				if (expectedText === undefined)
+					return { kind: "unknown", reason: "no_expected_text" } as const;
+				const sentText = formatCarrierMessage("imessage", expectedText)[0] ?? expectedText;
+				if (mac && !mac.find && !mac.history)
 					return { kind: "unknown", reason: "local_mac_history_unavailable" } as const;
-				}
-				const hist =
-					useLocalMac && options?.localMacTransport?.history
-						? yield* options.localMacTransport.history({
-								conversation: reservation.conversation,
-								limit: 25,
-							})
-						: yield* fetchLinqHistory(reservation.conversation, 25);
-				const found = hist.messages.filter(
+				const messages = mac?.find
+					? yield* mac.find({ conversation, text: sentText })
+					: (yield* mac?.history
+							? mac.history({ conversation, limit: 25 })
+							: fetchLinqHistory(conversation, 25)).messages;
+				const found = messages.filter(
 					(m) =>
 						m.isMe &&
 						m.at >= Math.floor(reservation.sinceMs / 1_000) * 1_000 &&
-						reservation.expectedText !== undefined &&
-						m.text === reservation.expectedText,
+						(m.text === expectedText || m.text === sentText),
 				);
 				if (found.length > 0) {
 					return { kind: "confirmed_sent", ids: found.map((m) => m.id) } as const;

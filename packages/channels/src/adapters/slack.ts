@@ -31,15 +31,6 @@ import {
 	validateCardButtonsForPlatform,
 } from "./shared.ts";
 
-export function isSlackNativeStreamEligible(params: {
-	readonly conversation: string;
-	readonly recipientUserId?: string;
-}): boolean {
-	if (params.conversation.startsWith("slack:D")) return true;
-	const parts = params.conversation.split(":");
-	return parts.length >= 3 && Boolean(parts[2]) && Boolean(params.recipientUserId);
-}
-
 function receiveSlackPacket(
 	binding: BindingRecord,
 	packet: CarrierPacket,
@@ -402,7 +393,6 @@ export function makeSlackAdapter(
 	const fetchImpl = options?.fetch ?? defaultFetch();
 	const base = (options?.apiBaseUrl ?? "https://slack.com/api").replace(/\/$/u, "");
 	const token = binding.credentials.botToken ?? "";
-	const streamModes = new Map<string, "native" | "edit">();
 
 	const callSlack = (
 		method: string,
@@ -677,28 +667,6 @@ export function makeSlackAdapter(
 					}
 					case "open": {
 						const { channel, threadTs } = parseSlackConversation(operation.conversation);
-						const nativeEligible = isSlackNativeStreamEligible({
-							conversation: operation.conversation,
-							...(operation.recipientUserId ? { recipientUserId: operation.recipientUserId } : {}),
-						});
-						if (nativeEligible) {
-							const res = yield* callSlack(
-								"chat.startStream",
-								{
-									channel,
-									...(threadTs ? { thread_ts: threadTs } : {}),
-									...(operation.recipientUserId
-										? { recipient_user_id: operation.recipientUserId }
-										: {}),
-									markdown_text: operation.placeholder,
-								},
-								true,
-								operation.cause,
-							);
-							const ts = asStr(res.ts) ?? "";
-							if (ts) streamModes.set(ts, "native");
-							return { kind: "sent", ids: [ts] } as const;
-						}
 						const res = yield* callSlack(
 							"chat.postMessage",
 							{
@@ -709,26 +677,10 @@ export function makeSlackAdapter(
 							true,
 							operation.cause,
 						);
-						const ts = asStr(res.ts) ?? "";
-						if (ts) streamModes.set(ts, "edit");
-						return { kind: "sent", ids: [ts] } as const;
+						return { kind: "sent", ids: [asStr(res.ts) ?? ""] } as const;
 					}
 					case "delta": {
 						const { channel } = parseSlackConversation(operation.conversation);
-						const streamMode = streamModes.get(operation.id);
-						if (streamMode === "native") {
-							yield* callSlack(
-								"chat.appendStream",
-								{
-									channel,
-									ts: operation.id,
-									markdown_text: operation.body.delta ?? operation.body.text,
-								},
-								true,
-								operation.cause,
-							);
-							return { kind: "sent", ids: [operation.id] } as const;
-						}
 						yield* callSlack(
 							"chat.update",
 							{
@@ -743,26 +695,8 @@ export function makeSlackAdapter(
 					}
 					case "close": {
 						const { channel } = parseSlackConversation(operation.conversation);
-						const streamMode = streamModes.get(operation.id);
-						streamModes.delete(operation.id);
 						const text =
 							formatCarrierMessage("slack", operation.body.text)[0] ?? operation.body.text;
-						if (streamMode === "native") {
-							yield* callSlack(
-								"chat.stopStream",
-								{
-									channel,
-									ts: operation.id,
-									markdown_text: operation.body.text,
-									...(operation.buttons?.length
-										? { blocks: slackActionBlocks(text, operation.buttons) }
-										: {}),
-								},
-								true,
-								operation.cause,
-							);
-							return { kind: "sent", ids: [operation.id] } as const;
-						}
 						yield* callSlack(
 							"chat.update",
 							{

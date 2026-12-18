@@ -9,7 +9,6 @@ import {
 } from "@hudson/protocol/crypto";
 import { openObject } from "@hudson/protocol/hpke";
 import type { DecideEffect } from "@hudson/shared/decisions";
-import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -18,7 +17,6 @@ import * as Scope from "effect/Scope";
 import {
 	CARRIER_REQUEST_TIMEOUT_MS,
 	type CarrierFetch,
-	type LocalMacMessagesTransport,
 	makeChannelAdapter,
 	pollTelegramUpdates,
 } from "./adapters.ts";
@@ -36,6 +34,7 @@ import {
 	type RenderedOwnerEnvelope,
 } from "./delivery.ts";
 import { type ChannelGatewayService, makeChannelGateway } from "./gateway.ts";
+import { type ImsgClient, imsgPacketBody, imsgTransport, startImsgClient } from "./imsg.ts";
 import { type ListenerIdentity, makeChannelListener } from "./listener.ts";
 import { acquireSqliteChannelStorage } from "./local.ts";
 import type { MirrorFrame } from "./mirror.ts";
@@ -170,11 +169,6 @@ interface BindingWorker {
 	live: boolean;
 }
 
-interface ImsgClient {
-	readonly call: (method: string, params: object) => Effect.Effect<unknown, CarrierFailure>;
-	readonly messages: Queue.Queue<Record<string, unknown>, CarrierFailure>;
-}
-
 const carrierError = (platform: ChannelPlatform, message: string) =>
 	new CarrierFailure({ code: "unavailable", message, platform });
 
@@ -208,252 +202,6 @@ function frameOf(packet: CarrierPacket): Record<string, unknown> {
 		body: base64UrlEncode(packet.body),
 		receivedAt: packet.receivedAt,
 		transport: packet.transport,
-	};
-}
-
-function imsgPacketBody(m: Record<string, unknown>): Record<string, unknown> {
-	const chatGuid = String(m.chat_guid ?? "");
-	const attachments = Array.isArray(m.attachments)
-		? (m.attachments as Record<string, unknown>[])
-		: [];
-	const text = [
-		typeof m.text === "string" ? m.text : "",
-		...attachments.map(
-			(a) =>
-				`[Attachment ${String(a.transfer_name || a.mime_type || "file")}${a.missing ? " unavailable" : " on the signed-in Mac"}]`,
-		),
-	]
-		.filter(Boolean)
-		.join("\n");
-	const reply = m.reply_to_guid ?? m.thread_originator_guid;
-	return {
-		guid: typeof m.guid === "string" && m.guid ? m.guid : String(m.id),
-		sender: m.sender,
-		...(typeof m.sender_name === "string" ? { displayName: m.sender_name } : {}),
-		chatGuid,
-		senderVerified: true,
-		isGroup: typeof m.is_group === "boolean" ? m.is_group : !chatGuid.includes(";-;"),
-		text,
-		isFromMe: m.is_from_me === true,
-		...(typeof reply === "string" && reply ? { replyToGuid: reply } : {}),
-		attachments: [],
-	};
-}
-
-function startImsgClient(
-	command: readonly string[],
-	rpcTimeoutMs = 1_500,
-): Effect.Effect<ImsgClient, CarrierFailure, Scope.Scope> {
-	return Effect.gen(function* () {
-		const timeoutMs = Math.max(1, rpcTimeoutMs);
-		const messages = yield* Queue.unbounded<Record<string, unknown>, CarrierFailure>();
-		const pending = new Map<number, (outcome: { ok: boolean; value: unknown }) => void>();
-		let nextId = 1;
-		let closed = false;
-		let stdoutDone = false;
-		let exitDrainTimer: ReturnType<typeof setTimeout> | undefined;
-		let procRef: Bun.Subprocess<"pipe", "pipe", "ignore"> | undefined;
-
-		const clearExitDrainTimer = () => {
-			if (exitDrainTimer !== undefined) {
-				clearTimeout(exitDrainTimer);
-				exitDrainTimer = undefined;
-			}
-		};
-
-		const rejectPending = (reason: string) => {
-			closed = true;
-			const waiters = [...pending.values()];
-			pending.clear();
-			for (const settle of waiters) settle({ ok: false, value: reason });
-		};
-
-		const teardown = (reason: string) => {
-			rejectPending(reason);
-			Queue.failCauseUnsafe(messages, Cause.fail(carrierError("imessage", reason)));
-			if (procRef && procRef.exitCode === null && !procRef.killed) {
-				try {
-					procRef.kill();
-				} catch {}
-			}
-		};
-
-		const child = yield* Effect.acquireRelease(
-			Effect.try({
-				try: () => {
-					const proc = Bun.spawn([...command], { stdin: "pipe", stdout: "pipe", stderr: "ignore" });
-					procRef = proc;
-					return proc;
-				},
-				catch: (error) =>
-					carrierError(
-						"imessage",
-						`Failed starting imsg: ${error instanceof Error ? error.message : String(error)}`,
-					),
-			}),
-			() =>
-				Effect.sync(() => {
-					stdoutDone = true;
-					clearExitDrainTimer();
-					teardown("imsg stopped");
-					Queue.shutdownUnsafe(messages);
-				}),
-		);
-
-		void child.exited.then(() => {
-			rejectPending("imsg exited");
-			if (!stdoutDone && exitDrainTimer === undefined) {
-				exitDrainTimer = setTimeout(() => {
-					exitDrainTimer = undefined;
-					teardown("imsg exited");
-				}, 50);
-			}
-		});
-
-		void (async () => {
-			const streamDecoder = new TextDecoder("utf-8", { fatal: false });
-			let buffered = "";
-			const reader = child.stdout.getReader();
-			try {
-				for (;;) {
-					const { value: chunk, done } = await reader.read();
-					if (done) {
-						buffered += streamDecoder.decode();
-						break;
-					}
-					buffered += streamDecoder.decode(chunk, { stream: true });
-					for (
-						let newline = buffered.indexOf("\n");
-						newline >= 0;
-						newline = buffered.indexOf("\n")
-					) {
-						const line = buffered.slice(0, newline).trim();
-						buffered = buffered.slice(newline + 1);
-						if (!line) continue;
-						let frame: Record<string, unknown>;
-						try {
-							frame = JSON.parse(line) as Record<string, unknown>;
-						} catch {
-							continue;
-						}
-						if (typeof frame.id === "number" && pending.has(frame.id)) {
-							const settle = pending.get(frame.id);
-							pending.delete(frame.id);
-							settle?.(
-								frame.error === undefined
-									? { ok: true, value: frame.result }
-									: { ok: false, value: frame.error },
-							);
-						} else if (frame.method === "message") {
-							const message = (frame.params as { message?: unknown } | undefined)?.message;
-							if (message && typeof message === "object")
-								Queue.offerUnsafe(messages, message as Record<string, unknown>);
-						}
-					}
-				}
-			} catch {
-			} finally {
-				stdoutDone = true;
-				clearExitDrainTimer();
-				teardown("imsg exited");
-				try {
-					reader.releaseLock();
-				} catch {}
-			}
-		})();
-
-		const call = (method: string, params: object) =>
-			Effect.suspend(() => {
-				if (closed || child.exitCode !== null || child.killed) {
-					return Effect.fail(carrierError("imessage", "imsg client is closed"));
-				}
-				return Effect.tryPromise({
-					try: (signal) =>
-						new Promise<unknown>((resolve, reject) => {
-							if (closed || child.exitCode !== null || child.killed) {
-								reject(carrierError("imessage", "imsg client is closed"));
-								return;
-							}
-							const id = nextId++;
-							let settled = false;
-							let timer: ReturnType<typeof setTimeout> | undefined;
-							const finish = (fn: () => void) => {
-								if (settled) return;
-								settled = true;
-								if (timer !== undefined) {
-									clearTimeout(timer);
-									timer = undefined;
-								}
-								pending.delete(id);
-								signal.removeEventListener("abort", onAbort);
-								fn();
-							};
-							const onAbort = () => {
-								finish(() => reject(carrierError("imessage", `imsg ${method} aborted`)));
-							};
-							timer = setTimeout(() => {
-								finish(() => {
-									teardown("imsg rpc timeout");
-									reject(carrierError("imessage", `imsg ${method} timed out`));
-								});
-							}, timeoutMs);
-							signal.addEventListener("abort", onAbort, { once: true });
-							pending.set(id, (outcome) => {
-								finish(() =>
-									outcome.ok
-										? resolve(outcome.value)
-										: reject(new Error(JSON.stringify(outcome.value))),
-								);
-							});
-							try {
-								child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
-								child.stdin.flush();
-							} catch (error) {
-								finish(() => {
-									teardown("imsg stdin write failed");
-									reject(
-										carrierError(
-											"imessage",
-											`imsg ${method} failed: ${error instanceof Error ? error.message : String(error)}`,
-										),
-									);
-								});
-							}
-						}),
-					catch: (error) =>
-						error instanceof CarrierFailure
-							? error
-							: new CarrierFailure({
-									code: "ambiguous",
-									message: `imsg ${method} failed: ${error instanceof Error ? error.message : String(error)}`,
-									platform: "imessage",
-								}),
-				});
-			});
-		return { call, messages };
-	});
-}
-
-function imsgTransport(resolveClient: () => ImsgClient | undefined): LocalMacMessagesTransport {
-	return {
-		send: ({ conversation, text }) => {
-			const client = resolveClient();
-			if (!client) {
-				return Effect.fail(carrierError("imessage", "imsg client is not connected"));
-			}
-			return client
-				.call("send", {
-					chat_guid: conversation.startsWith("imessage:") ? conversation.slice(9) : conversation,
-					text,
-				})
-				.pipe(
-					Effect.map((result) => {
-						const guid = (result as { guid?: unknown } | null)?.guid;
-						return typeof guid === "string" && guid ? [guid] : [];
-					}),
-				);
-		},
-		openDM: (userId) => Effect.succeed(`imessage:any;-;${userId}`),
 	};
 }
 

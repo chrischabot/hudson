@@ -274,7 +274,15 @@ test(
 		const rpc = trace.spans.find((span) => span.name === "hudson.rpc");
 		expect(rpc?.attributes["hudson.thread.id"]).toBe(THREAD);
 
-		await Bun.sleep(250);
+		const traceIds = async () => {
+			const { traces } = (await daemon.call("diagnostics.trace.find", { threadId: THREAD })) as {
+				traces: { traceId: string }[];
+			};
+			return traces.map((t) => t.traceId);
+		};
+		const sentTo = (posts: { body: string }[], ids: readonly string[]) =>
+			ids.filter((id) => posts.some((post) => post.body.includes(id)));
+		const beforeConsent = await traceIds();
 		expect(received).toEqual([]);
 
 		await daemon.call("host.settings.set", {
@@ -287,13 +295,25 @@ test(
 				: undefined;
 		}, 20000);
 		expect(received.every((post) => post.path === "/v1/traces")).toBe(true);
+		expect(sentTo(received, beforeConsent)).toEqual([]);
 
+		const consented = new Set(await traceIds());
 		await daemon.call("host.settings.set", { settings: { "telemetry.otlp.traces": null } });
-		await Bun.sleep(250);
-		const settled = received.length;
 		await daemon.call("thread.get", { threadId: THREAD }).catch(() => undefined);
-		await Bun.sleep(250);
-		expect(received.length).toBe(settled);
+		const withdrawn = await until(async () => {
+			const added = (await traceIds()).filter((id) => !consented.has(id));
+			return added.length > 0 ? added : undefined;
+		});
+		await daemon.call("host.settings.set", {
+			settings: { "telemetry.otlp.traces": `${collector.url.origin}/again` },
+		});
+		await until(async () => {
+			await daemon.call("thread.get", { threadId: THREAD }).catch(() => undefined);
+			return received.some((post) => post.path === "/again" && post.body.includes("hudson.rpc"))
+				? true
+				: undefined;
+		}, 20000);
+		expect(sentTo(received, withdrawn)).toEqual([]);
 	},
 	{ timeout: 60000 },
 );

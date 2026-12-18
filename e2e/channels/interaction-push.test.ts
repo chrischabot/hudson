@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, setSystemTime, test } from "bun:test";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -161,6 +161,11 @@ test("a held call raises a sealed push on the owner's phone, focus silences it f
 	await hold(late, "Late");
 	expect(await jobFor(late)).toMatchObject({ state: "quiet_queued", urgency: "normal" });
 
-	await Bun.sleep(250);
+	setSystemTime(new Date(Date.now() + 250));
+	try {
+		await cp.hub(owner.account).alarm();
+	} finally {
+		setSystemTime();
+	}
 	expect(delivered.map((d) => d.payload.aps["thread-id"])).toEqual([visible]);
 }, 180_000);
