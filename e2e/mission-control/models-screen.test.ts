@@ -68,3 +68,51 @@ test("MC25 one press makes one reply fast, and the reply says how it ran", async
 	await page.keyboard.press("Escape");
 	expect((await send("And Friday?")).service_tier).toBeUndefined();
 }, 120_000);
+
+test("MC23 A19 an account at its limit says when Hudson tries again, and stops saying it once it answers", async () => {
+	await using clean = new AsyncDisposableStack();
+	const HOUR = 3_600_000;
+	let full = true;
+	const engine = await startEngine(clean, {
+		script: () =>
+			full
+				? new Response(
+						JSON.stringify({
+							error: {
+								code: "subscription_sharing_usage_limit_exceeded",
+								message: "Limit reached.",
+							},
+						}),
+						{ status: 429, headers: { "content-type": "application/json", "retry-after": "7200" } },
+					)
+				: undefined,
+	});
+	const { threadId } = await engine.chat("Move");
+	const account = async () => (await engine.policy()).account;
+	const state = (wanted: string) =>
+		until(async () => {
+			const now = await account();
+			return now?.state === wanted ? now : undefined;
+		}, 30_000);
+	const asked = Date.now();
+	await engine.host.call("thread.submit", { thread: threadId, text: "Which day works?" });
+	const { retryAt } = await state("limited");
+	if (retryAt === undefined) throw new Error("Expected a time to try again.");
+	expect(retryAt).toBeGreaterThan(asked);
+	const { page } = await chromeRoom(clean, engine.host, threadId);
+	await page.goto(new URL("/settings/models", page.url()).href);
+	const again = page.getByText("Hudson tries again");
+	await again.waitFor();
+	const time = await page.evaluate(
+		(at) => new Date(at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }),
+		retryAt,
+	);
+	expect(await again.textContent()).toContain(time);
+	full = false;
+	await engine.host.advance(3 * HOUR);
+	await engine.host.call("thread.submit", { thread: threadId, text: "And Friday?" });
+	expect((await state("ready")).retryAt).toBeUndefined();
+	await page.reload();
+	await page.getByText("ChatGPT plan").waitFor();
+	expect(await again.count()).toBe(0);
+}, 120_000);

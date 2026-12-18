@@ -31,6 +31,8 @@ const STATES: Readonly<Record<NonNullable<Policy["account"]>["state"], string>> 
 	limited: "Your plan has reached its limit for now",
 	not_eligible: "This plan can’t be used here",
 };
+const when = (at: number) =>
+	new Date(at).toLocaleString(undefined, { weekday: "long", hour: "numeric", minute: "2-digit" });
 const SPEEDS: readonly Option[] = [
 	["standard", "Standard"],
 	["conversation", "Fast when we’re talking"],
@@ -150,7 +152,12 @@ export function modelsView<Msg>(h: Html.H<Msg>, d: Live["data"]) {
 	const authUrl = str(pending.authUrl);
 	const policy = d.policy as Policy | undefined;
 	const account = policy?.account;
-	const accountTrouble = account ? STATES[account.state] : "";
+	const accountTrouble =
+		account?.state === "limited" && account.retryAt
+			? `${STATES.limited}. Hudson tries again ${when(account.retryAt)}`
+			: account
+				? STATES[account.state]
+				: "";
 	return h.div.children(
 		d.profiles === undefined
 			? null

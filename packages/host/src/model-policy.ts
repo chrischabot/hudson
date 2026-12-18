@@ -287,7 +287,7 @@ export function makeModelPolicy(
 					.readRedacted(profile.sessionRef)
 					.pipe(Effect.orElseSucceed(() => null))
 			: null;
-		const { phase } = yield* inference.governor.profileState(profileId);
+		const { phase, retryAtMs } = yield* inference.governor.profileState(profileId);
 		return {
 			profileId,
 			label: session?.email ?? settings.get(profileId)?.label ?? "ChatGPT",
@@ -299,6 +299,7 @@ export function makeModelPolicy(
 						: phase === "ok"
 							? ("ready" as const)
 							: ("limited" as const),
+			...(phase !== "ok" && retryAtMs !== undefined ? { retryAt: retryAtMs } : {}),
 		};
 	}).pipe(
 		Effect.mapError(

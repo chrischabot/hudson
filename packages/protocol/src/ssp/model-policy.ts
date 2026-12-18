@@ -24,6 +24,7 @@ const PolicyView = stored({
 			profileId: InferenceProfileIdString,
 			label: NonEmptyText,
 			state: Schema.Literals(["ready", "reconnect", "limited", "not_eligible"]),
+			retryAt: Schema.optionalKey(NonNegInt),
 		}),
 	),
 	roles: Schema.Array(RoleView),
