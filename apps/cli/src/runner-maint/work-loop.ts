@@ -52,6 +52,7 @@ export function runWorkEventLoop(input: {
 		}
 		let turnsExecuted = 0;
 		let lastOutcome: RunOutcomeKind | undefined;
+		let unsentTries = 0;
 		for (;;) {
 			input.state.running = true;
 			const drain = yield* input.engine.runPending();
@@ -80,7 +81,7 @@ export function runWorkEventLoop(input: {
 				(yield* input.engine.compact({ mode: "idle" })).status === "queued"
 			)
 				continue;
-			const deadline = yield* nextWakeDeadline(input.journal);
+			let deadline = yield* nextWakeDeadline(input.journal);
 			if (input.state.session) {
 				if (!input.ownerCopy) yield* publishMissionTerminals(input.journal, input.state.session);
 				yield* publishSettlementReceipts(input.journal, input.state.session);
@@ -99,8 +100,19 @@ export function runWorkEventLoop(input: {
 						{ _tag: "RecordRequest", requestId, digest, state: "committed" },
 					]),
 				).pipe(
+					Effect.andThen(
+						Effect.sync(() => {
+							unsentTries = 0;
+						}),
+					),
 					Effect.catch((error) =>
-						Effect.logWarning(`Channel reply not sent yet: ${String(error)}`),
+						Effect.gen(function* () {
+							unsentTries += 1;
+							const again =
+								(yield* Clock.currentTimeMillis) + Math.min(60_000, 1_000 * 2 ** unsentTries);
+							deadline = Math.min(deadline ?? again, again);
+							yield* Effect.logWarning(`Channel reply not sent yet: ${String(error)}`);
+						}),
 					),
 				);
 				yield* input.state.session.notify("runner.wake", {

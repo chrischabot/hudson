@@ -24,13 +24,12 @@ const SPAN_MS = 1_500;
 const OUTBOX_LEASE_MS = 61_000;
 const QUESTION = "Is the filing ready?";
 const ANSWER = "The quarterly filing is ready for your review";
-const FOLLOW_UP = "Thanks";
 const SMALL_TALK = "Noted.";
 const isReply = (text: string) =>
 	text !== "Linked to Hudson" && text !== SMALL_TALK && !text.startsWith("Good morning");
 const answersFiling = (request: Record<string, unknown>) => {
 	const input = JSON.stringify(request.input);
-	return input.lastIndexOf(QUESTION) > input.lastIndexOf(FOLLOW_UP) ? ANSWER : SMALL_TALK;
+	return input.includes(QUESTION) ? ANSWER : SMALL_TALK;
 };
 
 const carriers = [
@@ -67,15 +66,7 @@ async function open(clean: AsyncDisposableStack, name: "Slack" | "Discord") {
 		clean.defer(async () => slack.stop());
 		await createChief(host);
 		await connectSlack(host, slack);
-		const resume = async () => {
-			await until(() => (slack.connected() ? true : undefined));
-			slack.dm(FOLLOW_UP);
-			await until(
-				() => ([...slack.messages.values()].some((m) => m.text === SMALL_TALK) ? true : undefined),
-				30_000,
-			);
-		};
-		return { host, chat: slack, ask: () => void slack.dm(QUESTION), resume };
+		return { host, chat: slack, ask: () => void slack.dm(QUESTION), resume: async () => {} };
 	}
 	const discord = startDiscordDouble();
 	clean.defer(async () => discord.stop());
