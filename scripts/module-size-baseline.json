@@ -3,7 +3,7 @@
 	"files": {
 		"apps/cli/src/runner-forge.ts": 1281,
 		"apps/cli/src/w8-and-closure.ts": 1116,
-		"apps/control/src/durable-objects.ts": 1355,
+		"apps/control/src/durable-objects.ts": 1320,
 		"apps/control/src/worker.ts": 3097,
 		"apps/desktop/src/ipc-router.ts": 952,
 		"apps/desktop/src/multi-window.ts": 827,

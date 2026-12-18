@@ -20,6 +20,8 @@ interface SlackPost {
 
 export async function slackGatewayEdge(stack: AsyncDisposableStack) {
 	const posts: SlackPost[] = [];
+	const shown = new Map<string, string>();
+	const refusal = { edits: 0, seen: 0 };
 	const slack = Bun.serve({
 		hostname: "127.0.0.1",
 		port: 0,
@@ -30,20 +32,38 @@ export async function slackGatewayEdge(stack: AsyncDisposableStack) {
 			if (path === "/chat.postMessage") {
 				const data = (await request.json()) as SlackPost;
 				posts.push(data);
-				return Response.json({ ok: true, ts: `${posts.length}.000100`, channel: data.channel });
+				const ts = `${posts.length}.000100`;
+				shown.set(ts, JSON.stringify(data));
+				return Response.json({ ok: true, ts, channel: data.channel });
 			}
-			if (path === "/chat.update") return Response.json({ ok: true });
+			if (path === "/chat.update") {
+				const data = (await request.json()) as SlackPost & { readonly ts: string };
+				if (refusal.edits > 0) {
+					refusal.edits -= 1;
+					refusal.seen += 1;
+					return Response.json({ ok: false, error: "internal_error" }, { status: 503 });
+				}
+				shown.set(data.ts, JSON.stringify(data));
+				return Response.json({ ok: true, ts: data.ts, channel: data.channel });
+			}
 			return Response.json({ ok: true });
 		},
 	});
 	stack.defer(() => slack.stop(true));
 	let cp: LocalControlPlane | undefined;
 	const gateways = new Map<string, ChannelGatewayObject>();
+	const alarms = new Map<string, () => Promise<number | null>>();
 	const gatewayFor = (name: string) => {
 		const existing = gateways.get(name);
 		if (existing) return existing;
 		if (!cp) throw new Error("The control plane is not started");
-		const created = new ChannelGatewayObject(makeSqliteDO(`gw:${name}`).cfState, {
+		const { cfState } = makeSqliteDO(`gw:${name}`);
+		alarms.set(name, async () => {
+			const due = await cfState.storage.getAlarm();
+			await cfState.storage.deleteAlarm();
+			return due;
+		});
+		const created = new ChannelGatewayObject(cfState, {
 			HUB_MASTER_KEY: cp.env.HUB_MASTER_KEY,
 			HOOK_URL_KEY: cp.env.HOOK_URL_KEY,
 			TICKET_KEY: cp.env.TICKET_KEY,
@@ -61,7 +81,14 @@ export async function slackGatewayEdge(stack: AsyncDisposableStack) {
 		jurisdiction: () => namespace,
 	};
 	cp = await startControlPlane(stack, { GATEWAY: namespace });
-	return { cp, posts };
+	return {
+		cp,
+		posts,
+		shown,
+		refusal,
+		gatewayFor,
+		takeAlarm: (name: string) => alarms.get(name)?.(),
+	};
 }
 
 export async function enrolledDaemon(

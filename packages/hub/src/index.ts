@@ -2,6 +2,7 @@ export * from "./alarm.ts";
 export * from "./auth.ts";
 export * from "./blobs.ts";
 export * from "./channel-briefing.ts";
+export * from "./channel-repair.ts";
 export * from "./channels.ts";
 export * from "./device-code.ts";
 export * from "./directory.ts";

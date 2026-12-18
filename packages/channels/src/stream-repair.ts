@@ -15,11 +15,13 @@ const REPAIR_RETRY_POLICY: RetryPolicy = {
 	maxAttempts: Number.MAX_SAFE_INTEGER,
 };
 
+export const REPAIR_CHECK_MS = 1_000;
+
 export function makeStreamRepair(ports: {
 	readonly storage: ChannelStorageService;
 	readonly streams: ChannelStreamsService;
 	readonly adapterFor: (bindingId: string) => Effect.Effect<ChannelAdapterService | undefined>;
-}): Effect.Effect<void, ChannelError> {
+}): Effect.Effect<number | undefined, ChannelError> {
 	const waiting = new Map<string, { readonly attempt: number; readonly until: number }>();
 	return Effect.gen(function* () {
 		const now = yield* Clock.currentTimeMillis;
@@ -35,9 +37,16 @@ export function makeStreamRepair(ports: {
 		);
 		const unfinished = new Set(behind.map((row) => row.outboundId));
 		for (const id of waiting.keys()) if (!unfinished.has(id)) waiting.delete(id);
+		let next: number | undefined;
+		const again = (at: number) => {
+			next = Math.min(next ?? at, at);
+		};
 		for (const { outboundId, bindingId } of behind) {
-			if (ports.streams.busy(outboundId, now) || (waiting.get(outboundId)?.until ?? 0) > now)
+			const until = waiting.get(outboundId)?.until ?? 0;
+			if (ports.streams.busy(outboundId, now) || until > now) {
+				again(Math.max(until, now + REPAIR_CHECK_MS));
 				continue;
+			}
 			const adapter = yield* ports.adapterFor(bindingId);
 			if (!adapter) continue;
 			yield* ports.streams.reconcileInterrupted({ outboundId, adapter }).pipe(
@@ -46,9 +55,11 @@ export function makeStreamRepair(ports: {
 					const asked = error instanceof CarrierFailure ? error.retryAfterMs : undefined;
 					const delay = asked ?? computeRetryDelayMs(REPAIR_RETRY_POLICY, { attempt }) ?? 600_000;
 					waiting.set(outboundId, { attempt, until: now + delay });
+					again(now + delay);
 					return Effect.logWarning(`Channel repair of ${outboundId} failed: ${error.message}`);
 				}),
 			);
 		}
+		return next;
 	});
 }

@@ -20,6 +20,7 @@ import {
 	initializeHubSchema,
 	isChannelPlatform,
 	isHubChannelBriefing,
+	jsonNoStore,
 	lookupMoveState,
 	makeAuthService,
 	makeChannelBindingStore,
@@ -32,6 +33,8 @@ import {
 	normalizeMoveTargetKey,
 	publishHomeDecision,
 	type R2BucketPort,
+	REPAIR_CHECK_MS,
+	repairHubStreams,
 	type WebSocketAutoResponsePair,
 	type WebSocketPairFactory,
 	type WebSocketPort,
@@ -116,10 +119,7 @@ interface DurableObjectEnvBindings {
 }
 
 function misconfiguredResponse(message: string): Response {
-	return Response.json(
-		{ error: "misconfigured", message },
-		{ status: 503, headers: { "cache-control": "no-store" } },
-	);
+	return jsonNoStore({ error: "misconfigured", message }, 503);
 }
 
 function deriveHubMasterSecret(
@@ -271,6 +271,7 @@ export class ChannelGatewayObject {
 	private readonly bindingStore: ChannelBindingStoreApi | undefined;
 	private gatewayAccountId: string | undefined;
 	private gatewayPromise: Promise<HubChannelGatewayServiceApi> | undefined;
+	private repair: ReturnType<typeof repairHubStreams> = Effect.succeed(undefined);
 	private readonly misconfiguredMessage: string | undefined;
 	private hydrated = false;
 
@@ -409,6 +410,7 @@ export class ChannelGatewayObject {
 			this.hydrated = false;
 		}
 		const gateway = await this.gatewayPromise;
+		if (!this.hydrated) this.repair = repairHubStreams(gateway.inner);
 		await this.ensureHydrated(gateway);
 		return gateway;
 	}
@@ -506,7 +508,7 @@ export class ChannelGatewayObject {
 			const primaryWithKey = bindings.find(
 				(b) => typeof b.inboundPublicKey === "string" && b.inboundPublicKey.length > 0,
 			);
-			return Response.json(
+			return jsonNoStore(
 				{
 					objectId: this.objectId,
 					inboundPublicKey:
@@ -515,7 +517,7 @@ export class ChannelGatewayObject {
 					bindings,
 					notices,
 				},
-				{ status: 200, headers: { "cache-control": "no-store" } },
+				200,
 			);
 		}
 
@@ -529,7 +531,7 @@ export class ChannelGatewayObject {
 				seen.add(n.noticeId);
 				return true;
 			});
-			return Response.json({ notices }, { status: 200, headers: { "cache-control": "no-store" } });
+			return jsonNoStore({ notices }, 200);
 		}
 
 		if (url.pathname === "/_internal/bindings" && request.method === "POST") {
@@ -551,31 +553,28 @@ export class ChannelGatewayObject {
 			try {
 				body = (await request.json()) as typeof body;
 			} catch {
-				return Response.json(
-					{ error: "invalid_request", message: "Invalid binding JSON" },
-					{ status: 400, headers: { "cache-control": "no-store" } },
-				);
+				return jsonNoStore({ error: "invalid_request", message: "Invalid binding JSON" }, 400);
 			}
 			if (!body.bindingId || !body.accountId || !isChannelPlatform(body.platform)) {
-				return Response.json(
+				return jsonNoStore(
 					{ error: "invalid_request", message: "Missing bindingId, accountId, or platform" },
-					{ status: 400, headers: { "cache-control": "no-store" } },
+					400,
 				);
 			}
 			// invariant(AD-32): a channel binding cannot be overwritten by a different account
 			const existingBinding = await Effect.runPromise(store.getBinding(body.bindingId));
 			if (existingBinding && existingBinding.accountId !== body.accountId) {
-				return Response.json(
+				return jsonNoStore(
 					{ error: "forbidden", message: "Channel binding belongs to another account" },
-					{ status: 403, headers: { "cache-control": "no-store" } },
+					403,
 				);
 			}
 			const existingAny = await Effect.runPromise(store.listBindings());
 			const foreignOwner = existingAny.find((b) => b.accountId !== body.accountId);
 			if (foreignOwner) {
-				return Response.json(
+				return jsonNoStore(
 					{ error: "forbidden", message: "Channel gateway belongs to another account" },
-					{ status: 403, headers: { "cache-control": "no-store" } },
+					403,
 				);
 			}
 			const persistedKey = await Effect.runPromise(store.loadOrCreateInboundKey());
@@ -633,7 +632,7 @@ export class ChannelGatewayObject {
 			if (saved.hostId) {
 				await this.ensureHomeEpochInitialized(gateway, saved.hostId, saved.homeEpoch ?? 1);
 			}
-			return Response.json(saved, { status: 201, headers: { "cache-control": "no-store" } });
+			return jsonNoStore(saved, 201);
 		}
 
 		if (url.pathname === "/_internal/epoch" && request.method === "POST") {
@@ -641,15 +640,12 @@ export class ChannelGatewayObject {
 			const bindings = await Effect.runPromise(store.listBindings());
 			const primary = bindings[0];
 			if (!primary) {
-				return Response.json(
-					{ error: "not_found", message: "Channel binding not found" },
-					{ status: 404, headers: { "cache-control": "no-store" } },
-				);
+				return jsonNoStore({ error: "not_found", message: "Channel binding not found" }, 404);
 			}
 			if (!callerAccount || primary.accountId !== callerAccount) {
-				return Response.json(
+				return jsonNoStore(
 					{ error: "forbidden", message: "Channel gateway belongs to another account" },
-					{ status: 403, headers: { "cache-control": "no-store" } },
+					403,
 				);
 			}
 			let body: {
@@ -663,10 +659,7 @@ export class ChannelGatewayObject {
 			try {
 				body = (await request.json()) as typeof body;
 			} catch {
-				return Response.json(
-					{ error: "invalid_request", message: "Invalid epoch JSON" },
-					{ status: 400, headers: { "cache-control": "no-store" } },
-				);
+				return jsonNoStore({ error: "invalid_request", message: "Invalid epoch JSON" }, 400);
 			}
 			if (
 				typeof body.hostId !== "string" ||
@@ -675,44 +668,41 @@ export class ChannelGatewayObject {
 				!Number.isSafeInteger(body.epoch) ||
 				body.epoch < 1
 			) {
-				return Response.json(
+				return jsonNoStore(
 					{
 						error: "invalid_request",
 						message: "hostId and positive integer epoch >= 1 are required",
 					},
-					{ status: 400, headers: { "cache-control": "no-store" } },
+					400,
 				);
 			}
 			if (body.state !== undefined && body.state !== "moving" && body.state !== "settled") {
-				return Response.json(
-					{ error: "invalid_request", message: "Invalid home move state" },
-					{ status: 400, headers: { "cache-control": "no-store" } },
-				);
+				return jsonNoStore({ error: "invalid_request", message: "Invalid home move state" }, 400);
 			}
 			let validatedInboundPublicKey: string | undefined;
 			if (body.inboundPublicKey !== undefined) {
 				if (typeof body.inboundPublicKey !== "string" || body.inboundPublicKey.length === 0) {
-					return Response.json(
+					return jsonNoStore(
 						{ error: "invalid_request", message: "Invalid inboundPublicKey" },
-						{ status: 400, headers: { "cache-control": "no-store" } },
+						400,
 					);
 				}
 				try {
 					const decoded = base64UrlDecode(body.inboundPublicKey);
 					if (decoded.byteLength !== 65 || decoded[0] !== 0x04) {
-						return Response.json(
+						return jsonNoStore(
 							{
 								error: "invalid_request",
 								message: "inboundPublicKey must be an uncompressed P-256 point",
 							},
-							{ status: 400, headers: { "cache-control": "no-store" } },
+							400,
 						);
 					}
 					validatedInboundPublicKey = body.inboundPublicKey;
 				} catch {
-					return Response.json(
+					return jsonNoStore(
 						{ error: "invalid_request", message: "Invalid base64url inboundPublicKey" },
-						{ status: 400, headers: { "cache-control": "no-store" } },
+						400,
 					);
 				}
 			}
@@ -741,9 +731,9 @@ export class ChannelGatewayObject {
 					? (body as { readonly threadId: string }).threadId.trim()
 					: undefined;
 			if (callerKind === "host" && (!callerHostId || callerHostId !== hostId)) {
-				return Response.json(
+				return jsonNoStore(
 					{ error: "forbidden", message: "Host caller may only sync its own hostId" },
-					{ status: 403, headers: { "cache-control": "no-store" } },
+					403,
 				);
 			}
 			const gateway = await this.ensureGateway(primary.accountId);
@@ -767,70 +757,70 @@ export class ChannelGatewayObject {
 				currentHostId &&
 				currentHostId !== callerHostId
 			) {
-				return Response.json(
+				return jsonNoStore(
 					{ error: "forbidden", message: "Only the current home host may mark moving" },
-					{ status: 403, headers: { "cache-control": "no-store" } },
+					403,
 				);
 			}
 			if (epoch < currentEpoch) {
-				return Response.json(
+				return jsonNoStore(
 					{ error: "stale_epoch", message: `Epoch ${epoch} trails current epoch ${currentEpoch}` },
-					{ status: 409, headers: { "cache-control": "no-store" } },
+					409,
 				);
 			}
 			if (epoch === currentEpoch) {
 				if (currentHostId && currentHostId !== hostId) {
-					return Response.json(
+					return jsonNoStore(
 						{ error: "conflict", message: `Cannot change home host at epoch ${currentEpoch}` },
-						{ status: 409, headers: { "cache-control": "no-store" } },
+						409,
 					);
 				}
 				if (currentState === "settled" && moveState === "moving") {
-					return Response.json(
+					return jsonNoStore(
 						{ error: "conflict", message: `Cannot revert settled epoch ${currentEpoch} to moving` },
-						{ status: 409, headers: { "cache-control": "no-store" } },
+						409,
 					);
 				}
 			}
 			if (callerKind === "host") {
 				if (epoch > currentEpoch + 16) {
-					return Response.json(
+					return jsonNoStore(
 						{
 							error: "forbidden",
 							message: `Host epoch jump (${epoch}) exceeds maximum step from ${currentEpoch}`,
 						},
-						{ status: 403, headers: { "cache-control": "no-store" } },
+						403,
 					);
 				}
 				if (
 					boundThreadId !== undefined &&
 					(!placementVerified || verifiedPlacementThreadId !== boundThreadId)
 				) {
-					return Response.json(
+					return jsonNoStore(
 						{
 							error: "forbidden",
 							message: `Channel target ${targetKey} is bound to thread ${boundThreadId}; host epoch update requires a verified placement for that thread`,
 						},
-						{ status: 403, headers: { "cache-control": "no-store" } },
+						403,
 					);
 				}
 				if (boundThreadId === undefined && requestedThreadId !== undefined && !placementVerified) {
-					return Response.json(
+					return jsonNoStore(
 						{
 							error: "forbidden",
 							message: `Initial target binding for ${targetKey} requires an authoritative settled placement`,
 						},
-						{ status: 403, headers: { "cache-control": "no-store" } },
+						403,
 					);
 				}
 				if (currentHostId && currentHostId !== hostId) {
 					if (!placementVerified || moveState !== "settled") {
-						return Response.json(
+						return jsonNoStore(
 							{
 								error: "forbidden",
 								message: "Cross-host home takeover requires an authoritative settled placement",
 							},
-							{ status: 403, headers: { "cache-control": "no-store" } },
+							403,
 						);
 					}
 				}
@@ -908,7 +898,7 @@ export class ChannelGatewayObject {
 					);
 				}
 			}
-			return Response.json(
+			return jsonNoStore(
 				{
 					bindingId: primary.bindingId,
 					targetKey,
@@ -920,7 +910,7 @@ export class ChannelGatewayObject {
 						: {}),
 					...(validatedInboundEpoch !== undefined ? { inboundEpoch: validatedInboundEpoch } : {}),
 				},
-				{ status: 200, headers: { "cache-control": "no-store" } },
+				200,
 			);
 		}
 
@@ -931,18 +921,15 @@ export class ChannelGatewayObject {
 				request.headers.get("x-hudson-account") ?? url.searchParams.get("account");
 			const existingBinding = await Effect.runPromise(store.getBinding(bindingId));
 			if (existingBinding && (!callerAccount || existingBinding.accountId !== callerAccount)) {
-				return Response.json(
+				return jsonNoStore(
 					{ error: "forbidden", message: "Cannot unbind another account's channel binding" },
-					{ status: 403, headers: { "cache-control": "no-store" } },
+					403,
 				);
 			}
 			const gateway = await this.ensureGateway(existingBinding?.accountId);
 			await Effect.runPromise(gateway.inner.unbindBinding(bindingId).pipe(Effect.ignore));
 			const deleted = await Effect.runPromise(store.deleteBinding(bindingId));
-			return Response.json(
-				{ unbound: deleted, bindingId },
-				{ status: 200, headers: { "cache-control": "no-store" } },
-			);
+			return jsonNoStore({ unbound: deleted, bindingId }, 200);
 		}
 
 		if (url.pathname === "/_internal/link-code" && request.method === "POST") {
@@ -955,23 +942,17 @@ export class ChannelGatewayObject {
 			try {
 				body = (await request.json()) as typeof body;
 			} catch {
-				return Response.json(
-					{ error: "invalid_request", message: "Invalid link-code JSON" },
-					{ status: 400, headers: { "cache-control": "no-store" } },
-				);
+				return jsonNoStore({ error: "invalid_request", message: "Invalid link-code JSON" }, 400);
 			}
 			const targetBindingId = body.bindingId ?? this.objectId;
 			const binding = await Effect.runPromise(store.getBinding(targetBindingId));
 			if (!binding) {
-				return Response.json(
-					{ error: "not_found", message: "Channel binding not found" },
-					{ status: 404, headers: { "cache-control": "no-store" } },
-				);
+				return jsonNoStore({ error: "not_found", message: "Channel binding not found" }, 404);
 			}
 			if (!callerAccount || binding.accountId !== callerAccount) {
-				return Response.json(
+				return jsonNoStore(
 					{ error: "forbidden", message: "Channel binding belongs to another account" },
-					{ status: 403, headers: { "cache-control": "no-store" } },
+					403,
 				);
 			}
 			const gateway = await this.ensureGateway(binding.accountId);
@@ -982,7 +963,7 @@ export class ChannelGatewayObject {
 					...(body.requestId !== undefined ? { requestId: body.requestId } : {}),
 				}),
 			);
-			return Response.json(minted, { status: 201, headers: { "cache-control": "no-store" } });
+			return jsonNoStore(minted, 201);
 		}
 
 		if (url.pathname === "/_internal/identities" && request.method === "POST") {
@@ -997,29 +978,23 @@ export class ChannelGatewayObject {
 			try {
 				body = (await request.json()) as typeof body;
 			} catch {
-				return Response.json(
-					{ error: "invalid_request", message: "Invalid identity JSON" },
-					{ status: 400, headers: { "cache-control": "no-store" } },
-				);
+				return jsonNoStore({ error: "invalid_request", message: "Invalid identity JSON" }, 400);
 			}
 			const targetBindingId = body.bindingId ?? this.objectId;
 			const binding = await Effect.runPromise(store.getBinding(targetBindingId));
 			if (!binding) {
-				return Response.json(
-					{ error: "not_found", message: "Channel binding not found" },
-					{ status: 404, headers: { "cache-control": "no-store" } },
-				);
+				return jsonNoStore({ error: "not_found", message: "Channel binding not found" }, 404);
 			}
 			if (!callerAccount || binding.accountId !== callerAccount) {
-				return Response.json(
+				return jsonNoStore(
 					{ error: "forbidden", message: "Channel binding belongs to another account" },
-					{ status: 403, headers: { "cache-control": "no-store" } },
+					403,
 				);
 			}
 			if (!body.platformUserId || !body.principalId) {
-				return Response.json(
+				return jsonNoStore(
 					{ error: "invalid_request", message: "Missing platformUserId or principalId" },
-					{ status: 400, headers: { "cache-control": "no-store" } },
+					400,
 				);
 			}
 			const gateway = await this.ensureGateway(binding.accountId);
@@ -1032,7 +1007,7 @@ export class ChannelGatewayObject {
 					...(body.display !== undefined ? { display: body.display } : {}),
 				}),
 			);
-			return Response.json(linked, { status: 201, headers: { "cache-control": "no-store" } });
+			return jsonNoStore(linked, 201);
 		}
 
 		if (url.pathname === "/_internal/output" && request.method === "POST") {
@@ -1047,14 +1022,17 @@ export class ChannelGatewayObject {
 				return Response.json({}, { status: 403 });
 			const body = await request.json().catch(() => null);
 			const gateway = await this.ensureGateway(account);
-			return Effect.runPromise(
-				isHubChannelBriefing(body)
-					? acceptHubChannelBriefing(gateway.inner, binding.bindingId, body)
-					: acceptHubChannelOutput(gateway.inner, binding.bindingId, body, {
-							accountId: account,
-							...(this.env.BLOBS ? { r2: this.env.BLOBS } : {}),
-						}),
+			if (isHubChannelBriefing(body))
+				return Effect.runPromise(acceptHubChannelBriefing(gateway.inner, binding.bindingId, body));
+			const accepted = await Effect.runPromise(
+				acceptHubChannelOutput(gateway.inner, binding.bindingId, body, {
+					accountId: account,
+					...(this.env.BLOBS ? { r2: this.env.BLOBS } : {}),
+				}),
 			);
+			const { state } = (await accepted.clone().json()) as { readonly state?: string };
+			if (state === "queued") await this.setAlarmIfEarlier(Date.now() + REPAIR_CHECK_MS);
+			return accepted;
 		}
 		if (url.pathname === "/_internal/decision" && request.method === "POST") {
 			const host = request.headers.get("x-hudson-caller-host-id"),
@@ -1099,23 +1077,20 @@ export class ChannelGatewayObject {
 			const bindings = await Effect.runPromise(store.listBindings());
 			const primary = bindings[0];
 			if (!primary) {
-				return Response.json(
-					{ offers: [] },
-					{ status: 200, headers: { "cache-control": "no-store" } },
-				);
+				return jsonNoStore({ offers: [] }, 200);
 			}
 			if (!callerAccount || primary.accountId !== callerAccount) {
-				return Response.json(
+				return jsonNoStore(
 					{ error: "forbidden", message: "Channel gateway belongs to another account" },
-					{ status: 403, headers: { "cache-control": "no-store" } },
+					403,
 				);
 			}
 			const callerHostId = request.headers.get("x-hudson-caller-host-id");
 			const requestedHostId = url.searchParams.get("host") ?? undefined;
 			if (callerHostId && requestedHostId && requestedHostId !== callerHostId) {
-				return Response.json(
+				return jsonNoStore(
 					{ error: "forbidden", message: "Host caller cannot poll offers for another host" },
-					{ status: 403, headers: { "cache-control": "no-store" } },
+					403,
 				);
 			}
 			const hostId = callerHostId ?? requestedHostId;
@@ -1130,10 +1105,7 @@ export class ChannelGatewayObject {
 			if (offered.nextDueAt !== null) {
 				await this.setAlarmIfEarlier(offered.nextDueAt);
 			}
-			return Response.json(
-				{ offers: offered.offers, nextDueAt: offered.nextDueAt },
-				{ status: 200, headers: { "cache-control": "no-store" } },
-			);
+			return jsonNoStore({ offers: offered.offers, nextDueAt: offered.nextDueAt }, 200);
 		}
 
 		const ackMatch = /^\/_internal\/offers\/([^/]+)\/ack$/u.exec(url.pathname);
@@ -1144,15 +1116,12 @@ export class ChannelGatewayObject {
 			const bindings = await Effect.runPromise(store.listBindings());
 			const primary = bindings[0];
 			if (!primary) {
-				return Response.json(
-					{ error: "not_found", message: "Channel binding not found" },
-					{ status: 404, headers: { "cache-control": "no-store" } },
-				);
+				return jsonNoStore({ error: "not_found", message: "Channel binding not found" }, 404);
 			}
 			if (!callerAccount || primary.accountId !== callerAccount) {
-				return Response.json(
+				return jsonNoStore(
 					{ error: "forbidden", message: "Channel gateway belongs to another account" },
-					{ status: 403, headers: { "cache-control": "no-store" } },
+					403,
 				);
 			}
 			let body: {
@@ -1163,24 +1132,21 @@ export class ChannelGatewayObject {
 			try {
 				body = (await request.json()) as typeof body;
 			} catch {
-				return Response.json(
-					{ error: "invalid_request", message: "Invalid offer ack JSON" },
-					{ status: 400, headers: { "cache-control": "no-store" } },
-				);
+				return jsonNoStore({ error: "invalid_request", message: "Invalid offer ack JSON" }, 400);
 			}
 			if (
 				!body.hostId ||
 				(body.state !== "delivered" && body.state !== "consumed" && body.state !== "failed")
 			) {
-				return Response.json(
+				return jsonNoStore(
 					{ error: "invalid_request", message: "Missing hostId or valid state" },
-					{ status: 400, headers: { "cache-control": "no-store" } },
+					400,
 				);
 			}
 			if (callerHostId && body.hostId !== callerHostId) {
-				return Response.json(
+				return jsonNoStore(
 					{ error: "forbidden", message: "Host caller cannot acknowledge another host's burst" },
-					{ status: 403, headers: { "cache-control": "no-store" } },
+					403,
 				);
 			}
 			const gateway = await this.ensureGateway(primary.accountId);
@@ -1195,9 +1161,9 @@ export class ChannelGatewayObject {
 					.pipe(Effect.result),
 			);
 			if (ackResult._tag === "Failure") {
-				return Response.json(
+				return jsonNoStore(
 					{ error: ackResult.failure.code, message: ackResult.failure.message },
-					{ status: ackResult.failure.status, headers: { "cache-control": "no-store" } },
+					ackResult.failure.status,
 				);
 			}
 			return Response.json(ackResult.success, {
@@ -1209,10 +1175,7 @@ export class ChannelGatewayObject {
 		const match = /^\/ch\/([^/]+)$/u.exec(url.pathname);
 		const bindingId = match?.[1] ?? request.headers.get("x-hudson-channel-binding");
 		if (!bindingId) {
-			return Response.json(
-				{ error: "not_found", message: "Unknown channel gateway route" },
-				{ status: 404, headers: { "cache-control": "no-store" } },
-			);
+			return jsonNoStore({ error: "not_found", message: "Unknown channel gateway route" }, 404);
 		}
 		const gateway = await this.ensureGateway();
 		const res = await Effect.runPromise(
@@ -1243,6 +1206,8 @@ export class ChannelGatewayObject {
 		if (offered.nextDueAt !== null) {
 			await this.setAlarmIfEarlier(offered.nextDueAt);
 		}
+		const repairAt = await Effect.runPromise(this.repair);
+		if (repairAt !== undefined) await this.setAlarmIfEarlier(repairAt);
 	}
 
 	private async setAlarmIfEarlier(candidateMs: number): Promise<void> {

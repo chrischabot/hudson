@@ -865,7 +865,7 @@ export function startLocalChannelRuntime(
 				yield* step("offer", offerBursts);
 				yield* step("reply", sendIntakeReplies);
 				yield* step("outbox", retryOutbox);
-				yield* step("stream", repairStreams);
+				yield* step("stream", Effect.asVoid(repairStreams));
 				yield* step("notice", drainNotices);
 			});
 
