@@ -27,6 +27,11 @@ const twice = "mission-control/corners-screen: MC15 A26";
 const alive = "mission-control/corners-screen: MC18 MC39 A34";
 const stubborn = "mission-control/stubborn: MC24 MC28";
 const torrent = "mission-control/torrent: MC03 MC16";
+const sharedFolder = "mission-control/shared-folder: MC24 J60";
+const twoComputers = "mission-control/two-computers: MC28 J49";
+const usageAge = "inference/usage-age: MC23 A19";
+const batchFirst = "inference/last-batch: MC29 MC46 A61 when the last batch";
+const moveFirst = "inference/last-batch: MC29 MC46 A61 when the move";
 const longAnswer = "mission-control/stream-screen: MC05 MC09";
 const photo = "mission-control/shared-late: MC14 A18";
 const six = "mission-control/week: MC09 MC24 J31";
@@ -201,8 +206,8 @@ export const CASES: Coverage = {
 	J47: [[goal, heldStop, "executive/p1/concurrent: J21"]],
 	J48: [[waits, circle, otherHost]],
 	J49: [
-		["executive/p5/elements-followups: G-26: Outbox", remoteChat],
-		"Edit and pause on one computer, resume on another.",
+		["executive/p5/elements-followups: G-26: Outbox", remoteChat, twoComputers],
+		"Plan words that were not saved before the project moved.",
 	],
 	J50: [[proposal, goalRefused], PEOPLE],
 	J51: [[flood, watch]],
@@ -214,7 +219,10 @@ export const CASES: Coverage = {
 	J57: [[flood, bothPlaces]],
 	J58: [[covered, newcomer, off, late]],
 	J59: [[swapped, twoAccounts]],
-	J60: [[team, "runner/workspace-sync"], "Existing edits by a person in the shared folder."],
+	J60: [
+		[team, "runner/workspace-sync", sharedFolder],
+		"Telling a person’s edits made while the team works from the team’s own.",
+	],
 	J61: [[placed, "moves/r2-parts: a move to a host"]],
 	J62: [[waits, never]],
 	J63: [["executive/p4/investigator: J25", history, handover]],
@@ -224,7 +232,10 @@ export const CASES: Coverage = {
 	J67: [[access, numbers, versions]],
 	J68: [[numbers, planMoved]],
 	J69: [[finance, related]],
-	J70: [[disagree, disagreeScreen], "Correcting how the manager reported somebody’s position."],
+	J70: [
+		[disagree, disagreeScreen],
+		"The manager does not report anybody’s position yet, so there is nothing to correct.",
+	],
 	J71: [[plan, writes, versions], PEOPLE],
 	J72: [[instruction, expires, agree]],
 	J73: [[brief, briefAway, walk]],
@@ -273,7 +284,7 @@ export const FAULTS: Coverage = {
 	"MC29-A17": [[otherHost]],
 	"MC14-A18": [[photo], "Private details that a picture shows."],
 	"MC26-A18": [[ticket, photo], "Private details that a picture shows."],
-	"MC23-A19": [[swapped, twoAccounts], "Usage figures that are out of date."],
+	"MC23-A19": [[swapped, twoAccounts, usageAge], "How old the last check of an account is."],
 	"MC25-A19": [[lastFast], "Two names that pay from the same account on two hosts."],
 	"MC01-A20": [OPEN, "Hudson has one account on a computer, so nobody can switch between two yet."],
 	"MC23-A20": [[swapped]],
@@ -312,7 +323,7 @@ export const FAULTS: Coverage = {
 	"MC07-A36": [[watch]],
 	"MC11-A36": [[watch]],
 	"MC22-A36": [[watch]],
-	"MC24-A37": [["runner/workspace-sync", team, stubborn]],
+	"MC24-A37": [["runner/workspace-sync", team, stubborn, sharedFolder]],
 	"MC28-A37": [["policy/access-path: a stop issued", stubborn]],
 	"MC23-A38": [[signIn, accounts]],
 	"MC24-A38": [[signIn, twoAccounts]],
@@ -368,8 +379,14 @@ export const FAULTS: Coverage = {
 	"MC45-A60": [
 		["broker/broker-journeys: a loaded bundled", "runner/runner-rp-methods: an owner undoes"],
 	],
-	"MC29-A61": [["inference/governor: a plan usage"], "The last permitted batch racing a transfer."],
-	"MC46-A61": [["inference/governor: a plan usage"], "The last permitted batch racing a transfer."],
+	"MC29-A61": [
+		["inference/governor: a plan usage", batchFirst, moveFirst],
+		"The answer and cost of a batch that finishes while its thread moves.",
+	],
+	"MC46-A61": [
+		["inference/governor: a plan usage", batchFirst, moveFirst],
+		"The answer and cost of a batch that finishes while its thread moves.",
+	],
 	"MC32-A62": [[halt]],
 	"MC47-A62": [[halt, heldStop]],
 	"MC07-A63": [["executive/p5/live-directory: J44", copied]],

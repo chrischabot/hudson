@@ -82,6 +82,11 @@ const refuse = (detail: string): never => {
 const moved = (detail: string): never => {
 	throw new RefusalSignal("stale_version", { detail });
 };
+// invariant(AD-26/Move): once a project has moved, the copy left behind takes no more words. They would never reach the owner's plan.
+const stillHere = (tx: SqliteReadSyncTx): void => {
+	if (tx.get("SELECT 1 FROM project_meta WHERE status IN ('migrating','moved','released')"))
+		moved("This project moved to another computer. Open the plan there.");
+};
 
 const savedPlan = (tx: SqliteReadSyncTx) => {
 	const row = tx.get<{ version: number; text: string }>(
@@ -222,6 +227,7 @@ export function changeDocument(
 		requestId,
 	);
 	if (seen) return;
+	stillHere(tx);
 	const draft = draftOf(tx, owner);
 	const { blocks, clashes } = draft;
 	const find = (id: string) =>
@@ -300,6 +306,7 @@ export function saveDocument(
 		request,
 	);
 	if (done) return;
+	stillHere(tx);
 	const draft = draftOf(tx, owner);
 	const saved = savedPlan(tx);
 	if (saved.version !== input.version) moved("The plan changed while you were writing.");
@@ -359,6 +366,7 @@ export function askAbout(
 ): string {
 	const id = `pas_${sha256Hex(requestId).slice(0, 16)}`;
 	if (tx.get("SELECT 1 FROM document_passages WHERE id=?", id)) return id;
+	stillHere(tx);
 	const block = draftOf(tx, owner).blocks.find((entry) => entry.id === input.blockId);
 	if (!block?.text.includes(input.text)) moved("This part changed. Select it again.");
 	tx.run(

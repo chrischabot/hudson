@@ -709,8 +709,19 @@ interface InternalLease {
 	activeRequest: boolean;
 	nestedChildren: number;
 	released: boolean;
+	probing: boolean;
 	idleFiber: Fiber.Fiber<void, never> | undefined;
 }
+
+const probeDue = ({ nextProbeAtMs }: PersistedProfileLimit, nowMs: number): boolean =>
+	nextProbeAtMs !== null && nextProbeAtMs <= nowMs;
+
+const limitRefusal = ({ nextProbeAtMs, phase, profileId }: PersistedProfileLimit): GovernorError =>
+	new GovernorError({
+		code: phase === "limited" ? "profile_limited" : "profile_unavailable",
+		message: `Profile ${profileId} is ${phase === "limited" ? "rate or plan limited" : "temporarily unavailable"}`,
+		...(nextProbeAtMs !== null ? { retryAtMs: nextProbeAtMs } : {}),
+	});
 
 interface InternalWaiter extends WaiterSortKey {
 	readonly request: PlanLeaseRequest;
@@ -866,7 +877,12 @@ export function makePlanGovernor(
 			markActiveRequest: (active: boolean) =>
 				Effect.gen(function* () {
 					if (internal.released) return;
+					const answered = internal.probing && internal.activeRequest && !active;
 					internal.activeRequest = active;
+					if (answered) {
+						internal.probing = false;
+						yield* recordLimitSignal({ profileId: internal.profileId, kind: "recovered" });
+					}
 					if (active) {
 						yield* cancelIdleTimer(internal);
 					} else {
@@ -942,6 +958,7 @@ export function makePlanGovernor(
 			request: PlanLeaseRequest,
 			nowMs: number,
 			parent?: InternalLease,
+			probing = false,
 		): Effect.Effect<PlanLease> =>
 			Effect.gen(function* () {
 				leaseCounter += 1;
@@ -958,6 +975,7 @@ export function makePlanGovernor(
 					activeRequest: false,
 					nestedChildren: 0,
 					released: false,
+					probing,
 					idleFiber: undefined,
 				};
 				if (parent !== undefined) {
@@ -1008,32 +1026,9 @@ export function makePlanGovernor(
 						const waiter = sorted[i];
 						if (!waiter || waiter.cancelled) continue;
 
-						if (limitState.phase === "limited") {
+						if (limitState.phase !== "ok") {
 							removeWaiterFromQueue(profileId, waiter);
-							yield* Deferred.fail(
-								waiter.deferred,
-								new GovernorError({
-									code: "profile_limited",
-									message: `Profile ${profileId} is rate or plan limited`,
-									...(limitState.nextProbeAtMs !== null
-										? { retryAtMs: limitState.nextProbeAtMs }
-										: {}),
-								}),
-							);
-							continue;
-						}
-						if (limitState.phase === "unavailable") {
-							removeWaiterFromQueue(profileId, waiter);
-							yield* Deferred.fail(
-								waiter.deferred,
-								new GovernorError({
-									code: "profile_unavailable",
-									message: `Profile ${profileId} is temporarily unavailable`,
-									...(limitState.nextProbeAtMs !== null
-										? { retryAtMs: limitState.nextProbeAtMs }
-										: {}),
-								}),
-							);
+							yield* Deferred.fail(waiter.deferred, limitRefusal(limitState));
 							continue;
 						}
 
@@ -1190,24 +1185,10 @@ export function makePlanGovernor(
 				}
 				const nowMs = yield* Clock.currentTimeMillis;
 				const limitState = getLimitState(request.profileId, nowMs);
-				if (limitState.phase === "limited") {
-					return yield* Effect.fail(
-						new GovernorError({
-							code: "profile_limited",
-							message: `Profile ${request.profileId} is rate or plan limited`,
-							...(limitState.nextProbeAtMs !== null ? { retryAtMs: limitState.nextProbeAtMs } : {}),
-						}),
-					);
-				}
-				if (limitState.phase === "unavailable") {
-					return yield* Effect.fail(
-						new GovernorError({
-							code: "profile_unavailable",
-							message: `Profile ${request.profileId} is temporarily unavailable`,
-							...(limitState.nextProbeAtMs !== null ? { retryAtMs: limitState.nextProbeAtMs } : {}),
-						}),
-					);
-				}
+				// invariant(mission-control-10): an old limit is neither spare quota nor a lasting refusal. Once its check is due, one request asks the account again and the rest keep waiting for that answer.
+				const probing = limitState.phase !== "ok";
+				if (probing && (!probeDue(limitState, nowMs) || request.nestedParentLeaseId !== undefined))
+					return yield* limitRefusal(limitState);
 
 				yield* checkBudgetAndConsent(request, nowMs);
 
@@ -1260,8 +1241,15 @@ export function makePlanGovernor(
 						servedMap.set(request.projectId ?? "", roundRobinCounter);
 						projectLastServed.set(request.profileId, servedMap);
 					}
-					return yield* grantLease(request, nowMs);
+					if (probing) {
+						const current = getLimitState(request.profileId, nowMs);
+						if (!probeDue(current, nowMs)) return yield* limitRefusal(current);
+						const nextProbeAtMs = nowMs + LIMITED_PROBE_INTERVAL_MS;
+						yield* saveLimitState({ ...current, nextProbeAtMs, updatedAtMs: nowMs });
+					}
+					return yield* grantLease(request, nowMs, undefined, probing);
 				}
+				if (probing) return yield* limitRefusal(limitState);
 
 				const incomingRank = effectivePriorityRank(request.priority, 0);
 				if (incomingRank < 2) {
@@ -1335,6 +1323,9 @@ export function makePlanGovernor(
 				if (signal.generation !== undefined && signal.generation < current.generation) {
 					return;
 				}
+				if (signal.kind !== "recovered")
+					for (const lease of activeLeases.values())
+						if (lease.profileId === signal.profileId) lease.probing = false;
 
 				const nextUtilization =
 					signal.utilization !== undefined

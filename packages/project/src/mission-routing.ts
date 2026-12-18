@@ -72,13 +72,14 @@ export function drainMissionOutbox<E>(
 				epoch: number;
 			}>(
 				`SELECT o.*,p.host_id,p.epoch FROM mission_outbox o JOIN missions m ON m.id=o.mission_id AND m.generation=o.generation JOIN mission_placements p ON p.thread_id=o.target_thread_id
- WHERE m.current=1 AND NOT EXISTS(SELECT 1 FROM work_asks a WHERE a.starts=m.id AND a.state='open') AND (? IS NULL OR p.host_id=?) AND (o.kind!='briefing' OR (${authorizedBriefing} AND ?=0 AND ? >= coalesce((SELECT max(expires_ms) FROM executive_presence),0) AND ? >= coalesce((SELECT started_ms+(SELECT question_ms FROM executive_room_settings WHERE id=1) FROM executive_question_window WHERE id=1),0))) AND ((o.state='ready' AND o.due_ms<=?) OR (o.state='leased' AND o.lease_until_ms<=?))
+ WHERE m.current=1 AND NOT EXISTS(SELECT 1 FROM work_asks a WHERE a.starts=m.id AND a.state='open') AND (? IS NULL OR p.host_id=?) AND (o.kind!='briefing' OR (${authorizedBriefing} AND ?=0 AND ? >= coalesce((SELECT max(expires_ms) FROM executive_presence),0) AND ? >= coalesce((SELECT started_ms+(SELECT question_ms FROM executive_room_settings WHERE id=1) FROM executive_question_window WHERE id=1),0))) AND (?=0 OR o.kind NOT IN ('dispatch','launch','handoff')) AND ((o.state='ready' AND o.due_ms<=?) OR (o.state='leased' AND o.lease_until_ms<=?))
  ORDER BY o.due_ms,o.event_key LIMIT 16`,
 				destination ?? null,
 				destination ?? null,
 				Number(suspended),
 				now,
 				now,
+				Number(suspended),
 				now,
 				now,
 			);
