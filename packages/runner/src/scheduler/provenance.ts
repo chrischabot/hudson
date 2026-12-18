@@ -2,6 +2,7 @@ import { canonicalJson, sha256Hex } from "@hudson/protocol/canonical";
 import { type PromptSourceMask, SourceSpan } from "@hudson/protocol/executive";
 import { mintUuidv7Sync } from "@hudson/shared/identity";
 import type { ThreadEntryRow } from "@hudson/store/journal";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
@@ -15,6 +16,10 @@ import {
 	type ReadPromptSources,
 	type TurnSchedulerDependencies,
 } from "./types.ts";
+
+const HOME_RETURN_MS = 120_000;
+const HOME_RETRY_MS = 250;
+const PERMIT_REFUSALS = 8;
 
 export function publishWithPermit<A, E>(
 	deps: TurnSchedulerDependencies,
@@ -187,10 +192,15 @@ export function resolvePromptProvenanceAndFence(input: {
 		let checkedEpoch = privacy?.epoch ?? 0;
 		const sourcesCurrent: Effect.Effect<boolean, RunnerError> = Effect.gen(function* () {
 			if (!privacy || !deps.promptSources || !used.size) return true;
-			const state = yield* deps.promptSources([]);
+			const giveUp = (yield* Clock.currentTimeMillis) + HOME_RETURN_MS;
+			let state = yield* deps.promptSources([]);
+			while (state.epoch === Number.MAX_SAFE_INTEGER) {
+				if ((yield* Clock.currentTimeMillis) >= giveUp) return false;
+				yield* Effect.sleep(HOME_RETRY_MS);
+				state = yield* deps.promptSources([]);
+			}
 			if (state.epoch === checkedEpoch && state.activatedMs === privacy.activatedMs) return true;
 			if (
-				state.epoch === Number.MAX_SAFE_INTEGER ||
 				state.activatedMs !== privacy.activatedMs ||
 				(yield* maskedSources(deps.promptSources, [...used.values()], state.epoch)).size
 			)
@@ -201,6 +211,7 @@ export function resolvePromptProvenanceAndFence(input: {
 		const fenced: FenceRunner = <A, E>(body: Effect.Effect<A, E>, partial = false) =>
 			Effect.gen(function* () {
 				if (!privacy || !used.size) return Option.some(yield* body);
+				let refusals = 0;
 				for (;;) {
 					const attempted = checkedEpoch;
 					const published = deps.promptPublication
@@ -209,10 +220,14 @@ export function resolvePromptProvenanceAndFence(input: {
 							? Option.some(yield* body)
 							: Option.none();
 					if (Option.isSome(published)) return published;
-					if (!(yield* sourcesCurrent) || checkedEpoch === attempted) {
+					const current = yield* sourcesCurrent;
+					if (current && checkedEpoch !== attempted) continue;
+					refusals += 1;
+					if (!current || refusals >= PERMIT_REFUSALS) {
 						yield* onInterrupt;
 						return Option.none<A>();
 					}
+					yield* Effect.sleep(HOME_RETRY_MS);
 				}
 			});
 		if (

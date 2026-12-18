@@ -52,6 +52,8 @@ Each of these came from a planned fault, and each is fixed.
 - A finished piece of work said what the team had made, and left out the risk the team reported with it. The Inbox now shows the risk under the result.
 - A paused project still started new work. New missions and new helpers now wait until the owner resumes it, on whichever computer the project is by then.
 - After a project moved to another computer, the old one still took changes to its plan and they went nowhere. It now says that the project moved.
+- An answer that finished while its conversation was moving to another computer was thrown away, and its cost was not recorded. It now arrives with the conversation.
+- Plan edits the owner had not saved, and their private review notes, stayed under the old computer’s name after a project moved. They now come along.
 - An account that reached its limit once stayed blocked for good. When its check is due, one request asks again, the rest wait for that answer, and nothing moves to another account.
 
 ## Open in the product
@@ -61,8 +63,6 @@ These can be closed without anybody’s help. Each one is named in the coverage 
 - Ten thousand messages in five seconds are all kept, but this Mac needs about four minutes to read them in. The Inbox says so meanwhile and answers in under a tenth of a second. `HUDSON_TORRENT=10000 bun test ./e2e/mission-control/torrent.test.ts` measures it, and the normal checks use 1,500.
 - A room shows an answer when it is finished, so nobody can read along while it is written.
 - One allowance for the same account across two hosts, and how old the last check of an account is.
-- Words the owner wrote in the plan but did not save can’t be seen after the project moves to another computer.
-- A batch that finishes while its conversation moves loses its answer, and its cost is not recorded.
 - An edit the owner makes in a shared folder while the team works is listed with the team’s changes.
 - A manager’s summary of who disagrees with whom, and correcting it.
 - Private details that a picture shows, as opposed to those hidden in the file.

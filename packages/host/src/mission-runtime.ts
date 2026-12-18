@@ -65,6 +65,7 @@ import { makeMissionNetwork } from "./mission-peer.ts";
 import { missionPhase } from "./mission-phase.ts";
 import {
 	assignmentFenced,
+	callingRunner,
 	missionDenied as denied,
 	type HostSpawnRequest,
 	missionInvalid as invalid,
@@ -1951,17 +1952,10 @@ export function makeHostMissions(
 			});
 		const tool = (thread: string, instance: string, epoch: number, raw: unknown) =>
 			Effect.gen(function* () {
-				const role = yield* read((tx) =>
-					tx.get<{ role: string; project_id: string; pid: number }>(
-						"SELECT t.role,r.pid,coalesce(t.project_id,t.account_id) AS project_id FROM threads t JOIN runners r USING(thread_id) WHERE t.thread_id=? AND r.runner_instance_id=? AND r.state='connected' AND r.writer_epoch=t.writer_epoch AND t.placement_epoch=? AND t.placement_state='here'",
-						thread,
-						instance,
-						epoch,
-					),
-				);
+				const name = Schema.is(Schema.Struct({ tool: Schema.String }))(raw) ? raw.tool : "";
+				const role = yield* read((tx) => callingRunner(tx, name, thread, instance, epoch));
 				if (!role?.project_id) return yield* denied();
 				const project = role.project_id;
-				const name = Schema.is(Schema.Struct({ tool: Schema.String }))(raw) ? raw.tool : "";
 				switch (name) {
 					case "investigator_receipt": {
 						const q = yield* decode(

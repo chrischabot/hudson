@@ -11,6 +11,7 @@ import {
 	reserveHomeMove,
 	SourceReleaseReceipt,
 } from "@hudson/project/move";
+import { bringOwnWork } from "@hudson/project/move-owner";
 import {
 	backupDatabase,
 	exportDeletionCheckpoint,
@@ -22,7 +23,7 @@ import {
 } from "@hudson/project/storage";
 import { canonicalBytes, canonicalJson, sha256Hex } from "@hudson/protocol/canonical";
 import { base64UrlDecode, base64UrlEncode, p256Verify } from "@hudson/protocol/crypto";
-import { AccountId, HostId, ProjectId, UuidV7 } from "@hudson/protocol/ids";
+import { AccountId, HostId, UuidV7 } from "@hudson/protocol/ids";
 import { deriveUuidv7ForCause } from "@hudson/shared/identity";
 import type { SqliteConnection } from "@hudson/store/sqlite";
 import * as Clock from "effect/Clock";
@@ -31,42 +32,23 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import { mapStoreErr } from "./call-support.ts";
 import { HostCallError, HostStoreError } from "./errors.ts";
-import type { HostIdentityRecord } from "./identity.ts";
+import {
+	backupProof,
+	digest,
+	offset,
+	positive,
+	publication,
+	scopeId,
+	type signedCheckpoint,
+	witnessState,
+} from "./home-proof.ts";
+import { derivePrincipalIdFromJwk, type HostIdentityRecord } from "./identity.ts";
 import type { makeMissionNetwork } from "./mission-peer.ts";
 import { missionPhase } from "./mission-phase.ts";
 import { homeMoveMarkerKey, pendingHomeMovesTx, placementsSettledTx } from "./placement-arbiter.ts";
 import type { HostSchedulerService } from "./scheduler.ts";
 import type { HostStoreWorkerService } from "./store.ts";
 
-const scopeId = Schema.Union([AccountId, ProjectId]);
-const positive = Schema.Int.check(Schema.isGreaterThan(0));
-const offset = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
-const digest = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u));
-const backupProof = Schema.Struct({ id: UuidV7, digest, spaces: Schema.NullOr(digest) });
-const signedCheckpoint = Schema.Struct({
-	issuer: HostId,
-	witness: HostId,
-	epoch: positive,
-	seq: Schema.Int,
-	checkpoint: Schema.Struct({
-		scope: scopeId,
-		generation: positive,
-		digest,
-		ledger: Schema.String,
-	}),
-	backup: Schema.optionalKey(backupProof),
-	signature: Schema.String,
-});
-const publication = Schema.Struct({
-	proof: signedCheckpoint,
-	length: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 192 * 1024 * 1024 })),
-	hash: digest,
-});
-const witnessState = Schema.Struct({
-	pending: Schema.Array(Schema.String),
-	latest: Schema.optionalKey(signedCheckpoint),
-	claimed: Schema.optionalKey(Schema.String),
-});
 const transfer = Schema.Struct({
 	projectId: scopeId,
 	id: UuidV7,
@@ -432,6 +414,9 @@ export function makeHomeMaintenance(
 							afterEpochCommit: missionPhase("after:home-activation-epoch", id),
 						});
 					}
+					const before = cfg.peers.find((p) => p.hostId === source)?.publicKey;
+					if (before)
+						yield* bringOwnWork(db, derivePrincipalIdFromJwk(before), identity.principalId);
 					yield* activateMemoryMirrors(db, scope, yield* Clock.currentTimeMillis);
 					return receipt.releasedEpoch;
 				}),

@@ -157,6 +157,22 @@ export const upsertLaunchThinkingLevel = (
 		now,
 	);
 };
+const FINISHING_TOOLS = new Set(["prompt_publication", "prompt_sources"]);
+
+export const callingRunner = (
+	tx: SqliteReadSyncTx,
+	tool: string,
+	thread: string,
+	instance: string,
+	epoch: number,
+) =>
+	tx.get<{ role: string; project_id: string; pid: number }>(
+		"SELECT t.role,r.pid,coalesce(t.project_id,t.account_id) AS project_id FROM threads t JOIN runners r USING(thread_id) WHERE t.thread_id=? AND r.runner_instance_id=? AND r.state='connected' AND r.writer_epoch=t.writer_epoch AND t.placement_epoch=? AND (t.placement_state='here' OR (?=1 AND t.placement_state='migrating_out'))",
+		thread,
+		instance,
+		epoch,
+		FINISHING_TOOLS.has(tool) ? 1 : 0,
+	);
 export const runnerBinding = (
 	tx: SqliteReadSyncTx,
 	thread: string,

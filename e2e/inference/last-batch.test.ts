@@ -108,6 +108,8 @@ test("MC29 MC46 A61 when the last batch starts before the move, a repeated resum
 	expect(account).toEqual({ left: 0, asked: 1, served: 1 });
 	answer.resolve();
 	await job.arrived();
+	expect(await job.said(studio)).toEqual([DONE]);
+	expect((await job.spent(studio)).filter(({ state }) => state === "completed")).toHaveLength(1);
 	const { submission } = await job.resume(studio, again);
 	expect(await job.resume(studio, again)).toEqual({ status: "duplicate", submission });
 	await expect(job.resume(laptop, again)).rejects.toThrow();

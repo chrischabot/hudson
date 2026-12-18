@@ -18,6 +18,8 @@ const CHECK = "Check the first hundred rows.";
 const DAY = "Every import can be undone for a day.";
 const PLAN = `# Bringing in a list\n\n${DAY}`;
 const WEEK = "Every import can be undone for a week.";
+const TITLE = "# Bringing in a list";
+const ANY = "# Bringing in any list";
 const MONTH = "Every import can be undone for a month.";
 
 const documentOn = async (
@@ -119,6 +121,7 @@ test("MC28 J49 the owner edits the plan and pauses on one computer, resumes on a
 		expect(await missionOn(home, WAITING)).toBe("reserved");
 	};
 	await waits(laptop);
+	await rewrite(laptop, TITLE, ANY);
 
 	await laptop.call("project.move", {
 		projectId,
@@ -127,8 +130,8 @@ test("MC28 J49 the owner edits the plan and pauses on one computer, resumes on a
 	});
 	await waits(studio);
 	const carried = await documentOn(studio, "document.open");
-	expect(carried).toMatchObject({ version: 2, changed: false });
-	expect(carried.blocks.map(({ text }) => text)).toEqual(["# Bringing in a list", WEEK]);
+	expect(carried).toMatchObject({ version: 2, changed: true });
+	expect(carried.blocks.map(({ text }) => text)).toEqual([ANY, WEEK]);
 	await expect(rewrite(laptop, WEEK, "Something older.")).rejects.toThrow(
 		"moved to another computer",
 	);
@@ -138,7 +141,7 @@ test("MC28 J49 the owner edits the plan and pauses on one computer, resumes on a
 	const saved = await documentOn(studio, "document.save", words, save);
 	expect(await documentOn(studio, "document.save", words, save)).toEqual(saved);
 	expect(saved).toMatchObject({ version: 3, changed: false });
-	expect(saved.blocks.map(({ text }) => text)).toEqual(["# Bringing in a list", MONTH]);
+	expect(saved.blocks.map(({ text }) => text)).toEqual([ANY, MONTH]);
 	await studio.crash();
 	await studio.restart();
 	await studio.advance(40_000);
