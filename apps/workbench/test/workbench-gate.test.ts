@@ -217,7 +217,7 @@ describe("apps/workbench Ring 5 exit gate", () => {
 
 				mounted.navigate("m3-34");
 				await Promise.resolve();
-				expect(container.querySelector('[data-slot="workbench-m3-34"]')).not.toBeNull();
+				expect(Boolean(container.querySelector('[data-slot="workbench-m3-34"]'))).toBe(true);
 			} finally {
 				await Effect.runPromise(mounted.dispose());
 			}

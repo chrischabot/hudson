@@ -7,6 +7,7 @@ const root = resolve(import.meta.dir, "..");
 const TIMINGS = ".cache/test-timings.json";
 const MEASURES_SPEED = new Set([
 	"apps/cli/test/cli-invariants.test.ts",
+	"apps/workbench/test/workbench-gate.test.ts",
 	"e2e/executive/p3/capacity.test.ts",
 	"e2e/mission-control/live-pace.test.ts",
 	"e2e/mission-control/pace.test.ts",

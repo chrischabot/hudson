@@ -953,7 +953,7 @@ describe("@hudson/web Ring 6A PWA shell invariants", () => {
 		try {
 			expect(booted.capabilities.kind).toBe("web");
 			expect(booted.controller.getState().hydrated).toBe(true);
-			expect(doc.querySelector('[data-slot="hudson-app-shell"]')).not.toBeNull();
+			expect(Boolean(doc.querySelector('[data-slot="hudson-app-shell"]'))).toBe(true);
 			expect(win.location.pathname).toBe("/");
 			expect(registeredWorkers).toEqual([
 				{

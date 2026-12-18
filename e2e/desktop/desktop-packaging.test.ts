@@ -454,6 +454,13 @@ if (process.env.FAKE_XCRUN_FAIL === "1" && args[0] === "notarytool") process.exi
 	);
 	chmodSync(xcrunShim, 0o755);
 
+	const dittoShim = join(fakeBin, "ditto");
+	writeFileSync(
+		dittoShim,
+		'#!/bin/sh\nif [ "$1" = "-c" ]; then\n  shift\n  exec /usr/bin/ditto -c --zlibCompressionLevel 0 "$@"\nfi\nexec /usr/bin/ditto "$@"\n',
+		{ mode: 0o755 },
+	);
+
 	const outDir = join(root, "out-ok");
 	const okRes = runScript(
 		PACKAGE_DESKTOP_SCRIPT,

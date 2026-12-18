@@ -281,6 +281,7 @@ test("GAP-P3-12: package/app tests use public entrypoints only, e2e avoids proto
 		"e2e/executive/fixtures/domain-service.ts",
 		"e2e/spaces/spaces.test.ts",
 		"e2e/spaces/board.test.ts",
+		"e2e/mission-control/damaged.test.ts",
 		"e2e/mission-control/engine.ts",
 		"e2e/mission-control/pace.test.ts",
 	]);

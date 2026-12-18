@@ -181,7 +181,7 @@ test("Play-driven keyboard chords drive palette, F6 landmarks, Mod+F search, Esc
 			await Effect.runPromise(mounted.controller.whenIdle());
 			await flush();
 			expect(mounted.controller.getState().workspace.threads[t1]?.searchOpen).toBe(true);
-			expect(container.querySelector('[data-slot="thread-search-bar"]')).not.toBeNull();
+			expect(Boolean(container.querySelector('[data-slot="thread-search-bar"]'))).toBe(true);
 
 			pressKey(win, doc.body, "Escape");
 			await Effect.runPromise(mounted.controller.whenIdle());

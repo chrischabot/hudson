@@ -44,6 +44,15 @@ export function pairedEdge(
 		  }) => Promise<boolean>)
 		| undefined;
 	let publish: ((raw: unknown) => Promise<boolean>) | undefined;
+	let detached = false;
+	const whileAttached = async <T>(work: Promise<T> | undefined) => {
+		try {
+			return await work;
+		} catch (error) {
+			if (detached) return undefined;
+			throw error;
+		}
+	};
 	const queue = webhookQueue(resources, account);
 	const hookCalls: { method: string; hookId: string }[] = [];
 	const posts: {
@@ -86,10 +95,14 @@ export function pairedEdge(
 			if (path.startsWith("/bot")) return Response.json({ ok: true, result: {} });
 			if (path === "/v1/token")
 				return Response.json({ access_token: "loopback-carrier", expires_in: 900 });
-			if (path.endsWith("/epoch"))
-				return Response.json({}, { status: (await sync?.(await req.json())) ? 200 : 409 });
-			if (path.endsWith("/decisions"))
-				return Response.json({ published: (await publish?.(await req.json())) ?? false });
+			if (path.endsWith("/epoch")) {
+				const body = await req.json();
+				return Response.json({}, { status: (await whileAttached(sync?.(body))) ? 200 : 409 });
+			}
+			if (path.endsWith("/decisions")) {
+				const body = await req.json();
+				return Response.json({ published: (await whileAttached(publish?.(body))) ?? false });
+			}
 			const hookRoute = /^\/v1\/accounts\/[^/]+\/events(?:\/([^/]+))?$/u.exec(path);
 			if (hookRoute && req.method === "POST") {
 				const body = await req.json();
@@ -138,7 +151,13 @@ export function pairedEdge(
 		url: queue.hookUrl,
 		async attach(host: Awaited<ReturnType<typeof startHost>>) {
 			const scope = await Effect.runPromise(Scope.make());
-			resources.defer(() => Effect.runPromise(Scope.close(scope, Exit.void)));
+			detached = false;
+			resources.defer(async () => {
+				detached = true;
+				sync = undefined;
+				publish = undefined;
+				await Effect.runPromise(Scope.close(scope, Exit.void));
+			});
 			const pub = await crypto.subtle.importKey(
 				"jwk",
 				(await host.call("host.identity")).kxPublicJwk as JsonWebKey,

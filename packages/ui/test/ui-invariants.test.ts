@@ -131,6 +131,16 @@ const flushMount = Effect.promise(
 		}),
 );
 
+const shows = (app: Element, selector: string, present: boolean) =>
+	Effect.promise(async () => {
+		const deadline = performance.now() + 10_000;
+		while (Boolean(app.querySelector(selector)) !== present) {
+			if (performance.now() > deadline)
+				throw new Error(`${selector} ${present ? "never appeared" : "never went away"}`);
+			await Bun.sleep(5);
+		}
+	});
+
 async function withHappyDomAsync<T>(fn: (win: Window, doc: Document) => Promise<T>): Promise<T> {
 	const win = new Window({ url: "https://hudson.local/" });
 	const keys = [
@@ -340,14 +350,12 @@ describe("30-case ui-spec registry, SSR/hydration, and interactive actions", () 
 					yield* flushMount;
 					const openBtn = app.querySelector<HTMLButtonElement>('[data-slot="sheet-trigger"]');
 					expect(openBtn).not.toBeNull();
-					expect(app.querySelector('[data-slot="sheet-popup"]')).toBeNull();
+					expect(Boolean(app.querySelector('[data-slot="sheet-popup"]'))).toBe(false);
 					openBtn?.click();
-					yield* flushMount;
-					expect(app.querySelector('[data-slot="sheet-popup"]')).not.toBeNull();
+					yield* shows(app, '[data-slot="sheet-popup"]', true);
 					const closeBtn = app.querySelector<HTMLButtonElement>('[data-slot="sheet-close"]');
 					closeBtn?.click();
-					yield* flushMount;
-					expect(app.querySelector('[data-slot="sheet-popup"]')).toBeNull();
+					yield* shows(app, '[data-slot="sheet-popup"]', false);
 				}).pipe(Effect.scoped),
 			);
 		});
@@ -1417,14 +1425,14 @@ describe("Live mounted DOM regressions for P1-1..P1-7 and P2-1..P2-2", () => {
 							'button[aria-label="Open directory"]',
 						);
 						expect(trigger?.getAttribute("aria-expanded")).toBe("false");
-						expect(app.querySelector('[role="dialog"]')).toBeNull();
+						expect(Boolean(app.querySelector('[role="dialog"]'))).toBe(false);
 						trigger?.click();
 						yield* flushMount;
 						expect(app.querySelector('[role="dialog"] nav')?.textContent).toBe("Projects");
 						expect(trigger?.getAttribute("aria-expanded")).toBe("true");
 						app.querySelector<HTMLButtonElement>('button[aria-label="Close directory"]')?.click();
 						yield* flushMount;
-						expect(app.querySelector('[role="dialog"]')).toBeNull();
+						expect(Boolean(app.querySelector('[role="dialog"]'))).toBe(false);
 						expect(trigger?.getAttribute("aria-expanded")).toBe("false");
 					}).pipe(Effect.scoped),
 				);

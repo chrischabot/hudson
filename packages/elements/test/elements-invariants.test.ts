@@ -2134,8 +2134,8 @@ describe("@hudson/elements — R5 Chromium Review Regressions (P1-1..P2-3)", () 
 					Effect.gen(function* () {
 						yield* BrowserHost.mountEffect(Comp, {}, root);
 						yield* Effect.promise(() => flushMicrotasks(12));
-						expect(root.querySelector("[data-slot=markdown] .katex")).not.toBeNull();
-						expect(root.querySelector("[data-slot=md-mermaid-block] svg")).not.toBeNull();
+						expect(Boolean(root.querySelector("[data-slot=markdown] .katex"))).toBe(true);
+						expect(Boolean(root.querySelector("[data-slot=md-mermaid-block] svg"))).toBe(true);
 						if (highlighted.engine === "shiki") {
 							expect(
 								root.querySelectorAll("[data-slot=code-viewer] code [style]").length,
@@ -2529,7 +2529,7 @@ describe("@hudson/elements — R5 Chromium Review Regressions (P1-1..P2-3)", () 
 			host.innerHTML = clean;
 			const mountedSvg = host.querySelector("svg");
 			expect(mountedSvg).not.toBeNull();
-			expect(mountedSvg?.querySelector("foreignObject")).toBeNull();
+			expect(Boolean(mountedSvg?.querySelector("foreignObject"))).toBe(false);
 			expect(mountedSvg?.textContent ?? "").not.toContain("Alpha");
 			expect(mountedSvg?.textContent ?? "").toContain("Beta");
 

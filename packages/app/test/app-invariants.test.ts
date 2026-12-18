@@ -629,7 +629,7 @@ describe("@hudson/app — Ring 5 Wave 5C End-to-End Invariants", () => {
 			]) {
 				await Effect.runPromise(mounted.controller.navigate(route));
 				await flushMicrotasks();
-				expect(container.querySelector('[data-slot="hudson-main"]')).not.toBeNull();
+				expect(Boolean(container.querySelector('[data-slot="hudson-main"]'))).toBe(true);
 			}
 
 			await Effect.runPromise(mounted.controller.navigate("/t/one"));
@@ -639,11 +639,11 @@ describe("@hudson/app — Ring 5 Wave 5C End-to-End Invariants", () => {
 			);
 			await flushMicrotasks();
 
-			expect(doc.querySelector('[data-slot="desktop-settings-modal-body"]')).not.toBeNull();
+			expect(Boolean(doc.querySelector('[data-slot="desktop-settings-modal-body"]'))).toBe(true);
 			expect(
 				container.querySelector('[data-slot="hudson-main"]')?.getAttribute("data-route-pathname"),
 			).toBe("/t/one");
-			expect(doc.querySelector('[data-slot="settings-host-required"]')).not.toBeNull();
+			expect(Boolean(doc.querySelector('[data-slot="settings-host-required"]'))).toBe(true);
 
 			for (const slug of SETTINGS_SCREEN_IDS) {
 				await Effect.runPromise(mounted.controller.openSettings(slug));
@@ -1372,7 +1372,7 @@ describe("@hudson/app — Ring 5 Wave 5C End-to-End Invariants", () => {
 					await settle();
 					findButtonByText(container, "Open room").click();
 					await settle();
-					expect(container.querySelector('[data-slot="pair-error"]')).not.toBeNull();
+					expect(Boolean(container.querySelector('[data-slot="pair-error"]'))).toBe(true);
 					expect((await readOutbox()).length).toBe(countBeforeBadPair);
 					if (pairInput !== null) {
 						pairInput.value = "https://studio.example/t/thr_1#room=nonce";
@@ -1476,7 +1476,9 @@ describe("@hudson/app — Ring 5 Wave 5C End-to-End Invariants", () => {
 					expect(win.location.pathname).toBe("/settings/general");
 					expect(mounted.controller.getState().history.settingsOpen).toBe(true);
 					expect(mounted.controller.getState().history.background.parsed.pathname).toBe("/t/one");
-					expect(doc.querySelector('[data-slot="desktop-settings-modal-body"]')).not.toBeNull();
+					expect(Boolean(doc.querySelector('[data-slot="desktop-settings-modal-body"]'))).toBe(
+						true,
+					);
 
 					doc.dispatchEvent(
 						new win.KeyboardEvent("keydown", {
@@ -1613,8 +1615,10 @@ describe("@hudson/app — Ring 5 Wave 5C End-to-End Invariants", () => {
 				await Effect.runPromise(mounted.controller.whenIdle());
 				await flushMicrotasks();
 
-				expect(container.querySelector('[data-slot="mcp-app-inline-anchor"]')).not.toBeNull();
-				expect(container.querySelector('[data-slot="inline-viewer-slot-anchor"]')).not.toBeNull();
+				expect(Boolean(container.querySelector('[data-slot="mcp-app-inline-anchor"]'))).toBe(true);
+				expect(Boolean(container.querySelector('[data-slot="inline-viewer-slot-anchor"]'))).toBe(
+					true,
+				);
 
 				const initialIframe = mcpCtrl.iframe;
 				const initialIframeParent = initialIframe.parentElement;
@@ -1884,11 +1888,11 @@ describe("@hudson/app — Ring 5 Wave 5C End-to-End Invariants", () => {
 
 				await Effect.runPromise(mounted.controller.navigate("/h/%"));
 				await flushMicrotasks();
-				expect(container.querySelector('[data-slot="hudson-main"]')).not.toBeNull();
+				expect(Boolean(container.querySelector('[data-slot="hudson-main"]'))).toBe(true);
 
 				await Effect.runPromise(mounted.controller.navigate("/h/%/t/one"));
 				await flushMicrotasks();
-				expect(container.querySelector('[data-slot="hudson-main"]')).not.toBeNull();
+				expect(Boolean(container.querySelector('[data-slot="hudson-main"]'))).toBe(true);
 
 				await Effect.runPromise(mounted.dispose());
 			},
@@ -3095,7 +3099,7 @@ describe("@hudson/app — dock panels", () => {
 					) {
 						await new Promise((r) => setTimeout(r, 20));
 					}
-					expect(container.querySelector('[data-slot="artifact-viewer"]')).not.toBeNull();
+					expect(Boolean(container.querySelector('[data-slot="artifact-viewer"]'))).toBe(true);
 					expect(container.textContent ?? "").not.toContain("The stored page is not HTML text.");
 					const pdfLoaded = await loadBody(hostId, pdfHash);
 					expect(pdfLoaded).toBeInstanceOf(Uint8Array);
@@ -3694,7 +3698,7 @@ describe("@hudson/app — dock panels", () => {
 						});
 						await flushMicrotasks(10);
 						expect(notifyCount).toBe(0);
-						expect(container.querySelector('[data-slot="jump-to-latest"]')).toBeNull();
+						expect(Boolean(container.querySelector('[data-slot="jump-to-latest"]'))).toBe(false);
 
 						mounted.controller.updateScroller(threadId, {
 							kind: "scroll",
@@ -3702,7 +3706,7 @@ describe("@hudson/app — dock panels", () => {
 						});
 						await flushMicrotasks(10);
 						expect(notifyCount).toBe(1);
-						expect(container.querySelector('[data-slot="jump-to-latest"]')).not.toBeNull();
+						expect(Boolean(container.querySelector('[data-slot="jump-to-latest"]'))).toBe(true);
 					} finally {
 						unsubscribe();
 					}
@@ -4127,22 +4131,26 @@ describe("@hudson/app — dock panels", () => {
 					const disposeExtrasA = appA.controller.setRoomExtrasRenderer(extrasRenderer);
 					await flushMicrotasks();
 
-					expect(containerA.querySelector('[data-slot="host-screen"]')).not.toBeNull();
+					expect(Boolean(containerA.querySelector('[data-slot="host-screen"]'))).toBe(true);
 					expect(containerA.querySelector('[data-slot="host-fleet"]')?.textContent).toBe(
 						"Live host fleet A",
 					);
-					expect(containerA.querySelector('[data-slot="hosts-screen"]')).toBeNull();
-					expect(containerA.querySelector('[data-slot="host-screen-loading"]')).toBeNull();
+					expect(Boolean(containerA.querySelector('[data-slot="hosts-screen"]'))).toBe(false);
+					expect(Boolean(containerA.querySelector('[data-slot="host-screen-loading"]'))).toBe(
+						false,
+					);
 
-					expect(containerB.querySelector('[data-slot="hosts-screen"]')).not.toBeNull();
-					expect(containerB.querySelector('[data-slot="host-screen"]')).toBeNull();
-					expect(containerB.querySelector('[data-slot="host-screen-loading"]')).toBeNull();
+					expect(Boolean(containerB.querySelector('[data-slot="hosts-screen"]'))).toBe(true);
+					expect(Boolean(containerB.querySelector('[data-slot="host-screen"]'))).toBe(false);
+					expect(Boolean(containerB.querySelector('[data-slot="host-screen-loading"]'))).toBe(
+						false,
+					);
 
 					await Effect.runPromise(appA.controller.openSettings("account"));
 					await Effect.runPromise(appB.controller.openSettings("account"));
 					await flushMicrotasks();
-					expect(containerA.querySelector('[data-slot="live-account"]')).not.toBeNull();
-					expect(containerB.querySelector('[data-slot="live-account"]')).toBeNull();
+					expect(Boolean(containerA.querySelector('[data-slot="live-account"]'))).toBe(true);
+					expect(Boolean(containerB.querySelector('[data-slot="live-account"]'))).toBe(false);
 
 					await Effect.runPromise(appA.controller.closeSettings());
 					await Effect.runPromise(appB.controller.closeSettings());
@@ -4152,7 +4160,7 @@ describe("@hudson/app — dock panels", () => {
 					expect(containerA.querySelector('[data-slot="room-extras"]')?.textContent).toBe(
 						"Live room extras A",
 					);
-					expect(containerB.querySelector('[data-slot="room-extras"]')).toBeNull();
+					expect(Boolean(containerB.querySelector('[data-slot="room-extras"]'))).toBe(false);
 
 					const ssrHosts = await Effect.runPromise(renderHudsonAppSsr({ initialHref: "/hosts" }));
 					expect(ssrHosts.html).toContain('data-b1-placeholder="true"');
@@ -4472,7 +4480,7 @@ describe("@hudson/app — dock panels", () => {
 					await new Promise((resolve) => setTimeout(resolve, 25));
 					await flushMicrotasks(15);
 					expect(counts.watchesA).toBe(1);
-					expect(containerA.querySelector('[data-slot="watches-drawer"]')).not.toBeNull();
+					expect(Boolean(containerA.querySelector('[data-slot="watches-drawer"]'))).toBe(true);
 
 					const signInInsideA = containerA.querySelector<HTMLElement>(
 						'[data-openai-action="signin"]',
@@ -4811,11 +4819,13 @@ describe("@hudson/app — dock panels", () => {
 						await flushMicrotasks(25);
 						await new Promise((resolve) => setTimeout(resolve, 25));
 						await flushMicrotasks(15);
-						expect(container.querySelector(`[data-hire-notice-card="${noticeId}"]`)).toBeNull();
+						expect(Boolean(container.querySelector(`[data-hire-notice-card="${noticeId}"]`))).toBe(
+							false,
+						);
 						expect(
 							container.querySelector(`[data-guard-suggestion-card="${suggestionPreauth.id}"]`),
 						).toBeNull();
-						expect(container.querySelector('[data-slot="room-inline-alert"]')).toBeNull();
+						expect(Boolean(container.querySelector('[data-slot="room-inline-alert"]'))).toBe(false);
 					} finally {
 						publicRelease();
 						await Effect.runPromise(Scope.close(publicScope, Exit.void));
@@ -5212,7 +5222,9 @@ describe("@hudson/app — dock panels", () => {
 							await new Promise((resolve) => setTimeout(resolve, 25));
 							await flushMicrotasks(15);
 							expect(mounted.controller.getState().workspace.project.preauthCards).toBeUndefined();
-							expect(container.querySelector(`[data-hire-notice-card="${noticeId}"]`)).toBeNull();
+							expect(
+								Boolean(container.querySelector(`[data-hire-notice-card="${noticeId}"]`)),
+							).toBe(false);
 						} finally {
 							release();
 						}
