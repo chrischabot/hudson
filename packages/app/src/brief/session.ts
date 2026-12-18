@@ -57,6 +57,7 @@ export function attachBrief(host: {
 	const kept = new Map<string, Kept>();
 	let shown: string | null = null;
 	let ticket = 0;
+	let focusRequest = 0;
 
 	const screen = () => doc.querySelector<HTMLElement>('[data-slot="inbox-screen"]');
 	const focused = () =>
@@ -74,9 +75,13 @@ export function attachBrief(host: {
 		const oldest = kept.keys().next().value;
 		if (kept.size > KEPT && oldest !== undefined) kept.delete(oldest);
 	};
-	const settle = (top: number | null, focus: string | null) =>
+	const settle = (top: number | null, focus: string | null) => {
+		const request = ++focusRequest;
+		const previous = doc.activeElement;
 		win.requestAnimationFrame(() =>
 			win.requestAnimationFrame(() => {
+				if (request !== focusRequest) return;
+				if (doc.activeElement !== previous && doc.activeElement !== doc.body) return;
 				const target =
 					focus === null
 						? null
@@ -88,6 +93,7 @@ export function attachBrief(host: {
 				});
 			}),
 		);
+	};
 
 	const draftId = (placeId: string) => `place:${placeId}`;
 	const writeForm = (brief: BriefView, owner: BriefView["owner"]) => {
@@ -172,6 +178,7 @@ export function attachBrief(host: {
 	const follow = (address: BriefAddress | null) => {
 		const next = address === null ? null : briefHref(address);
 		if (next === shown) return;
+		focusRequest += 1;
 		keep();
 		shown = next;
 		if (address === null) {

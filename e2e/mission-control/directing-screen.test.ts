@@ -21,7 +21,7 @@ test("MC51 J76 J77 the owner changes the goal of one cottage from the screen, ta
 	const { page } = await chromeRoom(clean, host, PROJECTS.fieldnotes.manager);
 	await page.setViewportSize({ width: 1632, height: 1020 });
 	const at = new URL(`/needs-you?brief=${studioScope}&place=${placeId}`, page.url()).href;
-	await page.goto(at);
+	await page.goto(at, { waitUntil: "domcontentloaded" });
 	const place = page.getByRole("article", { name: "The healer’s cottage" });
 	const focused = () =>
 		page.evaluate(() => {
@@ -31,7 +31,17 @@ test("MC51 J76 J77 the owner changes the goal of one cottage from the screen, ta
 	const nowOn = (name: string) =>
 		until(async () => ((await focused()) === name ? true : undefined), 20_000);
 
-	await place.getByRole("button", { name: "Change the goal" }).focus();
+	await page.waitForFunction(() => {
+		const change = document.querySelector<HTMLButtonElement>('button[data-brief-id="direct"]');
+		if (!change) return false;
+		change.focus();
+		return true;
+	});
+	await page.evaluate(
+		() =>
+			new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))),
+	);
+	expect(await focused()).toBe("Change the goal");
 	await page.keyboard.press("Enter");
 	await nowOn("Goal");
 	const goal = place.getByRole("textbox", { name: "Goal" });

@@ -2923,7 +2923,7 @@ describe("@hudson/elements — R5 Chromium Review Regressions (P1-1..P2-3)", () 
 	});
 
 	test("GAP-018: HtmlRenderFrameMount toggles inline -> external src -> same inline html and cancels pending srcdoc", async () => {
-		await withHappyDomAsync(async (_win, doc) => {
+		await withHappyDomAsync(async (win, doc) => {
 			const root = doc.createElement("div");
 			doc.body.appendChild(root);
 
@@ -2971,9 +2971,24 @@ describe("@hudson/elements — R5 Chromium Review Regressions (P1-1..P2-3)", () 
 				Effect.scoped(
 					Effect.gen(function* () {
 						yield* BrowserHost.mountEffect(ToggleFrameHost, {}, root);
-						yield* Effect.promise(() => flushMicrotasks(12));
-
 						const iframe = () => root.querySelector('[data-slot="html-render-iframe"]');
+						const inlineReady = Effect.callback<void>((resume) => {
+							const check = () => {
+								if (!iframe()?.getAttribute("srcdoc")?.includes("<h1>SameHtml</h1>")) return;
+								observer.disconnect();
+								resume(Effect.void);
+							};
+							const observer = new win.MutationObserver(check);
+							observer.observe(win.document.body, {
+								subtree: true,
+								childList: true,
+								attributeFilter: ["srcdoc"],
+								attributes: true,
+							});
+							check();
+							return Effect.sync(() => observer.disconnect());
+						}).pipe(Effect.timeout("5 seconds"));
+						yield* inlineReady;
 						const inlineBtn = root.querySelector("#mode-inline") as HTMLButtonElement | null;
 						const externalBtn = root.querySelector("#mode-external") as HTMLButtonElement | null;
 						const rapidBtn = root.querySelector("#mode-rapid") as HTMLButtonElement | null;
@@ -2989,7 +3004,7 @@ describe("@hudson/elements — R5 Chromium Review Regressions (P1-1..P2-3)", () 
 						expect(iframe()?.hasAttribute("srcdoc")).toBe(false);
 
 						inlineBtn?.click();
-						yield* Effect.promise(() => flushMicrotasks(12));
+						yield* inlineReady;
 						expect(iframe()?.getAttribute("sandbox")).toBe("");
 						expect(iframe()?.getAttribute("srcdoc") ?? "").toContain("<h1>SameHtml</h1>");
 
