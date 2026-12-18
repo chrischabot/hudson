@@ -12,7 +12,7 @@ import {
 	verificationOwner,
 } from "./verification-owner.ts";
 
-const model = process.env.HUDSON_LIVE_AGENT_MODEL?.trim() || "gpt-5.2-pro";
+let model = process.env.HUDSON_LIVE_AGENT_MODEL?.trim() ?? "";
 const cases = [
 	"files",
 	"edit",
@@ -118,7 +118,10 @@ async function exercise(owner: Owner, profileId: string, name: string) {
 			}
 			active = false;
 			durations.push(Math.round(performance.now() - start));
-			if (asRow(end.payload).outcome !== "done") fail("The turn failed or was interrupted.");
+			if (asRow(end.payload).outcome !== "done") {
+				const { outcome, errorCode, code, message } = asRow(end.payload);
+				fail(`The turn ended as ${JSON.stringify({ outcome, errorCode, code, message })}.`);
+			}
 			const assistants = events.filter((e) => e.kind === "assistant").map((e) => asRow(e.payload));
 			if (!assistants.length || !assistants.every((a) => a.modelId === model))
 				fail(`The native agent did not use ${model} throughout.`);
@@ -507,6 +510,8 @@ async function verify() {
 		fail("The selected ChatGPT plan is not ready for live inference.");
 	const profileId = chosen.profileId;
 	const catalog = await owner.call("inference.models.list", { profileId });
+	const roles = array((await owner.call("inference.policy.get")).roles);
+	model ||= String(asRow(roles.find(({ role }) => role === "conversation")?.model).slug);
 	if (catalog.status !== "live" || !array(catalog.models).some((entry) => entry.slug === model))
 		fail(`${model} is unavailable in the current model catalogue.`);
 	if (

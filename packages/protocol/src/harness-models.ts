@@ -108,6 +108,17 @@ export function newestFamily<T>(
 	return latest?.model;
 }
 
+// invariant(mission-control-10): an account that offers only models released after this build still gets an answer. Providers list the most capable first. An account with any familiar model keeps the rule that nothing stands in for a missing one.
+export function unfamiliarModel<T extends { readonly slug: string }>(
+	available: readonly T[],
+	cheapest = false,
+): T | undefined {
+	const known: readonly string[] = MODEL_FAMILIES;
+	if (available.some(({ slug }) => known.includes(parseModelVersion(slug)?.family ?? "")))
+		return undefined;
+	return cheapest ? available.at(-1) : available[0];
+}
+
 export function modelFamilyClass(slug: string): ModelClass {
 	return costClassForFamily(parseModelVersion(slug)?.family);
 }
@@ -146,7 +157,7 @@ export function resolveSelectedModel<T extends { readonly slug: string }>(
 			if (vision) return vision;
 		}
 	}
-	return undefined;
+	return allow_fallback ? unfamiliarModel(available, wanted === "utility") : undefined;
 }
 
 export function resolveClass<T extends { readonly slug: string }>(

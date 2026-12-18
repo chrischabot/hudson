@@ -38,3 +38,27 @@ test("the native agent requests GPT-5.2 Pro by default and respects a thread's e
 		});
 	}
 }, 45000);
+
+test("a new chat works on an account that offers only models Hudson has never heard of", async () => {
+	const { requests, endpoint } = startResponses(
+		() => "Ready.",
+		["gpt-9.1-nova", "gpt-9-nova", "gpt-9-echo", "gpt-8-spark"],
+	);
+	await using clean = new AsyncDisposableStack();
+	clean.defer(() => endpoint.stop(true));
+	const host = await startHost(endpoint.url.origin);
+	clean.defer(() => host.stop());
+	const threadId = "thr_01J9MANT000000000000000930";
+	const text = "Which model answers a new chat?";
+	await host.call("thread.create", {
+		threadId,
+		title: "New models",
+		inferenceProfileId: "prof_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+	});
+	await host.call("thread.submit", { threadId, text });
+	const asked = await until(async () => requests.find((raw) => raw.includes(text)));
+	expect(JSON.parse(asked)).toMatchObject({
+		model: "gpt-9.1-nova",
+		reasoning: { effort: "medium" },
+	});
+}, 45000);

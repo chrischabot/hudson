@@ -6,6 +6,7 @@ import {
 	parseModelVersion,
 	THINKING_LEVELS,
 	type ThinkingLevel,
+	unfamiliarModel,
 } from "@hudson/protocol/harness-models";
 import { InferenceProfileId } from "@hudson/protocol/ids";
 import {
@@ -158,6 +159,7 @@ export function makeModelPolicy(
 		policies.map((policy) => policy.roles?.[role]?.model).find(Boolean) ??
 		(
 			newestFamily(models, ROLE_DEFAULTS[role].family, (model) => model.slug) ??
+			unfamiliarModel(models) ??
 			newestFamily(NATIVE_OPENAI_MODELS, ROLE_DEFAULTS[role].family, (model) => model.slug)
 		)?.slug;
 
