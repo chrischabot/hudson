@@ -21,6 +21,15 @@ import { type Folder, folderIndex, verifyFolder } from "./folder.ts";
 import { Investigators } from "./investigators.ts";
 import { type ProjectAccess, projectIndex, verifyProject } from "./project.ts";
 
+export const Question = Schema.Struct({
+	question: Schema.NonEmptyString.check(Schema.isMaxLength(1024), Schema.isPattern(/\S/u)),
+	source: Schema.Literals(["project", "folder", "both"]),
+	diagram: Schema.Boolean,
+	terms: Schema.optionalKey(
+		Schema.Array(Schema.NonEmptyString.check(Schema.isMaxLength(72))).check(Schema.isMaxLength(5)),
+	),
+});
+
 export interface InvestigationAccess {
 	readonly host: DesktopHostBridge;
 	readonly project?: ProjectAccess;
@@ -113,10 +122,15 @@ export class Investigation {
 			});
 	}
 
-	async run(question: string) {
+	async run({ question, source, diagram, terms = [] }: typeof Question.Type) {
 		const { signal, team } = this;
-		const { host, project, folder } = this.access;
-		if (privateBoardText(question)) throw new BoardFault("Remove credentials from the question.");
+		const { host } = this.access;
+		const project = source === "folder" ? undefined : this.access.project;
+		const folder = source === "project" ? undefined : this.access.folder;
+		if ((source !== "folder" && !project) || (source !== "project" && !folder))
+			throw new BoardFault("Choose only sources the user shared.");
+		if (privateBoardText(question) || terms.some(privateBoardText))
+			throw new BoardFault("Remove credentials from the question.");
 		this.question = question;
 		const progress = (message: string) => {
 			signal.throwIfAborted();
@@ -125,8 +139,8 @@ export class Investigation {
 		let peer: ReturnType<typeof launch> | undefined;
 		try {
 			progress("Checking sources…");
+			const files = folder ? folderIndex(folder, signal).catch(() => undefined) : undefined;
 			const home = project ? await projectIndex(host, project, signal) : undefined;
-			if (folder) await verifyFolder(folder);
 			const sources: InvestigationStart["sources"][number][] = [];
 			if (home) sources.push("project");
 			if (folder) sources.push("folder");
@@ -138,28 +152,33 @@ export class Investigation {
 			peer = launch(host, this.pipe.cwd, signal);
 			const dispatch = await peer.exchange(start, InvestigationDispatch);
 			if (dispatch.brief !== question) throw unavailable();
-			progress("Orchestrator planning…");
-			const plan = await team.plan(dispatch.brief, sources);
-			const { workers } = await peer.exchange(plan, InvestigationLaunch);
+			const assignments = sources.map((source) => ({ source, task: dispatch.brief }));
+			const { workers } = await peer.exchange({ assignments }, InvestigationLaunch);
+			if (
+				workers.length !== assignments.length ||
+				workers.some((w, i) => w.source !== assignments[i]?.source || w.task !== dispatch.brief)
+			)
+				throw unavailable();
 			progress(workers.length === 1 ? "One worker investigating…" : "Two workers investigating…");
-			const files =
-				folder && workers.some((w) => w.source === "folder")
-					? folderIndex(folder, signal).catch(() => undefined)
-					: undefined;
-			const reports: BoardReport[] = await Promise.all(
+			const contributions = await Promise.all(
 				workers.map(async (assignment) => {
 					const index = assignment.source === "project" ? home?.index : await files;
 					signal.throwIfAborted();
 					if (!index)
 						return {
-							...assignment,
-							summary: "No readable files were found in the chosen folder.",
-							outcome: "failed" as const,
-							citations: [],
+							report: {
+								source: assignment.source,
+								threadId: assignment.threadId,
+								task: assignment.task,
+								summary: "No readable files were found in the chosen folder.",
+								outcome: "failed" as const,
+								citations: [],
+							},
 						};
-					return team.work(assignment, index);
+					return team.work(assignment, index, terms, diagram && workers.length === 1);
 				}),
 			);
+			const reports: BoardReport[] = contributions.map(({ report }) => report);
 			const submitted = reports.map(({ threadId, summary, outcome, citations }) => ({
 				threadId,
 				summary,
@@ -168,13 +187,18 @@ export class Investigation {
 			}));
 			const wake = await peer.exchange({ reports: submitted }, InvestigationWake);
 			progress("Orchestrator checking evidence…");
-			const summary = await team.reconcile(wake, reports);
-			const settlement = await peer.exchange(summary, InvestigationSettlement);
+			const answer = await team.reconcile(
+				question,
+				wake,
+				reports,
+				diagram && reports.every((r) => r.outcome === "succeeded"),
+			);
+			const settlement = await peer.exchange({ summary: answer.summary }, InvestigationSettlement);
 			if (
 				!(await peer.done) ||
 				settlement.missionId !== dispatch.missionId ||
 				settlement.receipts.length !== reports.length ||
-				settlement.summary !== summary.summary ||
+				settlement.summary !== answer.summary ||
 				!submitted.every((r) =>
 					settlement.receipts.some(
 						(receipt) =>
@@ -196,7 +220,7 @@ export class Investigation {
 				reports,
 			};
 			this.notify(result);
-			return result;
+			return { result, path: contributions.length === 1 ? contributions[0]?.path : answer.path };
 		} catch (e) {
 			const stopped = this.controller.signal.aborted;
 			const message = stopped

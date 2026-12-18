@@ -2,6 +2,7 @@ import { type BoardCitation, privateBoardText } from "@hudson/platform/whiteboar
 import { toToolJsonSchema } from "@hudson/protocol/schema";
 import * as Schema from "effect/Schema";
 import { BoardFault } from "./document.ts";
+import { openingSearch } from "./opening.ts";
 
 export interface SourceIndex {
 	readonly paths: readonly string[];
@@ -84,6 +85,36 @@ export class Evidence {
 		const citation = { location, excerpt };
 		this.seen.set(evidenceId, citation);
 		return { evidenceId, ...citation };
+	}
+
+	async initial(question: string, hints: readonly string[]) {
+		const search = openingSearch(question, hints);
+		const paths = search.paths(this.index.paths);
+		const scanned = [];
+		for (let i = 0; i < paths.length; i += 4) {
+			this.signal.throwIfAborted();
+			const group = await Promise.all(
+				paths.slice(i, i + 4).map(async ({ path, rank }) => {
+					const text = await this.load(path).catch(() => undefined);
+					return text ? [search.scan(path, rank, text)] : [];
+				}),
+			);
+			scanned.push(...group.flat());
+		}
+		await this.index.verify();
+		this.signal.throwIfAborted();
+		const matches = scanned.flatMap(search.excerpts);
+		const initial = [];
+		let remaining = 4200;
+		for (const { path, first, excerpt } of matches.sort((a, b) => b.rank - a.rank)) {
+			if (!excerpt || privateBoardText(excerpt) || excerpt.length + path.length > remaining)
+				continue;
+			initial.push(this.cite(path, first, excerpt));
+			remaining -= path.length + excerpt.length;
+			if (initial.length === 5) break;
+		}
+		this.sent += JSON.stringify(initial).length;
+		return initial;
 	}
 
 	private async lookup(name: string, args: unknown) {

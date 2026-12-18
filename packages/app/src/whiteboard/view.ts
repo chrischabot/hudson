@@ -361,11 +361,7 @@ function status<Msg>(h: Html.H<Msg>, m: BoardModel) {
 		h.span
 			.attr("role", "status")
 			.children(
-				pending || !count
-					? current.message
-					: current.status === "partial"
-						? "Partial answer"
-						: "Investigation complete",
+				current.status === "partial" ? `Partial answer · ${current.message}` : current.message,
 			),
 		pending
 			? button(h, "stop-inquiry", "Stop investigation", "stop", { text: true })
@@ -476,7 +472,9 @@ function conversation<Msg>(h: Html.H<Msg>, m: BoardModel) {
 		Number(m.shareBrief) +
 		Number(m.shareProject) +
 		Number(Boolean(m.folder));
-	return h.footer.class("wb-footer").children(
+	const footer = h.footer.key("conversation");
+	const controls = h.div.key("controls");
+	return footer.class("wb-footer").children(
 		status(h, m),
 		caption && busy
 			? h.div
@@ -486,7 +484,7 @@ function conversation<Msg>(h: Html.H<Msg>, m: BoardModel) {
 						h.span.children(caption.length > 185 ? `…${caption.slice(-182)}` : caption),
 					)
 			: null,
-		h.div.class("wb-call").children(
+		controls.class("wb-call").children(
 			button(h, "sources", sharedCount ? `Context (${sharedCount})` : "Context", "file", {
 				text: true,
 				pressed: m.panel === "sources",

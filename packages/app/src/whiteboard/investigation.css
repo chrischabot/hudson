@@ -1,3 +1,6 @@
+.wb-investigation > button {
+	flex: none;
+}
 .wb-project-access {
 	border-block: 1px solid var(--line);
 	padding-block: 15px;
@@ -34,7 +37,13 @@
 	background: var(--base);
 }
 .wb-investigation > span {
+	display: -webkit-box;
+	overflow: hidden;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
 	overflow-wrap: anywhere;
+	max-width: 86ch;
+	line-height: 1.45;
 }
 .wb-investigation [data-wb="evidence"] {
 	color: var(--focus);

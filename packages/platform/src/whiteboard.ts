@@ -43,13 +43,20 @@ export type BoardFigure = typeof figure.Type;
 
 const remove = Schema.Struct({ kind: Schema.Literal("remove"), id: key });
 const focus = Schema.Struct({ kind: Schema.Literal("focus"), id: Schema.NullOr(key) });
-const operation = Schema.Union([note, arrow, line, remove, focus]);
-export type BoardOperation = typeof operation.Type;
-export const BoardEdit = Schema.Struct({
-	revision,
-	changes: Schema.Array(operation).check(Schema.isMinLength(1), Schema.isMaxLength(48)),
-});
+const edit = <A extends Schema.Top>(link: A) =>
+	Schema.Struct({
+		revision,
+		changes: Schema.Array(Schema.Union([note, link, line, remove, focus])).check(
+			Schema.isMinLength(1),
+			Schema.isMaxLength(48),
+		),
+	});
+export const BoardEdit = edit(arrow);
 export type BoardEdit = typeof BoardEdit.Type;
+export type BoardOperation = BoardEdit["changes"][number];
+export const BoardVoiceEdit = edit(
+	Schema.Struct({ ...arrow.fields, color: Schema.optionalKey(color) }),
+);
 export const BoardDocument = Schema.Struct({
 	revision,
 	figures: Schema.Array(figure).check(Schema.isMaxLength(160)),
@@ -103,12 +110,12 @@ export const WhiteboardRequest = Schema.Union([
 	Schema.Struct({ ...binding, op: Schema.Literals(["sources", "chooseFolder", "forgetFolder"]) }),
 	Schema.Struct({
 		...call,
-		op: Schema.Literal("start"),
-		sdp,
+		op: Schema.Literal("prepare"),
 		context,
 		project: Schema.optionalKey(session),
 		folder: Schema.optionalKey(session),
 	}),
+	Schema.Struct({ ...call, op: Schema.Literal("start"), sdp }),
 	Schema.Struct({ ...call, op: Schema.Literal("ask"), text: nonempty(2000) }),
 	Schema.Struct({ ...call, op: Schema.Literals(["stop", "interrupt", "heartbeat"]) }),
 ]);

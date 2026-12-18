@@ -8,7 +8,7 @@ You can draw and save offline. Double-click empty space to make a note. Pick the
 
 1. Sign in to the local Codex CLI with ChatGPT. Voice needs a compatible Codex app-server with realtime voice and reasoning model access. Hudson uses the default reasoning model offered by your Codex account and lets Codex select its realtime voice model. To select specific supported models, set `HUDSON_WHITEBOARD_MODEL` and `HUDSON_WHITEBOARD_VOICE_MODEL` before opening Hudson.
 2. Choose **Context** if you want to include recent messages, a project brief or a few text files. Review the material before sharing.
-3. Choose **Start voice** and grant microphone access. Try “Draw a browser and a server. Show me where the request starts.”
+3. Choose **Start voice**. Hudson checks the Codex sign-in, included usage and reasoning model before asking for the microphone. Grant microphone access to connect. Try “Draw a browser and a server. Show me where the request starts.”
 4. Select the arrow and ask “Why do we need this step? Show me what changes if we add a cache.” Speak over the reply to interrupt. You can also mute your microphone and type a question during the call.
 5. Use **Undo** to take back a drawing, including a change by Hudson. **End call** releases the microphone and leaves the drawing open.
 
@@ -23,11 +23,15 @@ Open **Whiteboard** in a local project conversation, then choose **Context** bef
 
 You can choose either source or both. Choose **Start voice** and try “Compare what we promised about checkout expiry with what the code enforces. Draw the gap.” To ask in writing, mute the microphone and use **Ask Hudson**.
 
-Hudson starts a private investigation. An orchestrator assigns one or two workers to read the approved sources and compares their findings. A worker can list paths, search text and read excerpts. It cannot run commands, edit project files, dispatch more work or draw. Hudson uses the same mission dispatch, assignment, wait and settlement operations as project work in a temporary project store. It leaves ongoing assignments and the real project queue alone.
+Hudson starts a private investigation. The voice agent chooses the relevant sources from those you shared. When a question needs both, a project worker and a folder worker look in parallel. Hudson gives each worker up to five matching excerpts to start with. A worker can list paths, search text and read more excerpts if it needs them. It cannot run commands, edit project files, dispatch more work or draw. Hudson uses the same mission dispatch, assignment, wait and settlement operations as project work in a temporary project store. It leaves ongoing assignments and the real project queue alone.
+
+The answer appears beside **Findings** as soon as Hudson checks the worker receipts. When you ask for a simple comparison or sequence on an empty board, the labels can come back with the answer. A single worker can supply them with its cited finding. For two sources, the orchestrator compares the reports and supplies the labels. Hudson draws the diagram in one undoable edit. For more complex diagrams or a board with existing work, the voice agent can use the drawing tools after the lookup.
+
+For a simple diagram, Hudson sends the checked sentence straight to Codex voice as soon as the drawing is ready. The voice may paraphrase or round numbers. Check **Findings** for the exact answer and sources. Project calls need a Codex version that supports client-managed voice replies. If speech fails, the board stays open.
 
 Open **Findings** to see what each worker found. Expand a location to inspect the actual excerpt. For code, the numbers refer to lines in the file at the time of the read. For project records, they refer to the lines in Hudson's text view. These excerpts establish what was read. Check the reasoning against them, especially when a decision, a report and a checkout disagree. A checkout alone cannot establish what is deployed.
 
-Try “What would that mean for someone returning a minute later?” Hudson can reuse the last finding in this call. Say “Check again” for a fresh lookup. Speak over Hudson, edit the diagram or choose **Stop investigation** to interrupt. The most recent eight investigations stay in memory until you close the board. Ending the call clears project and folder access.
+Try “What would that mean for someone returning a minute later?” Hudson can use the last finding in this call to point at the diagram or add a connected note without running the workers again. If you change the board or select something, Hudson needs to read the current drawing before editing it. Say “Check again” for a fresh lookup. Speak over Hudson, edit the diagram or choose **Stop investigation** to interrupt. The most recent eight investigations stay in memory until you close the board. Ending the call clears project and folder access.
 
 ### Scope and limits
 

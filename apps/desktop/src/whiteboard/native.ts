@@ -129,7 +129,7 @@ export function makeWhiteboard(ctx: DesktopNativeContext) {
 						return fail("End the call before changing project access.");
 					room.folder = undefined;
 					return { ok: true };
-				case "start": {
+				case "prepare": {
 					if (
 						room.picking ||
 						(q.folder && room.folder?.source.ticket !== q.folder) ||
@@ -161,20 +161,20 @@ export function makeWhiteboard(ctx: DesktopNativeContext) {
 					room.call = call;
 					room.folder = undefined;
 					room.project = undefined;
-					try {
-						const sdp = await call.start(q.sdp);
-						if (rooms.get(key) !== room || room.call !== call) return fail(expired);
-						return { ok: true, sdp };
-					} catch (e) {
-						call.stop();
-						throw e;
-					}
+					await call.prepare();
+					if (rooms.get(key) !== room || room.call !== call) return fail(expired);
+					return { ok: true };
 				}
 				default: {
 					const call = room.call;
 					if (!call || call.id !== q.call)
 						return q.op === "stop" ? { ok: true } : fail("The voice call has ended.");
 					switch (q.op) {
+						case "start": {
+							const sdp = await call.start(q.sdp);
+							if (rooms.get(key) !== room || room.call !== call) return fail(expired);
+							return { ok: true, sdp };
+						}
 						case "ask":
 							await call.ask(q.text);
 							break;

@@ -10,10 +10,10 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import type { Page } from "playwright";
 import { executive } from "../executive/driver/executive.ts";
 import { until } from "../executive/driver/host.ts";
 import { installFront, projectId } from "../executive/driver/mission.ts";
+import { joinAudio, virtualAudio } from "./fixtures/whiteboard-peer.ts";
 import { prepareIsolatedDesktopEnv } from "./isolated-desktop.ts";
 
 const fixture = new URL("./fixtures/whiteboard-codex.ts", import.meta.url).pathname;
@@ -42,8 +42,7 @@ async function room(
 	const mode = (value: string) => writeFileSync(join(root, "mode"), value);
 	mode("allowed");
 	const { app, page } = await env.launch([
-		"--use-fake-device-for-media-stream",
-		"--mute-audio",
+		...virtualAudio,
 		...(project ? [`--owner-room=${opened.url}`] : []),
 	]);
 	await page.waitForURL(/^http:\/\/127\.0\.0\.1:/u);
@@ -92,47 +91,6 @@ async function room(
 	};
 }
 
-async function joinAudio(page: Page, root: string) {
-	const offer = await until(async () =>
-		existsSync(join(root, "offer"))
-			? readFileSync(join(root, "offer"), "utf8") || undefined
-			: undefined,
-	);
-	const answer = await page.evaluate(async (sdp) => {
-		const peer = new RTCPeerConnection({ iceServers: [] });
-		const ctx = new AudioContext();
-		const sink = ctx.createMediaStreamDestination();
-		const source = ctx.createOscillator();
-		source.connect(sink);
-		source.start();
-		peer.onconnectionstatechange = () => {
-			if (["closed", "failed", "disconnected"].includes(peer.connectionState)) {
-				source.stop();
-				void ctx.close();
-				peer.close();
-			}
-		};
-		peer.ondatachannel = (e) => {
-			e.channel.onclose = () => peer.close();
-		};
-		await peer.setRemoteDescription({ type: "offer", sdp });
-		const track = sink.stream.getAudioTracks()[0];
-		if (!track) throw new Error("No audio device on the test peer");
-		peer.addTrack(track, sink.stream);
-		await peer.setLocalDescription(await peer.createAnswer());
-		if (peer.iceGatheringState !== "complete")
-			await new Promise<void>((resolve) => {
-				peer.onicegatheringstatechange = () => {
-					if (peer.iceGatheringState === "complete") resolve();
-				};
-			});
-		return peer.localDescription?.sdp;
-	}, offer);
-	if (!answer) throw new Error("No answer from the test peer");
-	writeFileSync(join(root, "answer"), answer);
-	await page.getByRole("button", { name: "Mute", exact: true }).waitFor();
-}
-
 test("The project board finds an earlier Hudson worker’s result without reopening the mission", async () => {
 	await using stack = new AsyncDisposableStack();
 	let stage = 0;
@@ -173,6 +131,9 @@ test("The project board finds an earlier Hudson worker’s result without reopen
 	await button("call").click();
 	await joinAudio(page, root);
 	await button("mute").click();
+	await ask("NoAccess");
+	await until(async () => calls().find((c) => c.id === "quick-NoAccess" && c.ok === false));
+	expect(calls().filter((c) => c.assignment)).toHaveLength(0);
 	await ask("Previous");
 	await button("evidence").waitFor();
 	await button("evidence").click();
@@ -265,9 +226,9 @@ test("Investigating from the project board finds fresh project records and code 
 			.map((c) => c.tools),
 	).toEqual([
 		["read_whiteboard", "draw_whiteboard", "investigate_project"],
+		["list_sources", "search_sources", "read_source"],
+		["list_sources", "search_sources", "read_source"],
 		[],
-		["list_sources", "search_sources", "read_source"],
-		["list_sources", "search_sources", "read_source"],
 	]);
 	expect(
 		calls()
@@ -332,6 +293,147 @@ test("Investigating from the project board finds fresh project records and code 
 	await button("sources").click();
 	expect(await button("project").getAttribute("aria-pressed")).toBe("false");
 	expect(await button("forget-folder").count()).toBe(0);
+}, 60000);
+
+test("A first question gets cited project and code evidence and a diagram without a separate planning or drawing turn", async () => {
+	await using stack = new AsyncDisposableStack();
+	const { app, page, op, button, root, calls, tool, ask } = await room(stack, true);
+	const folder = join(root, "returns");
+	mkdirSync(folder);
+	const file = join(folder, "policy.ts");
+	writeFileSync(file, "export const refundDays = 14;\n");
+	for (let i = 0; i < 10; i++)
+		writeFileSync(join(folder, `refund-${i}.md`), "Check the refund window.\n".repeat(90));
+	writeFileSync(join(folder, ".gitignore"), "ignored.ts\n");
+	writeFileSync(join(folder, "ignored.ts"), "const refundDays = 888;\n");
+	writeFileSync(
+		join(folder, "config.ts"),
+		`const refundDays = 999; const password = ${"x".repeat(30)}`,
+	);
+	await app.evaluate(({ dialog }, path) => {
+		dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
+	}, folder);
+	await button("sources").click();
+	await button("project").click();
+	await button("folder").click();
+	await button("forget-folder").waitFor();
+	await button("dismiss").click();
+	await button("call").click();
+	await joinAudio(page, root);
+	await button("mute").click();
+	expect(
+		await op("work_create", {
+			workItemId: "returns",
+			title: "Returns",
+			brief: "Our refund window is 30 days.",
+		}),
+	).toMatchObject({ status: "applied" });
+	await ask("Interrupt");
+	await until(async () => calls().find((c) => c.findings));
+	await button("stop-inquiry").click();
+	await page.locator(".wb-investigation").filter({ hasText: "stopped" }).waitFor();
+	writeFileSync(join(root, "proceed"), "go");
+	expect((await tool("quick-Interrupt")).ok).toBe(false);
+	expect(await page.locator(".wb-note").count()).toBe(0);
+	writeFileSync(file, "export const refundDays = 21;\n");
+	await ask("Compare");
+	await page.locator(".wb-note").filter({ hasText: "folder 21 days" }).waitFor();
+	expect(await page.locator(".wb-note").allTextContents()).toEqual([
+		"project 30 days",
+		"folder 21 days",
+	]);
+	expect(await page.locator(".wb-label").textContent()).toContain("difference");
+	expect(await page.locator(".wb-investigation").textContent()).toContain(
+		"project 30 days folder 21 days",
+	);
+	expect((await tool("duplicate")).ok).toBe(false);
+	expect(calls().find((c) => c.voice)?.managed).toBe(true);
+	const speech = () => calls().flatMap((c) => (c.spoken ? [c.spoken] : []));
+	expect(speech()).toEqual(["project 30 days folder 21 days"]);
+	expect(calls().find((c) => c.question === "Compare" && c.answer)?.answer).toMatchObject({
+		drawn: true,
+		revision: 1,
+		status: "succeeded",
+	});
+	expect(
+		calls()
+			.filter((c) => c.question === "Compare" && c.assignment)
+			.map((c) => c.assignment)
+			.sort(),
+	).toEqual(["folder", "project"]);
+	expect(calls().filter((c) => c.method === "turn/start")).toHaveLength(8);
+	const recorded = JSON.stringify(calls());
+	for (const forbidden of [
+		"read-Compare",
+		"ignored.ts",
+		"refundDays = 888",
+		"refundDays = 999",
+		"x".repeat(30),
+	])
+		expect(recorded).not.toContain(forbidden);
+	await button("evidence").click();
+	await page.getByText("policy.ts:1", { exact: true }).click();
+	expect(await page.locator(".wb-finding pre:visible").textContent()).toBe(
+		"export const refundDays = 21;",
+	);
+	expect(await page.locator(".wb-findings").textContent()).toContain("work/returns:");
+	await button("dismiss").click();
+	await ask("Highlight");
+	expect((await tool("blind-change")).ok).toBe(false);
+	expect((await tool("direct-focus")).ok).toBe(true);
+	await page.locator('.wb-label[data-selected="true"]').waitFor();
+	await ask("Refocus");
+	expect((await tool("stale-focus")).ok).toBe(false);
+	await page.locator(".wb-caption").filter({ hasText: "withheld" }).waitFor();
+	expect(speech()).toEqual([
+		"project 30 days folder 21 days",
+		"Look at the difference.",
+		"I withheld the answer because it appeared to contain credentials.",
+	]);
+	expect(await page.locator('.wb-label[data-selected="true"]').count()).toBe(1);
+	await ask("Records");
+	expect((await tool("quick-Records")).ok).toBe(true);
+	expect(
+		calls()
+			.filter((c) => c.question === "Records" && c.assignment)
+			.map((c) => c.assignment),
+	).toEqual(["project"]);
+	expect(calls().filter((c) => c.method === "turn/start")).toHaveLength(12);
+	expect(await page.locator(".wb-note").count()).toBe(2);
+	await button("undo").click();
+	await page.locator(".wb-note").first().waitFor({ state: "detached" });
+	await ask("Solo");
+	await page.locator(".wb-label").filter({ hasText: "closes after" }).waitFor();
+	expect(await page.locator(".wb-note").allTextContents()).toEqual(["Refund window", "30 days"]);
+	expect(calls().filter((c) => c.method === "turn/start")).toHaveLength(14);
+	const solo = await until(async () => calls().find((c) => c.question === "Solo" && c.answer));
+	expect(solo.answer).toMatchObject({
+		status: "succeeded",
+		revision: 3,
+		drawn: true,
+	});
+	await ask("Extend");
+	expect((await tool("overwrite")).ok).toBe(false);
+	expect((await tool("rewrite-link")).ok).toBe(false);
+	expect((await tool("add-Extend")).ok).toBe(true);
+	await page.locator(".wb-note").filter({ hasText: "Manual review" }).waitFor();
+	expect(await page.locator(".wb-label").allTextContents()).toEqual(["closes after", "Then"]);
+	expect(await page.locator('.wb-label[data-object="later"]').getAttribute("data-color")).toBe(
+		"slate",
+	);
+	await button("undo").click();
+	await page
+		.locator(".wb-note")
+		.filter({ hasText: "Manual review" })
+		.waitFor({ state: "detached" });
+	await ask("Reapply");
+	expect((await tool("add-Reapply")).ok).toBe(false);
+	expect(await page.locator(".wb-note").allTextContents()).toEqual(["Refund window", "30 days"]);
+	const field = page.getByRole("textbox", { name: "Question for Hudson" });
+	await field.fill("Readback");
+	await field.press("Enter");
+	await page.locator(".wb-error").filter({ hasText: "read the answer aloud" }).waitFor();
+	expect(await page.locator(".wb-note").count()).toBe(2);
 }, 60000);
 
 test("Desktop whiteboard edits, moves, links, erases and restores a diagram without a voice connection", async () => {
@@ -400,6 +502,21 @@ test("Desktop whiteboard edits, moves, links, erases and restores a diagram with
 test("Whiteboard voice rejects API auth, an overridden endpoint, unavailable included usage and model fallback before starting voice", async () => {
 	await using stack = new AsyncDisposableStack();
 	const { page, mode, button, calls } = await room(stack);
+	const permission = await page.evaluateHandle(() => {
+		const getMedia = navigator.mediaDevices.getUserMedia;
+		const pending = Promise.withResolvers<MediaStream>();
+		let requested = 0;
+		const denied = () => new DOMException("Permission denied", "NotAllowedError");
+		navigator.mediaDevices.getUserMedia = () =>
+			++requested === 1 ? pending.promise : Promise.reject(denied());
+		return {
+			count: () => requested,
+			dismiss: () => pending.reject(denied()),
+			restore: () => {
+				navigator.mediaDevices.getUserMedia = getMedia;
+			},
+		};
+	});
 	for (const [state, message] of [
 		["key", "Sign in to Codex with ChatGPT"],
 		["override", "overrides voice"],
@@ -424,11 +541,37 @@ test("Whiteboard voice rejects API auth, an overridden endpoint, unavailable inc
 			.filter((c) => c.method === "thread/start")
 			.map((c) => c.mode),
 	).toEqual(["spent", "rerouted"]);
+	expect(await permission.evaluate((p) => p.count())).toBe(0);
+	mode("allowed");
+	await button("call").click();
+	await until(async () => ((await permission.evaluate((p) => p.count())) === 1 ? true : undefined));
+	await button("end").click();
+	await button("call").waitFor();
+	await permission.evaluate((p) => p.dismiss());
+	await button("call").click();
+	await page.locator(".wb-error").filter({ hasText: "microphone access" }).waitFor();
+	await button("dismiss-error").click();
+	mode("key");
+	await button("call").click();
+	await page.locator(".wb-error").filter({ hasText: "Sign in to Codex" }).waitFor();
+	expect(await permission.evaluate((p) => p.count())).toBe(2);
+	expect(calls().some((c) => c.method === "thread/realtime/start")).toBe(false);
+	await permission.evaluate((p) => p.restore());
+	await permission.dispose();
+	await button("dismiss-error").click();
+	mode("depleted");
+	await button("call").click();
+	await page.locator(".wb-error").filter({ hasText: "included usage" }).waitFor();
+	expect(
+		calls().filter((c) => c.mode === "depleted" && c.method === "account/rateLimits/read"),
+	).toHaveLength(2);
+	expect(calls().some((c) => c.method === "thread/realtime/start")).toBe(false);
 }, 45000);
 
 test("A voice conversation edits the whiteboard over isolated Codex stdio and WebRTC, respects selection, interruption and plan cut-off", async () => {
 	await using stack = new AsyncDisposableStack();
-	const { page, button, calls, tool, root, ask, open } = await room(stack);
+	const { page, button, calls, tool, root, ask, open, mode } = await room(stack);
+	mode("caption");
 	await button("sources").click();
 	const files = page.locator("[data-wb-files]");
 	await files.setInputFiles({
@@ -453,6 +596,7 @@ test("A voice conversation edits the whiteboard over isolated Codex stdio and We
 	});
 	expect(calls().find((c) => c.voice)).toMatchObject({
 		voice: "configured by Codex",
+		managed: false,
 		version: "v3",
 		transport: "webrtc",
 		startup: false,
@@ -460,7 +604,20 @@ test("A voice conversation edits the whiteboard over isolated Codex stdio and We
 	expect(calls().some((c) => c.secretInChild)).toBe(false);
 	await button("mute").click();
 	await page.getByRole("button", { name: "Unmute", exact: true }).waitFor();
-	await ask("Disabled");
+	const draft = page.getByRole("textbox", { name: "Question for Hudson" });
+	await draft.fill("Disabled");
+	await draft.press("ArrowLeft");
+	writeFileSync(join(root, "caption"), "go");
+	await page.locator(".wb-caption").filter({ hasText: "Ready to draw." }).waitFor();
+	expect(await draft.inputValue()).toBe("Disabled");
+	expect(
+		await draft.evaluate((input) =>
+			input instanceof HTMLInputElement && input === document.activeElement
+				? input.selectionStart
+				: null,
+		),
+	).toBe(7);
+	await draft.press("Enter");
 	expect((await tool("investigate-Disabled")).ok).toBe(false);
 	await ask("Draw");
 	const arrow = page.locator(".wb-label");
@@ -510,7 +667,7 @@ test("The personal whiteboard works before host setup and cannot reach room data
 		mode: 0o755,
 	});
 	writeFileSync(join(root, "mode"), "allowed");
-	const { page, app } = await env.launch(["--use-fake-device-for-media-stream", "--mute-audio"]);
+	const { page, app } = await env.launch(virtualAudio);
 	const attempt = (op: string) =>
 		page.evaluate(async (action) => {
 			const desktop = (

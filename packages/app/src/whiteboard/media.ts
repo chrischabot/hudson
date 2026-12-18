@@ -108,18 +108,22 @@ export class BoardVoice {
 			this.fail("This desktop window doesn’t support voice. Reopen your local Hudson room.");
 			return;
 		}
-		let step = "mic";
+		let step = "call";
 		this.deadline = window.setTimeout(
 			() => this.fail("Voice took too long to connect. Check your microphone and Codex sign-in."),
 			45000,
 		);
 		try {
-			const ctx = new AudioContext();
-			this.ctx = ctx;
-			const ready = ctx.resume().then(
-				() => true,
-				() => false,
-			);
+			this.started = true;
+			const permission = await this.port.request({
+				op: "prepare",
+				...this.binding(),
+				context,
+				...access,
+			});
+			if (this.closed) return;
+			if (!permission.ok) return this.fail(permission.message);
+			step = "mic";
 			const mic = await navigator.mediaDevices.getUserMedia({
 				audio: {
 					echoCancellation: true,
@@ -138,7 +142,9 @@ export class BoardVoice {
 			if (!track) throw new Error("missing audio track");
 			track.onended = () =>
 				this.fail("Microphone disconnected. Choose another microphone and reconnect.");
-			if (!(await ready)) throw new Error("Microphone analysis unavailable");
+			const ctx = new AudioContext();
+			this.ctx = ctx;
+			await ctx.resume();
 			if (this.closed) return;
 			step = "call";
 			const peer = new RTCPeerConnection({ iceServers: [] });
@@ -203,14 +209,7 @@ export class BoardVoice {
 			if (this.closed) return;
 			const sdp = peer.localDescription?.sdp;
 			if (!sdp) throw new Error("missing offer");
-			this.started = true;
-			const reply = await this.port.request({
-				op: "start",
-				...this.binding(),
-				context,
-				sdp,
-				...access,
-			});
+			const reply = await this.port.request({ op: "start", ...this.binding(), sdp });
 			if (this.closed) return;
 			if (!reply.ok) return this.fail(reply.message);
 			if (!reply.sdp) throw new Error("missing answer");

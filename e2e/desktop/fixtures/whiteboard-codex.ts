@@ -14,6 +14,7 @@ const notify = (method: string, params: object) =>
 	send({ method, params: { threadId, ...params } });
 let turnId = "";
 let nextThread = 0;
+let usageChecks = 0;
 let revision = 0;
 const research = new Map<string, { thread: string; turn: string; source: string }>();
 function finish(thread: string, turn: string, data: unknown) {
@@ -64,7 +65,23 @@ const changes = [
 	{ kind: "arrow", id: "request", color: "amber", from: "source", to: "target", text: "miss" },
 	{ kind: "focus", id: "request" },
 ];
-const end = () => notify("turn/completed", { turn: { id: turnId, status: "completed" } });
+const end = () => {
+	const message = (text: string, phase = "final_answer", turn = turnId) =>
+		notify("item/completed", {
+			turnId: turn,
+			item: { type: "agentMessage", phase, text },
+		});
+	if (turnId === "Interrupt") message("Abandoned investigation");
+	if (turnId === "Compare") message("A second version of the same answer");
+	if (turnId === "Highlight") {
+		message("Look at the difference.");
+		message("Stale reply", "final_answer", "Compare");
+		message("Checking the arrow", "commentary");
+	}
+	if (turnId === "Refocus") message(`secret=${"x".repeat(30)}`);
+	if (turnId === "Readback") message("Read this aloud.");
+	notify("turn/completed", { turn: { id: turnId, status: "completed" } });
+};
 const waitForFile = async (name: string) => {
 	const file = join(root, name);
 	const until = Date.now() + 11000;
@@ -110,7 +127,8 @@ for await (const line of createInterface({ input: process.stdin })) {
 		});
 	if (method === "account/rateLimits/read")
 		answer({
-			ordinaryUsageAllowed: mode === "unknown" ? null : mode !== "over",
+			ordinaryUsageAllowed:
+				mode === "unknown" ? null : mode !== "over" && (mode !== "depleted" || ++usageChecks === 1),
 			rateLimits: {
 				primary: { usedPercent: mode === "low" ? 95 : 42 },
 				credits: { balance: "10" },
@@ -155,11 +173,25 @@ for await (const line of createInterface({ input: process.stdin })) {
 			transport: params.transport.type,
 			version: params.version,
 			startup: params.includeStartupContext,
+			managed: params.clientManagedHandoffs,
 		});
 		answer({});
 		notify("thread/realtime/started", { version: "v3" });
 		await writeFile(join(root, "offer"), params.transport.sdp);
 		notify("thread/realtime/sdp", { sdp: await waitForFile("answer") });
+		if (mode === "caption") {
+			await waitForFile("caption");
+			notify("thread/realtime/transcript/done", { role: "assistant", text: "Ready to draw." });
+		}
+	}
+	if (method === "thread/realtime/appendSpeech") {
+		await log({ spoken: params.text });
+		if (turnId === "Readback") {
+			send({ id, error: { code: -32601, message: "Speech unavailable" } });
+			continue;
+		}
+		answer({});
+		notify("thread/realtime/transcript/done", { role: "assistant", text: params.text });
 	}
 	if (method === "thread/unsubscribe" || method === "turn/interrupt") {
 		answer({});
@@ -172,23 +204,33 @@ for await (const line of createInterface({ input: process.stdin })) {
 		const turn = thread + (data.findings ? "-settle" : "-start");
 		answer({ turn: { id: turn, status: "inProgress" } });
 		notify("turn/started", { threadId: thread, turn: { id: turn, status: "inProgress" } });
-		if (data.availableSources) {
-			await log({ mode, thread, question: data.question, scope: data.availableSources });
-			finish(thread, turn, {
-				assignments: data.availableSources.map((source: string) => ({
-					source,
-					task:
-						source === "project" ? "Check the agreed expiry policy" : "Find the expiry in source",
-				})),
-			});
-		} else if (data.findings) {
-			await log({ mode, thread, findings: data.findings });
-			finish(thread, turn, {
-				summary: data.findings.map((r: { summary: string }) => r.summary).join(" "),
-			});
+		if (data.findings) {
+			await log({ mode, thread, findings: data.findings, diagram: data.diagram });
+			const summary = data.findings.map((r: { summary: string }) => r.summary).join(" ");
+			if (data.diagram) {
+				if (turnId === "Interrupt") await waitForFile("proceed");
+				finish(thread, turn, {
+					summary,
+					path: [data.findings[0].summary, "difference", data.findings[1].summary],
+				});
+			} else finish(thread, turn, { summary });
 		} else {
 			const task = { thread, turn, source: data.source };
-			await log({ mode, thread, assignment: data.source, question: turnId });
+			await log({ mode, thread, assignment: data.source, question: turnId, initial: data.initial });
+			if (["Compare", "Interrupt", "Records", "Solo"].includes(turnId)) {
+				const evidence = data.initial?.find((item: { excerpt: string }) =>
+					item.excerpt.includes(data.source === "project" ? "refund window" : "refundDays"),
+				);
+				const days = evidence?.excerpt.match(
+					data.source === "project" ? /window is (\d+)/u : /refundDays = (\d+)/u,
+				)?.[1];
+				finish(thread, turn, {
+					summary: days ? `${data.source} ${days} days` : "No evidence",
+					citations: days ? [evidence.evidenceId] : [],
+					...(data.diagram ? { path: ["Refund window", "closes after", `${days} days`] } : {}),
+				});
+				continue;
+			}
 			if (turnId === "Cancel") continue;
 			if (data.source === "project")
 				inspect(
@@ -212,11 +254,64 @@ for await (const line of createInterface({ input: process.stdin })) {
 		}
 		turnId = text;
 		notify("turn/started", { turn: { id: turnId, status: "inProgress" } });
+		if (text === "Readback") {
+			end();
+			continue;
+		}
 		if (text === "Draw") {
 			tool("foreign", "read_whiteboard", {}, "other");
 			tool("unread", "draw_whiteboard", { revision: 0, changes });
 		}
-		tool(`read-${text}`, "read_whiteboard", {});
+		if (text === "Extend" || text === "Reapply") {
+			const connector = {
+				kind: "arrow",
+				id: "later",
+				from: "step-1",
+				to: "future",
+				text: "Then",
+			};
+			const extra = { ...note, id: "future", text: "Manual review", x: 440, y: 180 };
+			if (text === "Extend") {
+				tool("overwrite", "draw_whiteboard", {
+					revision: 3,
+					changes: [
+						{ ...extra, id: "step-0" },
+						{ ...connector, to: "step-0" },
+					],
+				});
+				tool("rewrite-link", "draw_whiteboard", {
+					revision: 3,
+					changes: [extra, { ...connector, id: "link-0" }],
+				});
+			}
+			tool(`add-${text}`, "draw_whiteboard", {
+				revision: 3,
+				changes: [extra, connector, { kind: "focus", id: null }],
+			});
+		} else if (text === "Highlight") {
+			tool("blind-change", "draw_whiteboard", { revision: 1, changes: [note] });
+			tool("direct-focus", "draw_whiteboard", {
+				revision: 1,
+				changes: [{ kind: "focus", id: "link-0" }],
+			});
+		} else if (text === "Refocus") {
+			tool("stale-focus", "draw_whiteboard", {
+				revision: 1,
+				changes: [{ kind: "focus", id: "step-0" }],
+			});
+		} else if (["Compare", "Interrupt", "Records", "Solo", "NoAccess"].includes(text)) {
+			tool(`quick-${turnId}`, "investigate_project", {
+				question: "What is the refund window?",
+				terms: ["refundDays", "refund window"],
+				source:
+					text === "Records" || text === "Solo"
+						? "project"
+						: text === "NoAccess"
+							? "folder"
+							: "both",
+				diagram: text !== "Records",
+			});
+		} else tool(`read-${text}`, "read_whiteboard", {});
 	}
 	if (method === "thread/realtime/stop") {
 		answer({});
@@ -230,6 +325,23 @@ for await (const line of createInterface({ input: process.stdin })) {
 			selected: result?.structuredContent?.selected,
 			context: result?.structuredContent?.sharedContext,
 		});
+		if (id.startsWith("quick-")) {
+			await log({ mode, question: turnId, answer: result.structuredContent });
+			if (result.structuredContent?.drawn)
+				tool("duplicate", "draw_whiteboard", {
+					revision: result.structuredContent.revision,
+					changes,
+				});
+			else end();
+			continue;
+		}
+		if (
+			id === "duplicate" ||
+			id === "direct-focus" ||
+			id === "stale-focus" ||
+			id.startsWith("add-")
+		)
+			end();
 		const task = research.get(id);
 		if (task) {
 			const data = result?.structuredContent;
@@ -265,6 +377,8 @@ for await (const line of createInterface({ input: process.stdin })) {
 		) {
 			revision = result.structuredContent.revision;
 			tool(`investigate-${turnId}`, "investigate_project", {
+				source: turnId === "Previous" ? "project" : "both",
+				diagram: false,
 				question:
 					turnId === "Previous"
 						? "What did the earlier worker find?"
