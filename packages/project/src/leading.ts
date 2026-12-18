@@ -9,7 +9,7 @@ import type { ArtifactRef } from "@hudson/protocol/ssp/review";
 import type { SqliteReadSyncTx, SqliteSyncTx } from "@hudson/store/sqlite";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { artifactRef, readArtifact, studyKind } from "./artifacts.ts";
+import { findArtifactRef, readArtifact, studyKind } from "./artifacts.ts";
 import { type DecisionSource, resolveSources, SOURCE_REF } from "./decision-sources.ts";
 import { directionsOf, followsOf, type OwnerNews, ownerNews } from "./directions.ts";
 import { ownerVisible } from "./frontstage.ts";
@@ -253,9 +253,8 @@ export interface HomeDevelopment {
 }
 
 const shown = (tx: SqliteReadSyncTx, scope: string, picture: Omit<Shown, "artifact">): Shown => {
-	const found = readArtifact(tx, picture.digest);
 	const kind = studyKind(tx, picture.digest) ?? picture.kind;
-	return { ...picture, kind, artifact: found ? artifactRef(scope, found) : null };
+	return { ...picture, kind, artifact: findArtifactRef(tx, scope, picture.digest) ?? null };
 };
 
 function developmentOf(

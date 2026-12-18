@@ -38,6 +38,10 @@ const queued = "policy/authority-ends: MC28 A22";
 const midScript = "policy/authority-ends: MC50 A65";
 const forgotten = "mission-control/forgotten: MC07 MC22";
 const fullStudio = "mission-control/full-disk: MC29 A33";
+const damaged = "mission-control/damaged: MC33 A33";
+const hiddenWords = "mission-control/hidden-words: MC24 A13";
+const twoForms = "broker/two-forms: MC26 MC44 A59";
+const handover = "mission-control/handover: MC07 MC22 A27";
 const moderation = "mission-control/moderation: MC13 MC17";
 const fooled = "mission-control/fooled: MC16 A13";
 const list = "mission-control/inbox: Two projects";
@@ -213,10 +217,7 @@ export const CASES: Coverage = {
 	J60: [[team, "runner/workspace-sync"], "Existing edits by a person in the shared folder."],
 	J61: [[placed, "moves/r2-parts: a move to a host"]],
 	J62: [[waits, never]],
-	J63: [
-		["executive/p4/investigator: J25", history],
-		"A turn added while the answer is being classified.",
-	],
+	J63: [["executive/p4/investigator: J25", history, handover]],
 	J64: [[detail, older]],
 	J65: [[source, chatAgent]],
 	J66: [[proposal, chief, "mission-control/access: MC10 J13"]],
@@ -261,10 +262,7 @@ export const FAULTS: Coverage = {
 	"MC03-A12": [[instruction, detail]],
 	"MC02-A13": [[flood, fooled]],
 	"MC16-A13": [[flood, fooled]],
-	"MC24-A13": [
-		["runner/guard-owner-context: the guard"],
-		"Instructions hidden in a worker’s files.",
-	],
+	"MC24-A13": [["runner/guard-owner-context: the guard", hiddenWords]],
 	"MC26-A14": [[ticket, isolated]],
 	"MC33-A14": [[isolated]],
 	"MC07-A15": [["executive/p5/memory: An open wiki", forgotten]],
@@ -293,8 +291,8 @@ export const FAULTS: Coverage = {
 	"MC07-A25": [["runner/live: a stalled"]],
 	"MC06-A26": [[recap, snooze]],
 	"MC15-A26": [[recap, twice]],
-	"MC07-A27": [[recap], "Half an answer from the classifier while a seat changes."],
-	"MC22-A27": [[recap], "Half an answer from the classifier while a seat changes."],
+	"MC07-A27": [[recap, handover]],
+	"MC22-A27": [[recap, handover]],
 	"MC05-A28": [["executive/p5/decision: Unavailable device", packaged, fullDisk]],
 	"MC11-A28": [[packaged, fullDisk]],
 	"MC04-A29": [[machine, "executive/p5/parity: J20"]],
@@ -306,7 +304,7 @@ export const FAULTS: Coverage = {
 	"MC29-A32": [[heldStop, moveCut]],
 	"MC30-A32": [[moveCut, relocated]],
 	"MC29-A33": [["moves/r2-parts: a move to a host", placed, fullStudio]],
-	"MC33-A33": [[covered], "One damaged part of a page."],
+	"MC33-A33": [[covered, damaged]],
 	"MC18-A34": [[reviewers, alive]],
 	"MC39-A34": [[reviewers, alive]],
 	"MC02-A35": [[changed, hard]],
@@ -364,8 +362,8 @@ export const FAULTS: Coverage = {
 	"MC50-A57": [["broker/browser-pay: a total that changes"]],
 	"MC16-A58": [[flood, "executive/p3/event-sources: EV-1"]],
 	"MC43-A58": [["executive/p3/event-sources: EV-1", flood]],
-	"MC26-A59": [["broker/mcp-owner-input: an MCP server"], "Two forms open at once."],
-	"MC44-A59": [["broker/mcp-owner-input"], "Two forms open at once."],
+	"MC26-A59": [["broker/mcp-owner-input: an MCP server", twoForms]],
+	"MC44-A59": [["broker/mcp-owner-input", twoForms]],
 	"MC24-A60": [["broker/broker-journeys: a loaded bundled"]],
 	"MC45-A60": [
 		["broker/broker-journeys: a loaded bundled", "runner/runner-rp-methods: an owner undoes"],

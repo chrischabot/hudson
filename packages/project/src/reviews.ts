@@ -9,7 +9,7 @@ import {
 } from "@hudson/protocol/ssp/review";
 import type { SqliteReadSyncTx, SqliteSyncTx } from "@hudson/store/sqlite";
 import * as Schema from "effect/Schema";
-import { artifactRef, describeArtifact, readArtifact } from "./artifacts.ts";
+import { describeArtifact, findArtifactRef, readArtifact } from "./artifacts.ts";
 import { RefusalSignal } from "./refusals.ts";
 import { takeComments } from "./shared-reviews.ts";
 
@@ -248,11 +248,7 @@ export const artifactRefs = (
 	tx: SqliteReadSyncTx,
 	source: string,
 	digests: readonly string[],
-): readonly ArtifactRef[] =>
-	digests.flatMap((digest) => {
-		const found = readArtifact(tx, digest);
-		return found ? [artifactRef(source, found)] : [];
-	});
+): readonly ArtifactRef[] => digests.flatMap((digest) => findArtifactRef(tx, source, digest) ?? []);
 
 export const homeJobs = (
 	tx: SqliteReadSyncTx,

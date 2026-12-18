@@ -1,3 +1,4 @@
+import { sha256Hex } from "@hudson/protocol/canonical";
 import { base64UrlDecode } from "@hudson/protocol/crypto";
 import type { Artifact, ArtifactKind, ArtifactRef } from "@hudson/protocol/ssp/review";
 import type { SqliteReadSyncTx } from "@hudson/store/sqlite";
@@ -77,7 +78,7 @@ export const studyKind = (tx: SqliteReadSyncTx, digest: string) =>
 	tx.get<{ kind: "sketch" | "generated" }>("SELECT kind FROM study_files WHERE digest=?", digest)
 		?.kind;
 
-export function readArtifact(tx: SqliteReadSyncTx, digest: string): StoredArtifact | undefined {
+function storedArtifact(tx: SqliteReadSyncTx, digest: string): StoredArtifact | undefined {
 	const published = tx.get<{ name: string; bytes: string; at: number | null }>(
 		`SELECT a.name,a.bytes,(SELECT max(t.settled_ms) FROM executive_member_terminals t WHERE t.child_run_id=a.run) AS at
 		FROM mission_artifacts a JOIN missions m ON m.id=a.mission AND m.generation=a.generation
@@ -109,4 +110,23 @@ export function readArtifact(tx: SqliteReadSyncTx, digest: string): StoredArtifa
 				readyAt: evidence.at,
 			}
 		: undefined;
+}
+
+const intact = ({ bytes, digest }: StoredArtifact) => sha256Hex(bytes) === digest;
+
+export function readArtifact(tx: SqliteReadSyncTx, digest: string): StoredArtifact | undefined {
+	const stored = storedArtifact(tx, digest);
+	return stored && intact(stored) ? stored : undefined;
+}
+
+// invariant(mission-control-04): a damaged file keeps its place and its name in every list, so its loss shows, and nothing is read from its bytes.
+export function findArtifactRef(
+	tx: SqliteReadSyncTx,
+	source: string,
+	digest: string,
+): ArtifactRef | undefined {
+	const stored = storedArtifact(tx, digest);
+	return (
+		stored && artifactRef(source, intact(stored) ? stored : { ...stored, bytes: new Uint8Array() })
+	);
 }

@@ -535,9 +535,12 @@ export function missionItems(home: HomeFacts, hostId: string): readonly DraftIte
 			blocks: 0,
 			disposition: live ? null : outcome,
 			rank: { ...idle(mission.createdAt), actionable: Boolean(problem) },
-			body: paragraphs(mission.summary || mission.brief).filter(
-				(part) => plain(part) !== plain(firstLine(mission.brief)),
-			),
+			body: [
+				...paragraphs(mission.summary || mission.brief).filter(
+					(part) => plain(part) !== plain(firstLine(mission.brief)),
+				),
+				...mission.risks.map((risk) => `Risk: ${risk}`),
+			],
 			evidence: missionEvidence(mission),
 			action:
 				blocked?.hold === "sign_in"

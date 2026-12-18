@@ -48,6 +48,8 @@ Each of these came from a planned fault, and each is fixed.
 - A photo in a shared page could give away where it was taken. Such a page is not shared until there is a copy without that.
 - An account that had just signed out could still be chosen for a review.
 - News that was written from something the owner asked Hudson to forget still repeated it. It is now a dated gap.
+- A page whose stored bytes were damaged opened as if nothing had happened, with wrong or missing parts. It keeps its place and its name in every list, but it opens only when its bytes match again.
+- A finished piece of work said what the team had made, and left out the risk the team reported with it. The Inbox now shows the risk under the result.
 
 ## Open in the product
 

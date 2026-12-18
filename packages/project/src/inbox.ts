@@ -71,6 +71,7 @@ export interface HomeMission {
 	readonly deadlineAt: number | null;
 	readonly outcome: string | null;
 	readonly summary: string | null;
+	readonly risks: readonly string[];
 	readonly workerThreads: readonly string[];
 	readonly artifacts: readonly string[];
 	readonly sources: readonly string[];
@@ -130,6 +131,9 @@ export interface HomeInboxFacts {
 	readonly feeds: readonly QuietFeed[];
 	readonly muted: readonly MutedFeed[];
 }
+
+const lines = (value: unknown): readonly string[] =>
+	Array.isArray(value) ? value.filter((line) => typeof line === "string") : [];
 
 const strings = (json: string | null): readonly string[] => {
 	if (!json) return [];
@@ -259,6 +263,7 @@ function missionsOf(tx: SqliteReadSyncTx, now: number): HomeMission[] {
 		)
 		.map((row) => {
 			const settlement = object(row.settlement);
+			const { metrics_delta: counted, outcome_summary: told, risks_and_stalls: risks } = settlement;
 			return {
 				id: row.id,
 				generation: row.generation,
@@ -274,10 +279,10 @@ function missionsOf(tx: SqliteReadSyncTx, now: number): HomeMission[] {
 				questions: row.questions,
 				deadlineAt: row.deadline,
 				outcome: typeof settlement.outcome === "string" ? settlement.outcome : null,
-				summary:
-					typeof settlement.outcome_summary === "string"
-						? plainSummary(settlement.outcome_summary)
-						: null,
+				summary: typeof told === "string" ? plainSummary(told) : null,
+				risks: lines(risks)
+					.filter((risk) => ![told, ...lines(counted)].includes(risk))
+					.map((risk) => plainSummary(risk)),
 				workerThreads: [...new Set(strings(row.workers))],
 				artifacts: [...new Set(strings(row.artifacts))],
 				sources: strings(row.sources).toSorted(),

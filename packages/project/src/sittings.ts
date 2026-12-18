@@ -2,7 +2,7 @@ import { canonicalJson, sha256Bytes, sha256Hex } from "@hudson/protocol/canonica
 import { type BoardChange, BoardChange as Change, type MarkBody } from "@hudson/protocol/studio";
 import type { SqliteReadSyncTx, SqliteSyncTx } from "@hudson/store/sqlite";
 import * as Schema from "effect/Schema";
-import { artifactRef, readArtifact, studyKind } from "./artifacts.ts";
+import { findArtifactRef, readArtifact, studyKind } from "./artifacts.ts";
 import { readPlace } from "./leading.ts";
 import { RefusalSignal } from "./refusals.ts";
 
@@ -231,10 +231,11 @@ export function readSitting(tx: SqliteReadSyncTx, scope: string, row: SittingRow
 		limits: place.purpose.limits ?? [],
 		setAside: place.purpose.setAside ?? [],
 		who: JSON.parse(row.who_json) as SittingWho,
-		marks: fold(rows).map((mark) => {
-			const found = mark.body.kind === "picture" ? readArtifact(tx, mark.body.digest) : undefined;
-			return { ...mark, artifact: found ? artifactRef(scope, found) : null };
-		}),
+		marks: fold(rows).map((mark) => ({
+			...mark,
+			artifact:
+				(mark.body.kind === "picture" && findArtifactRef(tx, scope, mark.body.digest)) || null,
+		})),
 		canUndo: mine.some(({ undone }) => undone === 0),
 		canRedo: mine.some(({ undone }) => undone === 1),
 		picturesLeft: row.pictures_left,

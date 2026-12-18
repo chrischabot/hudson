@@ -7,6 +7,7 @@ import * as Schema from "effect/Schema";
 import { validateFetchTargetWithPin } from "../capabilities.ts";
 import { BrokerFault, brokerFault, brokerPreEffectFault, makeRecordId } from "../errors.ts";
 import type { makeProfileConnections } from "./codex-profile.ts";
+import { privateFields } from "./private-fields.ts";
 import { mapCallToolResponse, resourceContent } from "./results.ts";
 import { correlateRequests, readMcpPages } from "./sdk-correlation.ts";
 import { makeBoundedMcpFetch } from "./sdk-http.ts";
@@ -122,6 +123,7 @@ export function makeSdkTransportFactory(
 					const pendingOutgoingCallIds: string[] = [];
 					const rpcIdToCallId = new Map<string, string>();
 					const elicitRpcIdToCallId = new Map<string, string>();
+					const secrets = privateFields();
 
 					const removeFromWaitingQueue = (target: ActiveSdkCall) => {
 						target.waiting = false;
@@ -164,8 +166,10 @@ export function makeSdkTransportFactory(
 								: {
 										mode: "form" as const,
 										message: reqParams.message ?? "",
-										fields:
+										fields: secrets.mark(
+											(ctx as { mcpReq?: { id?: string | number } } | undefined)?.mcpReq?.id,
 											reqParams.requestedSchema?.properties ?? reqParams.requestedSchema ?? {},
+										),
 										...(reqParams.requestedSchema?.required
 											? { required: reqParams.requestedSchema.required }
 											: {}),
@@ -306,6 +310,7 @@ export function makeSdkTransportFactory(
 						await client.connect(stdioTransport, { timeout: state.connectTimeoutMs });
 						spawnedStdioPid = stdioTransport.pid;
 						correlateRequests(stdioTransport, pendingOutgoingCallIds, rpcIdToCallId);
+						secrets.watch(stdioTransport);
 					} else if (entry.transport.type === "http") {
 						const targetUrl = validatedHttpUrl ?? new URL(entry.transport.url);
 						const boundedFetch = makeBoundedMcpFetch({
@@ -336,6 +341,7 @@ export function makeSdkTransportFactory(
 						transport = httpTransport;
 						await client.connect(httpTransport, { timeout: state.connectTimeoutMs });
 						correlateRequests(httpTransport, pendingOutgoingCallIds, rpcIdToCallId);
+						secrets.watch(httpTransport);
 					}
 					connected = true;
 

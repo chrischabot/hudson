@@ -3,7 +3,7 @@ import type { DocumentChange } from "@hudson/protocol/ssp/document";
 import type { ArtifactRef } from "@hudson/protocol/ssp/review";
 import type { SqliteReadSyncTx, SqliteSyncTx } from "@hudson/store/sqlite";
 import * as Schema from "effect/Schema";
-import { artifactRef, readArtifact } from "./artifacts.ts";
+import { findArtifactRef, readArtifact } from "./artifacts.ts";
 import {
 	type Block,
 	blocksIn,
@@ -448,10 +448,7 @@ export function planPage(tx: SqliteSyncTx, raw: unknown, now: number) {
 }
 
 function passagesOf(tx: SqliteReadSyncTx, scope: string, owner: string, draft: Draft) {
-	const shown = (digest: string): ArtifactRef | null => {
-		const stored = readArtifact(tx, digest);
-		return stored ? artifactRef(scope, stored) : null;
-	};
+	const shown = (digest: string): ArtifactRef | null => findArtifactRef(tx, scope, digest) ?? null;
 	return tx
 		.all<PassageRow>(
 			"SELECT id,owner,block_id,text,asked,created_ms FROM document_passages WHERE owner=? ORDER BY created_ms DESC,id LIMIT ?",
