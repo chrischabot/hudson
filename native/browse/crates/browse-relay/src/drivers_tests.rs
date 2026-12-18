@@ -813,6 +813,7 @@ async fn fake_cdp_browser() -> (u16, Arc<Mutex<Vec<String>>>) {
             tokio::spawn(async move {
                 let Ok(socket) = tokio_tungstenite::accept_hdr_async(
                     stream,
+                    #[expect(clippy::result_large_err)]
                     |req: &tokio_tungstenite::tungstenite::handshake::server::Request,
                      resp: tokio_tungstenite::tungstenite::handshake::server::Response| {
                         seen.lock().unwrap().push(req.uri().path().to_string());

@@ -23,16 +23,18 @@ test("J48 a web room hidden past its lease stops following the host and catches 
 	const front = await installFront(home);
 	const { page } = await chromeRoom(stack, home, front);
 	await home.call("thread.submit", { thread: front, text: "Before the room was hidden." });
+	await page.clock.install();
+	await page.reload();
 	await page.getByText("Before the room was hidden.").first().waitFor();
 
 	await setVisible(page, false);
-	await Bun.sleep(32_000);
+	await page.clock.runFor(32_000);
 	const polls: string[] = [];
 	page.on("request", (request) => {
 		if (new URL(request.url()).pathname === "/room/events") polls.push(request.url());
 	});
 	await home.call("thread.submit", { thread: front, text: "Sent while the room was hidden." });
-	await Bun.sleep(1_500);
+	await page.clock.runFor(60_000);
 	expect(polls).toEqual([]);
 	expect(await page.getByText("Sent while the room was hidden.").count()).toBe(0);
 

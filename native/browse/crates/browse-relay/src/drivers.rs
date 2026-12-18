@@ -958,6 +958,7 @@ async fn connect_cdp(
     }
 }
 
+#[expect(clippy::too_many_arguments)]
 async fn connect_cdp_url(
     relay: &Arc<Relay>,
     url: &str,

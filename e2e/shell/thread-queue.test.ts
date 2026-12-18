@@ -9,6 +9,7 @@ const THREAD = "thr_01J9G6QVEVE0000000000000Q1";
 
 test("a follow-up queued during a run leaves the queue once it is sent, and Stop hands it back to the composer", async () => {
 	await using clean = new AsyncDisposableStack();
+	let thinking = Promise.withResolvers<void>();
 	const { endpoint } = startResponses(async (body) => {
 		const said = JSON.stringify(body.input ?? []);
 		const latest = said.lastIndexOf("Think slowly");
@@ -17,7 +18,7 @@ test("a follow-up queued during a run leaves the queue once it is sent, and Stop
 			said.lastIndexOf("Also write docs"),
 		);
 		if (latest > follow) {
-			await Bun.sleep(6000);
+			await thinking.promise;
 			return "Slow answer finished.";
 		}
 		return follow === said.lastIndexOf("Then add tests") ? "Tests added." : "Docs written.";
@@ -57,6 +58,8 @@ test("a follow-up queued during a run leaves the queue once it is sent, and Stop
 	expect(await composer.inputValue()).toBe("");
 	await page.keyboard.type("Keep this draft");
 	expect(await composer.inputValue()).toBe("Keep this draft");
+	thinking.resolve();
+	thinking = Promise.withResolvers<void>();
 	await page.getByText("Tests added.").first().waitFor({ timeout: 30000 });
 	await queued.first().waitFor({ state: "detached", timeout: 10000 });
 	expect(await composer.inputValue()).toBe("Keep this draft");

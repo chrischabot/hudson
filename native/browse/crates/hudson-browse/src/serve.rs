@@ -159,16 +159,15 @@ pub fn run(args: &[String]) -> anyhow::Result<i32> {
         }
         let stop = signalled();
         tokio::pin!(stop);
-        loop {
+        {
             let stopped = handle.relay.stopped.notified();
             tokio::pin!(stopped);
             stopped.as_mut().enable();
-            if handle.relay.is_stopping() {
-                break;
-            }
-            tokio::select! {
-                _ = &mut stop => break,
-                _ = &mut stopped => break,
+            if !handle.relay.is_stopping() {
+                tokio::select! {
+                    _ = &mut stop => {}
+                    _ = &mut stopped => {}
+                }
             }
         }
         handle.stop();

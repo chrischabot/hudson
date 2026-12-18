@@ -325,10 +325,7 @@ pub fn eval_is_submit_candidate(expression: &str, arg: Option<&Value>) -> bool {
         || arg_text.contains("submit")
         || arg_text.contains("click")
         || arg_text.contains("requestSubmit");
-    if has_dispatch && !has_submit_or_click {
-        return false;
-    }
-    true
+    !(has_dispatch && !has_submit_or_click)
 }
 
 const PAGE_FACT_FN: &str = r#"function (el, mode, opt) {
@@ -1029,15 +1026,14 @@ async fn guard_pointer_action(
         return Ok(GuardDecision::Pause(build_guard_pause(page, action, fact).await?));
     }
 
-    if is_submit_candidate_marker(&raw) && frame != main {
-        if let Some(fact) = extract_live_fact(page, &frame).await? {
+    if is_submit_candidate_marker(&raw) && frame != main
+        && let Some(fact) = extract_live_fact(page, &frame).await? {
             if let Some(token) = resume_token {
                 verify_resume_and_consume(page, tab_state, &frame, token, action).await?;
                 return Ok(GuardDecision::Resumed);
             }
             return Ok(GuardDecision::Pause(build_guard_pause(page, action, fact).await?));
         }
-    }
 
     Ok(GuardDecision::Allow)
 }
@@ -1083,15 +1079,14 @@ pub async fn guard_press(
         return Ok(GuardDecision::Pause(build_guard_pause(page, action, fact).await?));
     }
 
-    if is_submit_candidate_marker(&raw) && frame != page.main_frame() {
-        if let Some(fact) = extract_live_fact(page, &frame).await? {
+    if is_submit_candidate_marker(&raw) && frame != page.main_frame()
+        && let Some(fact) = extract_live_fact(page, &frame).await? {
             if let Some(token) = resume_token {
                 verify_resume_and_consume(page, tab_state, &frame, token, action).await?;
                 return Ok(GuardDecision::Resumed);
             }
             return Ok(GuardDecision::Pause(build_guard_pause(page, action, fact).await?));
         }
-    }
 
     Ok(GuardDecision::Allow)
 }

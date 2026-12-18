@@ -231,8 +231,6 @@ async fn direct_chromium_launch_navigate_capture_oopif_and_teardown() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let oopif_frame = oopif_frame.unwrap_or_else(|| {
-        let diag = futures_util::future::join_all(vec![futures_util::future::ready(())]);
-        let _ = diag;
         panic!("OOPIF frame on localhost must attach; frames = {last_frames:?}")
     });
     let child_eval = tab1

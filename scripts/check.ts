@@ -803,8 +803,8 @@ async function passes(...argv: readonly string[]): Promise<boolean> {
 if (!typecheckOnly) {
 	const others = [
 		passes("run", "lint"),
-		...["deadcode", "type-escapes", "module-size", "secrets", "doc-refs"].map((name) =>
-			passes(`scripts/${name}.ts`, "--check"),
+		...["deadcode", "type-escapes", "module-size", "test-waits", "secrets", "doc-refs"].map(
+			(name) => passes(`scripts/${name}.ts`, "--check"),
 		),
 	];
 	const files = [

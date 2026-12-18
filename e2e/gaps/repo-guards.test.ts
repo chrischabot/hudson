@@ -56,7 +56,14 @@ test("GAP-001: scripts/check.ts rejects Rule 4 comments, unlisted packages, ../v
 				join(tempRoot, "scripts", script),
 				readFileSync(join(REPO_ROOT, "scripts", script), "utf8"),
 			);
-		for (const own of ["deadcode", "type-escapes", "module-size", "secrets", "doc-refs"])
+		for (const own of [
+			"deadcode",
+			"type-escapes",
+			"module-size",
+			"test-waits",
+			"secrets",
+			"doc-refs",
+		])
 			writeFileSync(join(tempRoot, "scripts", `${own}.ts`), "export {};\n");
 		writeFileSync(
 			join(tempRoot, "package.json"),
@@ -554,6 +561,31 @@ test("GAP-RATCHET-01: scripts/type-escapes.ts rejects a new `as unknown as` and 
 		rmSync(tempRoot, { recursive: true, force: true });
 	}
 }, 30_000);
+
+test("GAP-RATCHET-03: scripts/test-waits.ts rejects a new fixed wait in a test, and leaves deadlines and polling alone", () => {
+	const tempRoot = ratchetRepo("hh-test-waits-guard-", "test-waits.ts");
+	try {
+		const journey = join(tempRoot, "e2e/journey.test.ts");
+		mkdirSync(join(tempRoot, "e2e"), { recursive: true });
+		writeFileSync(join(tempRoot, "scripts/test-waits-baseline.json"), "{}\n");
+		writeFileSync(
+			journey,
+			"while (!done()) await Bun.sleep(100);\nawait Promise.race([work(), Bun.sleep(9_000)]);\n",
+		);
+		const pass = runRatchet(tempRoot, "test-waits.ts", ["--check"]);
+		expect(pass.exitCode, `${pass.stdout}\n${pass.stderr}`).toBe(0);
+		writeFileSync(journey, "await Bun.sleep(2_000);\nawait page.waitForTimeout(500);\n");
+		for (const flag of ["--check", "--update-baseline"]) {
+			const wait = runRatchet(tempRoot, "test-waits.ts", [flag]);
+			expect(wait.exitCode).not.toBe(0);
+			expect(wait.stderr).toContain(
+				"e2e/journey.test.ts now waits 2500 ms of real time, up from 0",
+			);
+		}
+	} finally {
+		rmSync(tempRoot, { recursive: true, force: true });
+	}
+}, 60_000);
 
 test("GAP-RATCHET-02: scripts/module-size.ts rejects a baselined module that grows, a new module over the cap, and a shrink left out of the baseline", () => {
 	const tempRoot = ratchetRepo("hh-module-size-guard-", "module-size.ts");

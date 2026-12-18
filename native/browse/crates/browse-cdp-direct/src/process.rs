@@ -572,8 +572,8 @@ impl ChromiumProcess {
 
     pub async fn shutdown_graceful(&self) {
         let mut child = self.child.lock().unwrap().take();
-        if let Some(mut child) = child.take() {
-            if tokio::time::timeout(GRACEFUL_EXIT_TIMEOUT, child.wait()).await.is_err() {
+        if let Some(mut child) = child.take()
+            && tokio::time::timeout(GRACEFUL_EXIT_TIMEOUT, child.wait()).await.is_err() {
                 #[cfg(unix)]
                 if let Some(pgid) = self.pgid {
                     unsafe {
@@ -591,7 +591,6 @@ impl ChromiumProcess {
                     let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
                 }
             }
-        }
         if let Some(drain) = self.stderr_drain.lock().unwrap().take() {
             drain.abort();
         }

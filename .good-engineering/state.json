@@ -1,0 +1,268 @@
+{
+  "baselines": {
+    "agent_prose_total_lines": 46,
+    "comment_lines": 22990,
+    "oversized_module_count": 222,
+    "todo_count": 4,
+    "type_escape_total": 1773,
+    "unsolicited_root_markdown_count": 2
+  },
+  "controls": {
+    "formal.model-checking": {
+      "evidence": "TLA+/Quint/Alloy model specs detected",
+      "pillar": "formal_methods",
+      "reason": "",
+      "status": "active",
+      "title": "Model checking (TLA+, Quint, Alloy)"
+    },
+    "formal.proofs-smt": {
+      "evidence": "",
+      "pillar": "formal_methods",
+      "reason": "The policy rules are checked exhaustively in packages/policy/src/rule-analysis.ts; no algorithm needs a proof assistant",
+      "status": "na",
+      "title": "Proof assistants, code verifiers, or SMT solvers"
+    },
+    "formal.statecharts": {
+      "evidence": "Statechart definitions detected",
+      "pillar": "formal_methods",
+      "reason": "",
+      "status": "active",
+      "title": "User-facing statechart visualizations"
+    },
+    "judgment.minimal-prose": {
+      "evidence": "46 lines of agent prose",
+      "pillar": "agent_judgment",
+      "reason": "",
+      "status": "active",
+      "title": "Concise, non-duplicative agent instructions"
+    },
+    "judgment.promotion-loop": {
+      "evidence": "bench/prompt-evals/rule-enforcement.json",
+      "manual_override": true,
+      "pillar": "agent_judgment",
+      "reason": "eval:prompts fails when an AGENTS.md rule has no enforcer",
+      "status": "active",
+      "title": "Process for promoting recurring issues into checks"
+    },
+    "loop.ci-gates": {
+      "evidence": "",
+      "pillar": "feedback_loop",
+      "reason": "The owner decided against hosted CI; bun run full runs every gate locally",
+      "status": "na",
+      "title": "CI required checks mirroring local gate"
+    },
+    "loop.evals": {
+      "evidence": "Eval suite detected",
+      "pillar": "feedback_loop",
+      "reason": "",
+      "status": "active",
+      "title": "Evals for prompts, skills, rules, or AI features"
+    },
+    "loop.fast-incremental": {
+      "evidence": "Affected/incremental or anti-flake test tooling detected",
+      "pillar": "feedback_loop",
+      "reason": "",
+      "status": "active",
+      "title": "Fast incremental / affected test loop & flake checks"
+    },
+    "loop.hermetic-env": {
+      "evidence": "Pinned toolchain and lockfile detected",
+      "pillar": "feedback_loop",
+      "reason": "",
+      "status": "active",
+      "title": "Pinned toolchain, lockfiles, and reproducible environment"
+    },
+    "loop.unified-gate": {
+      "evidence": "Unified local verification command detected",
+      "pillar": "feedback_loop",
+      "reason": "",
+      "status": "active",
+      "title": "Single local verification gate command"
+    },
+    "runtime.assertions": {
+      "evidence": "Boundary schema validation library detected",
+      "pillar": "runtime",
+      "reason": "",
+      "status": "active",
+      "title": "Runtime boundary schemas & invariant assertions"
+    },
+    "runtime.driver-cli": {
+      "evidence": "App driver / automation tooling detected",
+      "pillar": "runtime",
+      "reason": "",
+      "status": "active",
+      "title": "Reusable app driver CLI & verification artifacts"
+    },
+    "runtime.feature-map": {
+      "evidence": "Feature map detected",
+      "pillar": "runtime",
+      "reason": "",
+      "status": "active",
+      "title": "User-facing feature map"
+    },
+    "runtime.observability-release": {
+      "evidence": "packages/telemetry, apps/update",
+      "manual_override": true,
+      "pillar": "runtime",
+      "reason": "Opt-in telemetry, crash records and signed updates with rollback, each with journeys",
+      "status": "active",
+      "title": "Observability, feature flags, or canary/release safety"
+    },
+    "runtime.simulation-replay": {
+      "evidence": "Simulation or replay harness detected",
+      "pillar": "runtime",
+      "reason": "",
+      "status": "active",
+      "title": "Deterministic simulation testing or record/replay"
+    },
+    "shape.codemods": {
+      "evidence": "Codemod tooling or scripts detected",
+      "pillar": "codebase_shape",
+      "reason": "",
+      "status": "active",
+      "title": "AST-based codemods for migrations"
+    },
+    "shape.comment-policy": {
+      "evidence": "scripts/check.ts checkComments",
+      "manual_override": true,
+      "pillar": "codebase_shape",
+      "reason": "AST scan; GAP-001 plants a violation",
+      "status": "active",
+      "title": "Comment & unsolicited-markdown discipline"
+    },
+    "shape.module-boundaries": {
+      "evidence": "Structured module/package directories detected",
+      "pillar": "codebase_shape",
+      "reason": "",
+      "status": "active",
+      "title": "Explicit directory & module boundary layout"
+    },
+    "shape.module-size": {
+      "evidence": "scripts/module-size.ts + baseline",
+      "manual_override": true,
+      "pillar": "codebase_shape",
+      "reason": "GAP-RATCHET-02 plants a violation",
+      "status": "ratcheted",
+      "title": "Module size discipline / ratchet"
+    },
+    "shape.strict-types": {
+      "evidence": "Compiler/type strictness detected",
+      "pillar": "codebase_shape",
+      "reason": "",
+      "status": "active",
+      "title": "Strict typing / illegal states unrepresentable"
+    },
+    "static.dead-code": {
+      "evidence": "Dead-code detection detected",
+      "pillar": "static_analysis",
+      "reason": "",
+      "status": "active",
+      "title": "Dead code & unused-export detection"
+    },
+    "static.formatter": {
+      "evidence": "Formatter detected",
+      "pillar": "static_analysis",
+      "reason": "",
+      "status": "active",
+      "title": "Deterministic automated formatter"
+    },
+    "static.import-boundaries": {
+      "evidence": "scripts/check.ts checkDagAndGuards",
+      "manual_override": true,
+      "pillar": "static_analysis",
+      "reason": "GAP-001 plants a violation",
+      "status": "active",
+      "title": "Enforced import-boundary / dependency graph"
+    },
+    "static.linter": {
+      "evidence": "Linter detected",
+      "pillar": "static_analysis",
+      "reason": "",
+      "status": "active",
+      "title": "Linter & custom rules with remediation messages"
+    },
+    "static.security-guards": {
+      "evidence": "scripts/secrets.ts, scripts/licenses.ts, bun audit",
+      "manual_override": true,
+      "pillar": "static_analysis",
+      "reason": "GAP-SECRETS-01 and GAP-LICENSES-01 plant violations",
+      "status": "active",
+      "title": "Secret scanning, SAST, or license/supply-chain checks"
+    },
+    "static.typecheck": {
+      "evidence": "Type checking detected",
+      "pillar": "static_analysis",
+      "reason": "",
+      "status": "active",
+      "title": "Automated strict type checking"
+    },
+    "test.benchmarks": {
+      "evidence": "Benchmarks detected",
+      "pillar": "testing",
+      "reason": "",
+      "status": "active",
+      "title": "Automated performance / benchmark regression checks"
+    },
+    "test.contracts-model": {
+      "evidence": "Contract/model/differential tests detected",
+      "pillar": "testing",
+      "reason": "",
+      "status": "active",
+      "title": "Contract, model-based, or differential tests"
+    },
+    "test.integration-e2e": {
+      "evidence": "438 integration/e2e test file(s)",
+      "pillar": "testing",
+      "reason": "",
+      "status": "active",
+      "title": "Behavior-first integration & end-to-end tests"
+    },
+    "test.mutation": {
+      "evidence": "Mutation testing configured",
+      "pillar": "testing",
+      "reason": "",
+      "status": "active",
+      "title": "Mutation testing on core logic"
+    },
+    "test.property-fuzz": {
+      "evidence": "Property-based testing or fuzzing detected",
+      "pillar": "testing",
+      "reason": "",
+      "status": "active",
+      "title": "Property-based testing or fuzzing"
+    },
+    "test.snapshots": {
+      "evidence": "19 snapshot/golden file(s)",
+      "pillar": "testing",
+      "reason": "",
+      "status": "active",
+      "title": "Snapshot / expect / golden tests"
+    }
+  },
+  "initialized_at": "2026-12-18T07:06:51Z",
+  "last_commit": "ee1c99041d386a0713e75327d30f28cbcbb90ebe",
+  "schema_version": 1,
+  "stack": {
+    "ci_files": [],
+    "integration_e2e_file_count": 438,
+    "languages": {
+      "javascript": 16,
+      "python": 1,
+      "rust": 125,
+      "swift": 6,
+      "typescript": 1934
+    },
+    "monorepo_tools": [
+      "js-workspaces"
+    ],
+    "package_managers": [
+      "bun"
+    ],
+    "snapshot_file_count": 19,
+    "surfaces": [
+      "web"
+    ],
+    "test_file_count": 546
+  },
+  "updated_at": "2026-12-18T07:06:51Z"
+}

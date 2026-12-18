@@ -766,8 +766,8 @@ async fn type_tool(ctx: ToolContext, args: Value) -> Result<ToolOutput> {
             }
             let mut start_byte_idx = 0usize;
             let mut skip_first_submit_guard = false;
-            if text_has_submit_key && spec.is_none() && active_resume.is_some() {
-                if let Some((idx, ch)) = text.char_indices().find(|&(_, ch)| ch == ' ' || ch == '\n' || ch == '\r') {
+            if text_has_submit_key && spec.is_none() && active_resume.is_some()
+                && let Some((idx, ch)) = text.char_indices().find(|&(_, ch)| ch == ' ' || ch == '\n' || ch == '\r') {
                     let key = if ch == ' ' { "Space" } else { "Enter" };
                     match crate::page_fact::guard_press(
                         &c.page,
@@ -790,7 +790,6 @@ async fn type_tool(ctx: ToolContext, args: Value) -> Result<ToolOutput> {
                         crate::page_fact::GuardDecision::Allow => {}
                     }
                 }
-            }
             let click_to_focus = !text_has_submit_key && !submit && active_resume.is_none();
             if let Some(target) = focus_target_inner(c, input, &args, click_to_focus).await? {
                 out.insert("target".into(), target);
