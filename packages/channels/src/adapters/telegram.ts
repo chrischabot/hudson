@@ -439,13 +439,6 @@ export function makeTelegramAdapter(
 			...(causeId ? { causeId } : {}),
 		}).pipe(
 			Effect.flatMap(({ json }) => {
-				// external(https://core.telegram.org/bots/api#editmessagetext): an edit replayed onto identical text answers 400 "message is not modified", which means the edit already landed
-				if (
-					json.ok === false &&
-					method === "editMessageText" &&
-					/message is not modified/iu.test(asStr(json.description) ?? "")
-				)
-					return Effect.succeed(asObj(json.result) ?? {});
 				if (json.ok === false) {
 					const errCode = asNum(json.error_code);
 					const retryAfter = asNum(asObj(json.parameters)?.retry_after);
@@ -467,6 +460,11 @@ export function makeTelegramAdapter(
 				}
 				return Effect.succeed(asObj(json.result) ?? {});
 			}),
+			// external(https://core.telegram.org/bots/api#editmessagetext): an edit replayed onto identical text answers 400 "message is not modified", which means the edit already landed
+			Effect.catchIf(
+				(error) => method === "editMessageText" && /message is not modified/iu.test(error.message),
+				() => Effect.succeed<Record<string, unknown>>({}),
+			),
 		);
 
 	const explicitCredAllowList = parseOwnerAllowListCredential(binding.credentials.ownerAllowList);

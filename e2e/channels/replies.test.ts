@@ -9,14 +9,16 @@ import {
 } from "./driver.ts";
 
 const OWNER_CHAT = 4242;
+const SWEEPS = 1500;
 const ANSWER = "The quarterly filing is ready for your review";
 const isReply = (text: unknown) =>
 	text !== "Linked to Hudson" && !String(text).startsWith("Good morning");
 
-test("UJ-12: a host killed mid-stream delivers the Chief's reply to the owner exactly once", async () => {
-	await using clean = new AsyncDisposableStack();
+const QUESTION = "Is the filing ready?";
+
+async function ask(clean: AsyncDisposableStack) {
 	const model = startResponses((request) =>
-		JSON.stringify(request.input).includes("Is the filing ready?") ? ANSWER : "Noted.",
+		JSON.stringify(request.input).includes(QUESTION) ? ANSWER : "Noted.",
 	);
 	clean.defer(() => model.endpoint.stop(true));
 	const telegram = startTelegramDouble();
@@ -25,34 +27,81 @@ test("UJ-12: a host killed mid-stream delivers the Chief's reply to the owner ex
 	clean.defer(host.stop);
 	await createChief(host);
 	await connectTelegram(host, telegram, OWNER_CHAT);
+	const texts = (method: string) =>
+		telegram.calls
+			.filter((c) => c.method === method && isReply(c.body.text))
+			.map((c) => String(c.body.text));
+	const shown = () => [...telegram.messages.values()].map((m) => m.text).filter(isReply);
+	const quiet = async () => {
+		const before = telegram.calls.length;
+		await Bun.sleep(SWEEPS);
+		return telegram.calls.length - before;
+	};
+	return { host, telegram, texts, shown, quiet };
+}
 
+test("UJ-12: a host killed mid-stream delivers the Chief's reply to the owner exactly once, and then leaves it alone", async () => {
+	await using clean = new AsyncDisposableStack();
+	const { host, telegram, texts, shown, quiet } = await ask(clean);
 	telegram.holdNextEdit((call) => call.body.text === ANSWER);
-	telegram.sendText(OWNER_CHAT, "Is the filing ready?");
-	const placeholder = await until(() =>
-		telegram.calls.find((c) => c.method === "sendMessage" && isReply(c.body.text)),
-	);
-	await until(() =>
-		[...telegram.messages.values()].some((m) => m.text === ANSWER) ? true : undefined,
-	);
+	telegram.sendText(OWNER_CHAT, QUESTION);
+	await until(() => (shown().includes(ANSWER) ? true : undefined));
 	await host.crash();
 	telegram.release();
 	await host.restart();
 
-	const replyMessages = () =>
-		telegram.calls.filter((c) => c.method === "sendMessage" && isReply(c.body.text));
-	await until(
-		() =>
-			telegram.calls.filter((c) => c.method === "editMessageText" && c.body.text === ANSWER)
-				.length >= 2
-				? true
-				: undefined,
-		30000,
+	await until(() => (texts("editMessageText").length >= 2 ? true : undefined), 30000);
+	expect(await quiet()).toBe(0);
+	expect(texts("sendMessage")).toEqual(["…"]);
+	expect(texts("editMessageText")).toEqual([ANSWER, ANSWER]);
+	expect(shown()).toEqual([ANSWER]);
+}, 90000);
+
+test("UJ-12: a message still on its way to a slow Telegram is not sent a second time", async () => {
+	await using clean = new AsyncDisposableStack();
+	const { telegram, texts, shown, quiet } = await ask(clean);
+	telegram.holdNextSend((call) => call.body.text === "…");
+	telegram.sendText(OWNER_CHAT, QUESTION);
+	await until(() => (texts("sendMessage").length > 0 ? true : undefined));
+	expect(await quiet()).toBe(0);
+	telegram.release();
+	await until(() => (shown().includes(ANSWER) ? true : undefined));
+	expect(texts("sendMessage")).toEqual(["…"]);
+	expect(shown()).toEqual([ANSWER]);
+}, 90000);
+
+test("UJ-12: an answer whose message the owner deleted arrives once as a new message", async () => {
+	await using clean = new AsyncDisposableStack();
+	const { telegram, texts, shown, quiet } = await ask(clean);
+	telegram.holdNextSend((call) => call.body.text === "…");
+	telegram.sendText(OWNER_CHAT, QUESTION);
+	const [id] = await until(() => [...telegram.messages].find(([, m]) => m.text === "…"));
+	telegram.messages.delete(id);
+	telegram.release();
+	await until(() => (shown().includes(ANSWER) ? true : undefined), 30000);
+	expect(await quiet()).toBe(0);
+	expect(texts("sendMessage")).toEqual(["…", ANSWER]);
+	expect(shown()).toEqual([ANSWER]);
+}, 90000);
+
+test("UJ-12: Hudson waits as long as Telegram asks before it tries an edit again", async () => {
+	await using clean = new AsyncDisposableStack();
+	const { host, telegram, texts, shown, quiet } = await ask(clean);
+	telegram.refuse(({ method }) =>
+		method === "editMessageText"
+			? Response.json(
+					{ ok: false, error_code: 429, parameters: { retry_after: 600 } },
+					{ status: 429, headers: { "retry-after": "600" } },
+				)
+			: undefined,
 	);
-	await Bun.sleep(250);
-	expect(replyMessages()).toHaveLength(1);
-	expect(String(placeholder.body.chat_id)).toBe(String(OWNER_CHAT));
-	const delivered = [...telegram.messages.values()].filter(
-		(m) => m.chatId === String(OWNER_CHAT) && isReply(m.text),
-	);
-	expect(delivered.map((m) => m.text)).toEqual([ANSWER]);
+	telegram.sendText(OWNER_CHAT, QUESTION);
+	await until(() => (texts("editMessageText").length >= 2 ? true : undefined));
+	expect(await quiet()).toBe(0);
+	telegram.refuse(undefined);
+	expect(await quiet()).toBe(0);
+	await host.advance(601_000);
+	await until(() => (shown().includes(ANSWER) ? true : undefined));
+	expect(texts("sendMessage")).toEqual(["…"]);
+	expect(await quiet()).toBe(0);
 }, 90000);

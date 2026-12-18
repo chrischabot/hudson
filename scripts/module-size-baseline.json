@@ -37,7 +37,7 @@
 		"packages/channels/src/attachments-edge.ts": 893,
 		"packages/channels/src/cards.ts": 1731,
 		"packages/channels/src/delivery.ts": 1882,
-		"packages/channels/src/local-runtime.ts": 1204,
+		"packages/channels/src/local-runtime.ts": 1192,
 		"packages/channels/src/local.ts": 3215,
 		"packages/channels/src/notifications.ts": 837,
 		"packages/channels/src/outbox.ts": 947,

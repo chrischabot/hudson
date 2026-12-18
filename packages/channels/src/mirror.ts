@@ -85,7 +85,7 @@ function isNoReplyFinal(text: string): boolean {
 	return text.trim() === "NO_REPLY";
 }
 
-function preallocateMirrorOutboundId(params: {
+export function preallocateMirrorOutboundId(params: {
 	readonly runId: string;
 	readonly bindingId: string;
 	readonly conversationId: string;

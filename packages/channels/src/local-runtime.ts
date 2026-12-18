@@ -48,6 +48,7 @@ import type {
 import { OUTBOX_ABANDONMENT_MS } from "./outbox.ts";
 import { ChannelError, type ChannelPlatform, channelProfile } from "./profiles.ts";
 import type { ChannelTarget, NoticeRecord } from "./storage.ts";
+import { makeStreamRepair } from "./stream-repair.ts";
 import type { StreamAcceptResult } from "./streams.ts";
 
 const utf8Encoder = new TextEncoder();
@@ -1102,20 +1103,7 @@ export function startLocalChannelRuntime(
 			}
 		});
 
-		const repairStreams = Effect.gen(function* () {
-			const behind = yield* storage.read((state) =>
-				Effect.succeed(
-					[...state.streams.values()].filter(
-						(s) => s.kind === "stream" && s.appliedRevision < s.receivedRevision,
-					),
-				),
-			);
-			for (const stream of behind) {
-				const adapter = yield* adapterFor(stream.bindingId);
-				if (adapter)
-					yield* gateway.streams.reconcileInterrupted({ outboundId: stream.outboundId, adapter });
-			}
-		});
+		const repairStreams = makeStreamRepair({ storage, streams: gateway.streams, adapterFor });
 
 		const step = (name: string, effect: Effect.Effect<void, ChannelError | CarrierFailure>) =>
 			effect.pipe(

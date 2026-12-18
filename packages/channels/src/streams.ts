@@ -9,16 +9,17 @@ import {
 import { openObject, sealObject } from "@hudson/protocol/hpke";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
-import type {
+import * as Semaphore from "effect/Semaphore";
+import {
 	CarrierFailure,
-	ChannelAdapterService,
-	ChannelPlan,
-	OutboundFileDescriptor,
-	PlanTask,
-	StreamDisplay,
+	type ChannelAdapterService,
+	type ChannelPlan,
+	type OutboundFileDescriptor,
+	type PlanTask,
+	type StreamDisplay,
 } from "./algebra.ts";
 import { recordSuggestedRepliesInState, type SuggestedReplyButton } from "./cards.ts";
-import { channelPlanMarkdown, type MirrorFrame } from "./mirror.ts";
+import { channelPlanMarkdown, type MirrorFrame, preallocateMirrorOutboundId } from "./mirror.ts";
 import type { ChannelOutboxService } from "./outbox.ts";
 import { ChannelError } from "./profiles.ts";
 import type { ChannelStorageService, StreamRecord } from "./storage.ts";
@@ -62,6 +63,7 @@ export interface ChannelStreamsService {
 		readonly adapterFor: (bindingId: string) => Effect.Effect<ChannelAdapterService | undefined>;
 	}) => Effect.Effect<StreamAcceptResult, ChannelError | CarrierFailure>;
 	readonly getStream: (outboundId: string) => Effect.Effect<StreamRecord | undefined, ChannelError>;
+	readonly busy: (outboundId: string) => boolean;
 	readonly reconcileInterrupted: (params: {
 		readonly outboundId: string;
 		readonly adapter: ChannelAdapterService;
@@ -110,6 +112,24 @@ export function makeChannelStreams(
 	storage: ChannelStorageService,
 	ports: ChannelStreamsPorts,
 ): ChannelStreamsService {
+	const turns = new Map<string, { readonly lock: Semaphore.Semaphore; users: number }>();
+	// invariant(AD-32): one writer per stream, so a repair never mistakes a carrier call still in flight for an interrupted one
+	const inTurn = <A, E>(outboundId: string, effect: Effect.Effect<A, E>): Effect.Effect<A, E> =>
+		Effect.acquireUseRelease(
+			Effect.sync(() => {
+				const turn = turns.get(outboundId) ?? { lock: Semaphore.makeUnsafe(1), users: 0 };
+				turn.users += 1;
+				turns.set(outboundId, turn);
+				return turn;
+			}),
+			(turn) => turn.lock.withPermits(1)(effect),
+			(turn) =>
+				Effect.sync(() => {
+					turn.users -= 1;
+					if (turn.users === 0) turns.delete(outboundId);
+				}),
+		);
+
 	const sealBody = (outboundId: string, body: SealedStreamBody) =>
 		sealObject({
 			key: ports.ingressKey,
@@ -143,7 +163,7 @@ export function makeChannelStreams(
 				existing.appliedRevision < existing.receivedRevision
 					? yield* adapterFor(existing.bindingId)
 					: undefined;
-			if (adapter) return yield* reconcileInterrupted({ outboundId: existing.outboundId, adapter });
+			if (adapter) return yield* reconcile({ outboundId: existing.outboundId, adapter });
 			return {
 				outboundId: existing.outboundId,
 				receivedRevision: existing.receivedRevision,
@@ -153,7 +173,7 @@ export function makeChannelStreams(
 			};
 		});
 
-	const accept: ChannelStreamsService["accept"] = (params) =>
+	const acceptFrame: ChannelStreamsService["accept"] = (params) =>
 		Effect.gen(function* () {
 			const now = yield* Clock.currentTimeMillis;
 			const { bindingId, fromThreadId, frame, adapterFor } = params;
@@ -520,10 +540,26 @@ export function makeChannelStreams(
 			};
 		});
 
+	const postAgain = (row: StreamRecord, markdown: string) =>
+		ports.outbox
+			.post({
+				outboundId: preallocateMirrorOutboundId({
+					runId: row.outboundId,
+					bindingId: row.bindingId,
+					conversationId: row.conversationId,
+					part: "again",
+				}),
+				bindingId: row.bindingId,
+				conversationId: row.conversationId,
+				markdown,
+				...(row.fromThreadId ? { fromThreadId: row.fromThreadId } : {}),
+			})
+			.pipe(Effect.asVoid);
+
 	const getStream: ChannelStreamsService["getStream"] = (outboundId) =>
 		storage.read((state) => Effect.succeed(state.streams.get(outboundId)));
 
-	const reconcileInterrupted: ChannelStreamsService["reconcileInterrupted"] = (params) =>
+	const reconcile: ChannelStreamsService["reconcileInterrupted"] = (params) =>
 		Effect.gen(function* () {
 			const now = yield* Clock.currentTimeMillis;
 			const row = yield* storage.read((state) =>
@@ -574,7 +610,7 @@ export function makeChannelStreams(
 				if (openedNow) {
 					appliedRevision = row.receivedRevision;
 				} else if (primaryId) {
-					yield* params.adapter.perform({
+					const edit = params.adapter.perform({
 						kind: row.closed ? "close" : "delta",
 						bindingId: row.bindingId,
 						generation: params.adapter.generation,
@@ -587,6 +623,12 @@ export function makeChannelStreams(
 							...(body.step ? { step: body.step } : {}),
 						},
 					});
+					yield* edit.pipe(
+						Effect.catchIf(
+							(error) => error instanceof CarrierFailure && error.code === "rejected",
+							() => (row.closed ? postAgain(row, body.text) : Effect.void),
+						),
+					);
 					appliedRevision = row.receivedRevision;
 				}
 			}
@@ -615,8 +657,9 @@ export function makeChannelStreams(
 		});
 
 	return {
-		accept,
+		accept: (params) => inTurn(params.frame.outboundId, acceptFrame(params)),
 		getStream,
-		reconcileInterrupted,
+		busy: (outboundId) => turns.has(outboundId),
+		reconcileInterrupted: (params) => inTurn(params.outboundId, reconcile(params)),
 	};
 }

@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openOwnerSocket } from "@hudson/client/owner-socket";
 import { recordToolReceipts } from "../executive/driver/tool-coverage.ts";
+import { killProcessGroup, trackProcessGroup, untrackProcessGroup } from "../process-group.ts";
 
 export async function until<T>(
 	probe: () => Promise<T | undefined> | T | undefined,
@@ -37,6 +38,8 @@ export function startTelegramDouble(token = "123456:local-double") {
 	let nextUpdate = 1;
 	let nextMessage = 100;
 	let holdEdit: ((call: TelegramCall) => boolean) | undefined;
+	let holdSend: ((call: TelegramCall) => boolean) | undefined;
+	let refuse: ((call: TelegramCall) => Response | undefined) | undefined;
 	const held: (() => void)[] = [];
 	const server = Bun.serve({
 		hostname: "127.0.0.1",
@@ -79,6 +82,8 @@ export function startTelegramDouble(token = "123456:local-double") {
 					ok: true,
 					result: { file_path: `media/${url.searchParams.get("file_id")}` },
 				});
+			const refusal = refuse?.({ method, body });
+			if (refusal) return refusal;
 			if (method === "sendMessage") {
 				const id = nextMessage++;
 				messages.set(id, {
@@ -86,6 +91,10 @@ export function startTelegramDouble(token = "123456:local-double") {
 					text: String(body.text),
 					markup: body.reply_markup,
 				});
+				if (holdSend?.({ method, body })) {
+					holdSend = undefined;
+					await new Promise<void>((resolve) => held.push(resolve));
+				}
 				return Response.json({
 					ok: true,
 					result: { message_id: id, chat: { id: body.chat_id }, date: 0 },
@@ -162,6 +171,12 @@ export function startTelegramDouble(token = "123456:local-double") {
 		holdNextEdit(match: (call: TelegramCall) => boolean) {
 			holdEdit = match;
 		},
+		holdNextSend(match: (call: TelegramCall) => boolean) {
+			holdSend = match;
+		},
+		refuse(answer: ((call: TelegramCall) => Response | undefined) | undefined) {
+			refuse = answer;
+		},
 		release() {
 			for (const resolve of held.splice(0)) resolve();
 		},
@@ -193,8 +208,9 @@ export async function startChannelHost(
 		if (reply.error) throw new Error(reply.error);
 		return reply.result as Record<string, unknown>;
 	};
-	const launch = () =>
-		Bun.spawn(
+	const launched: number[] = [];
+	const launch = () => {
+		const spawned = Bun.spawn(
 			[
 				process.execPath,
 				new URL("./fixtures/channel-host.ts", import.meta.url).pathname,
@@ -213,8 +229,13 @@ export async function startChannelHost(
 				stdin: "ignore",
 				stdout: "ignore",
 				stderr: "pipe",
+				detached: true,
 			},
 		);
+		launched.push(spawned.pid);
+		trackProcessGroup(spawned.pid);
+		return spawned;
+	};
 	let proc = launch();
 	let stderr = new Response(proc.stderr).text();
 	const connect = () =>
@@ -282,6 +303,10 @@ export async function startChannelHost(
 			const timer = setTimeout(() => proc.kill("SIGKILL"), 3000);
 			await proc.exited;
 			clearTimeout(timer);
+			for (const pid of launched) {
+				killProcessGroup(pid, "SIGKILL");
+				untrackProcessGroup(pid);
+			}
 			await rm(home, { recursive: true, force: true });
 		},
 	};
