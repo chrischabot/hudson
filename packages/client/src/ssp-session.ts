@@ -652,6 +652,13 @@ interface ThreadEntriesBatch {
 }
 
 const EntriesPage = Schema.Struct({ entries: Schema.Array(Schema.Unknown) });
+const LiveText = Schema.is(
+	Schema.Struct({
+		kind: Schema.Literal("runner.update"),
+		class: Schema.Literal("live"),
+		cursor: Schema.Struct({ head: Schema.Number }),
+	}),
+);
 const PAGE = 64;
 
 export function followThreadEntries(
@@ -699,9 +706,10 @@ export function followThreadEntries(
 				if (page.entries.length < PAGE) return { after, entries };
 			}
 		});
-		const wakes = session
-			.subscribe(`thread:${options.thread}`)
-			.pipe(Stream.map((): void => undefined));
+		const wakes = session.subscribe(`thread:${options.thread}`).pipe(
+			Stream.filter(({ body }) => !LiveText(body) || body.cursor.head > after),
+			Stream.map((): void => undefined),
+		);
 		const triggers =
 			options.idleRereadMs === undefined
 				? wakes
