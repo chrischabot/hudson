@@ -6,13 +6,32 @@ You can draw and save offline. Double-click empty space to make a note. Pick the
 
 ## Try a conversation
 
-1. Sign in to the local Codex CLI with ChatGPT. Voice needs a compatible Codex app-server with realtime voice and reasoning model access. Hudson uses the default reasoning model offered by your Codex account and lets Codex select its realtime voice model. To select specific supported models, set `HUDSON_WHITEBOARD_MODEL` and `HUDSON_WHITEBOARD_VOICE_MODEL` before opening Hudson.
+1. Sign in to the local Codex CLI with ChatGPT. Voice needs a compatible Codex app-server with realtime voice and reasoning model access. Hudson uses the default reasoning model offered by your Codex account. It requests `gpt-live-1.2-codex` for voice. The service decides which model actually handles the call. To select specific supported models, set `HUDSON_WHITEBOARD_MODEL` and `HUDSON_WHITEBOARD_VOICE_MODEL` before opening Hudson.
 2. Choose **Context** if you want to include recent messages, a project brief or a few text files. Review the material before sharing.
-3. Choose **Start voice**. Hudson checks the Codex sign-in, included usage and reasoning model before asking for the microphone. Grant microphone access to connect. Try “Draw a browser and a server. Show me where the request starts.”
+3. Choose **Start voice**. Hudson checks the Codex sign-in, included usage and reasoning model again before asking for the microphone. Grant microphone access to connect. Try “Draw a browser and a server. Show me where the request starts.”
 4. Select the arrow and ask “Why do we need this step? Show me what changes if we add a cache.” Speak over the reply to interrupt. You can also mute your microphone and type a question during the call.
 5. Use **Undo** to take back a drawing, including a change by Hudson. **End call** releases the microphone and leaves the drawing open.
 
 Press Enter to save a note or Shift-Enter to insert a line. Use the arrow keys to nudge the selected note or stroke. Delete removes it and any attached arrows. Command-Z undoes the last edit and Shift-Command-Z redoes it. Undo history lasts until you close the board.
+
+## Choose a voice and reply pace
+
+Before starting a call, open **Voice settings**. The voice list comes from your ChatGPT account. Pick a voice, choose **Change account voice** and confirm in the desktop dialog. This changes the voice for future calls across the account, including other Codex clients. Closing the panel without confirming leaves the account alone.
+
+Choose **Patient** if you often stop mid-sentence to think, **Natural** for conversation or **Quick** for short exchanges. These choices guide the model and change how long Hudson quiets its speaker after you talk. The Codex connection does not offer a precise server-side pause duration. Speaking over Hudson also interrupts the current reasoning turn and cancels an active lookup.
+
+## Show Hudson what you see
+
+**Allow live sharing** lets the next call reserve a video channel. You can switch it off in **Voice settings** for audio only. The channel starts empty. Hudson never opens the camera.
+
+During a call, choose **Share** and then one of the following.
+
+- **Share board** sends a drawing of the board viewport, including strokes in progress, selected objects and a red dot for your pointer. Try pointing at an arrow and asking “What would break if I reversed this?” The video excludes side panels, draft text, captions and other windows. The reasoning tools still have their usual access to saved board objects.
+- **Share window or screen** opens a desktop picker. Select the smallest window you need. Hide sensitive text and notifications before choosing an entire display. macOS may require Screen Recording access. Hudson does not send system audio.
+
+Speak or type a question while sharing. Live voice can use the view and delegate changes to the drawing tools. Use the drawing tools and Findings to check fine details. Live video can miss small labels or fast movements.
+
+The sharing bar stays visible until you choose **Stop sharing** or end the call. Muting the microphone leaves sharing on. Stop sharing before choosing another source. Earlier frames may remain in the conversation after you stop. If Codex declines video, keep talking or end the call and reconnect with **Allow live sharing** off.
 
 ## Investigate a project
 
@@ -43,7 +62,7 @@ The folder index has a 24,000-file limit. Each worker has up to 14 read operatio
 
 ## What leaves the Mac
 
-Voice sends your microphone audio to OpenAI. The backing reasoning session can read the current diagram, selection, typed questions and any context you choose. It can add, update, remove and point at objects. If you allow investigations, the orchestrator and workers also use your Codex sign-in. Questions, source names, file paths, excerpts and findings can reach OpenAI. The investigation tools have no write access to your project.
+Voice sends your microphone audio to OpenAI. While sharing, OpenAI also receives the selected video feed. Hudson does not record video. The backing reasoning session can read the current diagram, selection, typed questions and any context you choose. It can add, update, remove and point at objects. If you allow investigations, the orchestrator and workers also use your Codex sign-in. Questions, source names, file paths, excerpts and findings can reach OpenAI. The investigation tools have no write access to your project.
 
 The project brief can include the project name and goal, an available plan summary and up to three reports. It may finish loading after the board opens. Preview the brief in **Context**. Choosing **Include project brief** keeps that version until you deselect it.
 
@@ -53,10 +72,12 @@ Hudson saves the drawing under the desktop profile’s whiteboards directory. It
 
 ## Included usage
 
-Voice uses the local Codex sign-in. Hudson refuses API-key authentication, unrecognized or metered plans, provider overrides and missing permission for ordinary included usage. It checks reported usage at startup and every 15 seconds and listens for limit updates. It stops at 95% of a reported usage window or on a drop in reported credits. There is no API-key fallback or automatic purchase.
+Voice uses the local Codex sign-in. To connect quickly, Hudson prepares a call while the whiteboard is open: it starts an isolated Codex process, checks the sign-in, plan, usage and default reasoning model, and builds the audio and video connection offer. Preparing reads account state only. It starts no conversation, sends no audio and doesn’t open the microphone. Hudson repeats the configuration, sign-in and usage checks when you choose **Start voice**, rebuilds an offer older than two minutes, and closes the prepared process after ten idle minutes or when the last whiteboard closes. OpenAI’s Instant Connect tickets need an API key, so Hudson doesn’t use them.
+
+Hudson refuses API-key authentication, unrecognized or metered plans, provider overrides and missing permission for ordinary included usage. It requires an identifiable account and checks reported usage at startup and every 15 seconds and listens for limit updates. It stops at 95% of a reported usage window or on a drop in reported credits. There is no API-key fallback or automatic purchase.
 
 These checks depend on the timestamps and accuracy of provider reports. Only the provider can enforce a hard spending limit. A call can consume included allowance. If a call stops, the diagram is still available for local editing.
 
 ## Verification
 
-Run `bun scripts/test.ts e2e/desktop/whiteboard.test.ts e2e/desktop/whiteboard-mission.test.ts` for isolated desktop and mission journeys. They use a local WebRTC peer, a virtual microphone and a test Codex process. They do not contact a model or use a personal sign-in. The [desktop security journeys](../e2e/desktop/desktop-security.test.ts) also verify project context and cross-room isolation.
+Run `bun scripts/test.ts e2e/desktop/whiteboard.test.ts e2e/desktop/whiteboard-mission.test.ts e2e/desktop/whiteboard-live.test.ts` for isolated desktop and mission journeys. They use a local WebRTC peer, a virtual microphone and a test Codex process. They do not contact a model or use a personal sign-in. The [desktop security journeys](../e2e/desktop/desktop-security.test.ts) also verify project context and cross-room isolation.

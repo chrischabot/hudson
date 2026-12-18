@@ -1,8 +1,13 @@
-import type { WhiteboardRequest, WhiteboardResponse } from "@hudson/platform/whiteboard";
+import type { BoardPace, WhiteboardRequest, WhiteboardResponse } from "@hudson/platform/whiteboard";
+import { type LiveState, LiveView } from "./live-view.ts";
+import { canSendVideo, negotiate, type Offer } from "./offer.ts";
 
 export type Exchange = (request: WhiteboardRequest) => Promise<WhiteboardResponse>;
 type Port = {
 	readonly session: string;
+	readonly pace: BoardPace;
+	readonly visuals: boolean;
+	readonly sharing: (state: LiveState, error?: string) => void;
 	readonly request: Exchange;
 	readonly status: (value: "listening" | "speaking" | "hearing") => void;
 	readonly end: (message: string) => void;
@@ -19,6 +24,7 @@ function level(source: AnalyserNode, buffer: Float32Array<ArrayBuffer>) {
 
 export class BoardVoice {
 	readonly id = crypto.randomUUID();
+	view?: LiveView;
 	private peer?: RTCPeerConnection;
 	private audio?: HTMLAudioElement;
 	private mic?: MediaStream;
@@ -31,7 +37,9 @@ export class BoardVoice {
 	private heartbeat: number | undefined;
 	private deadline: number | undefined;
 	private disconnection: number | undefined;
+	private shareDeadline: number | undefined;
 	private status = "";
+	private stopped: Promise<void> = Promise.resolve();
 
 	constructor(private readonly port: Port) {}
 
@@ -81,7 +89,10 @@ export class BoardVoice {
 			if (rms < threshold && now - lastVoice > 400) floor = 0.96 * floor + 0.04 * rms;
 			speaking = rms > threshold ? speaking + 1 : 0;
 			if (speaking >= 2) lastVoice = now;
-			const active = !this.muted && now - lastVoice < 260;
+			const active =
+				!this.muted &&
+				now - lastVoice <
+					(this.port.pace === "patient" ? 540 : this.port.pace === "quick" ? 150 : 260);
 			if (active !== talking) {
 				talking = active;
 				audio.volume = active ? 0 : 1;
@@ -99,7 +110,11 @@ export class BoardVoice {
 		void this.send("interrupt");
 	}
 
-	async start(context: string, access: { project?: string; folder?: string }) {
+	async start(
+		context: string,
+		access: { project?: string; folder?: string },
+		prepared: (visuals: boolean) => Promise<Offer | undefined>,
+	) {
 		if (
 			!navigator.mediaDevices?.getUserMedia ||
 			typeof RTCPeerConnection === "undefined" ||
@@ -109,14 +124,19 @@ export class BoardVoice {
 			return;
 		}
 		let step = "call";
+		let offer: Promise<Offer | undefined> = Promise.resolve(undefined);
 		this.deadline = window.setTimeout(
 			() => this.fail("Voice took too long to connect. Check your microphone and Codex sign-in."),
 			45000,
 		);
 		try {
 			this.started = true;
+			const visuals = this.port.visuals && canSendVideo();
+			offer = prepared(visuals);
 			const permission = await this.port.request({
 				op: "prepare",
+				pace: this.port.pace,
+				visuals,
 				...this.binding(),
 				context,
 				...access,
@@ -147,13 +167,47 @@ export class BoardVoice {
 			await ctx.resume();
 			if (this.closed) return;
 			step = "call";
-			const peer = new RTCPeerConnection({ iceServers: [] });
+			const ready = (await offer) ?? (await negotiate(visuals));
+			const { peer, video, channel, sdp } = ready;
 			this.peer = peer;
+			if (this.closed) {
+				peer.close();
+				return;
+			}
+			await ready.audio.sender.replaceTrack(track);
+			if (this.closed) return;
 			const audio = new Audio();
 			this.audio = audio;
 			audio.autoplay = true;
-			peer.addTrack(track, mic);
-			const channel = peer.createDataChannel("oai-events");
+			let started = false;
+			const enableSharing = () => {
+				if (!this.opened || this.closed || this.view) return;
+				if (video?.currentDirection !== "sendonly") {
+					this.port.sharing("unavailable");
+					return;
+				}
+				if (started) {
+					window.clearTimeout(this.shareDeadline);
+					this.view = new LiveView(
+						video.sender,
+						async (source) => {
+							const result = await this.port.request({ ...this.binding(), op: "sharing", source });
+							if (!result.ok) throw new Error(result.message);
+						},
+						this.port.sharing,
+					);
+					this.port.sharing("ready");
+				}
+			};
+			channel.onmessage = (e) => {
+				if (started || this.closed || typeof e.data !== "string") return;
+				try {
+					if (JSON.parse(e.data)?.type === "session.started") {
+						started = true;
+						enableSharing();
+					}
+				} catch {}
+			};
 			const connected = () => {
 				if (
 					this.closed ||
@@ -165,6 +219,11 @@ export class BoardVoice {
 					return;
 				window.clearTimeout(this.deadline);
 				this.opened = true;
+				if (video && !started)
+					this.shareDeadline = window.setTimeout(() => {
+						if (!this.closed && !this.view) this.port.sharing("unavailable");
+					}, 8000);
+				enableSharing();
 				this.port.status("listening");
 				this.heartbeat = window.setInterval(() => void this.send("heartbeat"), 7500);
 			};
@@ -174,12 +233,13 @@ export class BoardVoice {
 				window.clearTimeout(this.disconnection);
 				if (peer.connectionState === "failed" || peer.connectionState === "closed")
 					this.fail("Voice disconnected. The whiteboard is still here.");
-				else if (peer.connectionState === "disconnected")
+				else if (peer.connectionState === "disconnected") {
+					this.view?.stop();
 					this.disconnection = window.setTimeout(
 						() => this.fail("The call lost its connection."),
 						5000,
 					);
-				else connected();
+				} else connected();
 			};
 			peer.ontrack = (e) => {
 				if (this.closed || e.track.kind !== "audio") return;
@@ -192,23 +252,6 @@ export class BoardVoice {
 				e.track.onended = () => this.fail("The voice stream ended.");
 				connected();
 			};
-			const offer = await peer.createOffer();
-			if (this.closed) return;
-			await peer.setLocalDescription(offer);
-			if (peer.iceGatheringState !== "complete") {
-				await new Promise<void>((resolve) => {
-					const timer = window.setTimeout(resolve, 1300);
-					peer.onicegatheringstatechange = () => {
-						if (peer.iceGatheringState === "complete") {
-							window.clearTimeout(timer);
-							resolve();
-						}
-					};
-				});
-			}
-			if (this.closed) return;
-			const sdp = peer.localDescription?.sdp;
-			if (!sdp) throw new Error("missing offer");
 			const reply = await this.port.request({ op: "start", ...this.binding(), sdp });
 			if (this.closed) return;
 			if (!reply.ok) return this.fail(reply.message);
@@ -223,6 +266,8 @@ export class BoardVoice {
 						: permissionError
 					: "Couldn’t establish a private Codex voice connection. Check your network and try again.",
 			);
+		} finally {
+			if (!this.peer) void offer.then((o) => o?.peer.close());
 		}
 	}
 
@@ -232,8 +277,10 @@ export class BoardVoice {
 	}
 
 	close() {
-		if (this.closed) return;
+		if (this.closed) return this.stopped;
 		this.closed = true;
+		this.view?.close();
+		window.clearTimeout(this.shareDeadline);
 		window.clearTimeout(this.deadline);
 		window.clearTimeout(this.disconnection);
 		window.clearInterval(this.volumeTimer);
@@ -245,6 +292,7 @@ export class BoardVoice {
 		for (const track of this.mic?.getTracks() ?? []) track.stop();
 		this.peer?.close();
 		if (this.ctx) void this.ctx.close().catch(() => undefined);
-		if (this.started) void this.send("stop");
+		if (this.started) this.stopped = this.send("stop");
+		return this.stopped;
 	}
 }

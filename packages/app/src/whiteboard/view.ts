@@ -15,6 +15,7 @@ import {
 } from "./scene.ts";
 
 const marks = {
+	screen: "M3 4h18v14H3z M8 21h8 M12 8v7 M9 11l3-3 3 3",
 	point: "M4 3l5 17 3.3-7.3L20 9z M13 13l6 6",
 	note: "M4 4h16v11l-5 5H4z M15 20v-5h5 M8 9h8m-8 4h4",
 	arrow: "M4 19L19 4m-10 0h10v10",
@@ -372,7 +373,102 @@ function status<Msg>(h: Html.H<Msg>, m: BoardModel) {
 	);
 }
 
+function voicePanel<Msg>(h: Html.H<Msg>, m: BoardModel) {
+	const settings = m.panel === "voice";
+	const title = settings ? "Voice settings" : "Live sharing";
+	return h.aside
+		.class("wb-panel")
+		.attr("aria-label", title)
+		.children(
+			h.div
+				.class("wb-panel-head")
+				.children(h.strong.children(title), button(h, "dismiss", "Close panel", "close")),
+			settings
+				? h.div.class("wb-access wb-options").children(
+						h.strong.children("Reply pace"),
+						h.div
+							.class("wb-paces")
+							.children(
+								(["patient", "natural", "quick"] as const).map((p) =>
+									button(
+										h,
+										p,
+										p === "patient" ? "Patient" : p === "quick" ? "Quick" : "Natural",
+										undefined,
+										{ pressed: m.pace === p },
+									),
+								),
+							),
+						h.p.children(
+							m.pace === "patient"
+								? "Give me time to think between phrases."
+								: m.pace === "quick"
+									? "Keep answers short and respond promptly."
+									: "Follow the rhythm of the conversation.",
+						),
+						button(h, "allow-visuals", "Allow live sharing", m.visuals ? "check" : "screen", {
+							text: true,
+							pressed: m.visuals,
+						}),
+						h.p.children("Nothing is shown until you choose Share during a call."),
+						h.strong.children("ChatGPT account voice"),
+						m.loadingVoices
+							? h.p.attr("role", "status").children("Checking account voices…")
+							: m.voices
+								? h.div.class("wb-voice-choice").children(
+										h.select.attrs({ "aria-label": "Account voice", "data-wb-voice": "" }).children(
+											m.voices.voices.map((v) =>
+												h.option
+													.key(v.voice)
+													.attrs({
+														value: v.voice,
+														...(m.choice === v.voice ? { selected: "" } : {}),
+													})
+													.children(v.name + (v.accent ? ` · ${v.accent}` : "")),
+											),
+										),
+										button(h, "save-voice", "Change account voice", undefined, {
+											disabled: m.choice === m.voices.selected,
+										}),
+									)
+								: button(h, "reload-voices", "Reload voices"),
+						h.p.children(
+							"Changing this voice affects future calls across your account. Pace and sharing apply here only.",
+						),
+					)
+				: h.div.class("wb-access wb-options").children(
+						m.live === "ready" || m.live === "starting"
+							? [
+									h.p.children("Choose what to show OpenAI. Your microphone stays independent."),
+									button(h, "share-board", "Share board", "pen", {
+										text: true,
+										disabled: m.live !== "ready",
+									}),
+									h.p.children(
+										"Only the drawing in view and your pointer. Drafts and side panels stay private.",
+									),
+									button(h, "share-screen", "Share window or screen", "screen", {
+										text: true,
+										disabled: m.live !== "ready",
+									}),
+									h.p.children(
+										"Everything visible in your choice can be sent, including notifications. Hide sensitive information first.",
+									),
+									h.p.children(
+										"Stopping prevents new frames. Earlier images can remain in this conversation.",
+									),
+								]
+							: h.p.children(
+									m.live === "off"
+										? "Waiting for Codex to confirm live sharing…"
+										: "Live sharing is unavailable for this call. You can still talk and use the drawing tools.",
+								),
+					),
+		);
+}
+
 function panel<Msg>(h: Html.H<Msg>, m: BoardModel) {
+	if (m.panel === "voice" || m.panel === "visuals") return voicePanel(h, m);
 	if (m.panel === "evidence") return evidencePanel(h, m);
 	const text = m.panel === "conversation";
 	const title = text ? "Conversation" : "What Hudson can read";
@@ -476,6 +572,19 @@ function conversation<Msg>(h: Html.H<Msg>, m: BoardModel) {
 	const controls = h.div.key("controls");
 	return footer.class("wb-footer").children(
 		status(h, m),
+		m.live === "board" || m.live === "screen"
+			? h.div
+					.key("sharing")
+					.class("wb-sharing")
+					.children(
+						h.strong
+							.attr("role", "status")
+							.children(
+								m.live === "board" ? "Sharing board with OpenAI" : "Sharing screen with OpenAI",
+							),
+						button(h, "stop-sharing", "Stop sharing", "stop", { text: true }),
+					)
+			: null,
 		caption && busy
 			? h.div
 					.class("wb-caption")
@@ -485,6 +594,14 @@ function conversation<Msg>(h: Html.H<Msg>, m: BoardModel) {
 					)
 			: null,
 		controls.class("wb-call").children(
+			!busy
+				? button(h, "voice", "Voice settings", "settings", {
+						pressed: m.panel === "voice",
+						disabled: !m.loaded,
+					})
+				: joined && m.live !== "board" && m.live !== "screen"
+					? button(h, "visuals", "Share", "screen", { text: true, pressed: m.panel === "visuals" })
+					: null,
 			button(h, "sources", sharedCount ? `Context (${sharedCount})` : "Context", "file", {
 				text: true,
 				pressed: m.panel === "sources",
@@ -502,18 +619,21 @@ function conversation<Msg>(h: Html.H<Msg>, m: BoardModel) {
 						)
 				: null,
 			joined
-				? h.form.attrs({ "data-wb-form": "ask", "aria-label": "Type a question" }).children(
-						h.input.attrs({
-							type: "text",
-							"aria-label": "Question for Hudson",
-							placeholder: m.board.selection ? "Ask about the selection…" : "Ask Hudson…",
-							maxlength: "2000",
-							autocomplete: "off",
-						}),
-						h.button
-							.attrs({ type: "submit", "aria-label": "Ask Hudson", title: "Ask Hudson" })
-							.children(renderIcon(h, "send")),
-					)
+				? h.form
+						.key("question")
+						.attrs({ "data-wb-form": "ask", "aria-label": "Type a question" })
+						.children(
+							h.input.attrs({
+								type: "text",
+								"aria-label": "Question for Hudson",
+								placeholder: m.board.selection ? "Ask about the selection…" : "Ask Hudson…",
+								maxlength: "2000",
+								autocomplete: "off",
+							}),
+							h.button
+								.attrs({ type: "submit", "aria-label": "Ask Hudson", title: "Ask Hudson" })
+								.children(renderIcon(h, "send")),
+						)
 				: null,
 			!busy
 				? h.span
@@ -530,7 +650,7 @@ function conversation<Msg>(h: Html.H<Msg>, m: BoardModel) {
 				busy ? "end" : "call",
 				busy ? (joined ? "End call" : "Cancel") : "Start voice",
 				busy ? "stop" : "mic",
-				{ text: true, disabled: !m.loaded || m.picking },
+				{ text: true, disabled: !busy && (!m.loaded || m.picking || m.loadingVoices) },
 			),
 		),
 	);

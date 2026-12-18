@@ -123,6 +123,7 @@ export function interact(controls: Controls) {
 			action !== "close" &&
 			action !== "end" &&
 			action !== "mute" &&
+			action !== "stop-sharing" &&
 			action !== "dismiss-error"
 		) {
 			focusEditor();
@@ -444,7 +445,14 @@ export function interact(controls: Controls) {
 				}
 				return;
 			}
-			if (e.target instanceof HTMLInputElement || m.edit || m.confirming || !m.loaded) return;
+			if (
+				e.target instanceof HTMLInputElement ||
+				e.target instanceof HTMLSelectElement ||
+				m.edit ||
+				m.confirming ||
+				!m.loaded
+			)
+				return;
 			const mod = e.ctrlKey || e.metaKey;
 			const item = selected(m);
 			const key = e.key.toLowerCase();

@@ -153,13 +153,13 @@ export const CONFIG_VARIABLES: readonly ConfigVariableDoc[] = Object.freeze([
 	{
 		name: "HUDSON_WHITEBOARD_MODEL",
 		anchor: "env-hudson-whiteboard-model",
-		defaultValue: "gpt-5.2-pro",
+		defaultValue: "Codex account default",
 		summary: "Override the Codex reasoning model used by the desktop whiteboard.",
 	},
 	{
 		name: "HUDSON_WHITEBOARD_VOICE_MODEL",
 		anchor: "env-hudson-whiteboard-voice-model",
-		defaultValue: "gpt-realtime",
+		defaultValue: "gpt-live-1.2-codex",
 		summary: "Override the Codex realtime voice model used by the desktop whiteboard.",
 	},
 	{

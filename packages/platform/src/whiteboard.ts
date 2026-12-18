@@ -91,6 +91,15 @@ const investigation = Schema.Struct({
 	reports: Schema.optionalKey(Schema.Array(report).check(Schema.isMaxLength(2))),
 });
 export type BoardInvestigation = typeof investigation.Type;
+const pace = Schema.Literals(["patient", "natural", "quick"]);
+export type BoardPace = typeof pace.Type;
+export const BoardVoices = Schema.Struct({
+	selected: key,
+	voices: Schema.Array(
+		Schema.Struct({ voice: key, name: nonempty(96), accent: Schema.NullOr(bounded(128)) }),
+	).check(Schema.isMaxLength(200)),
+});
+export type BoardVoices = typeof BoardVoices.Type;
 const sdp = nonempty(65536);
 const context = bounded(38000);
 const binding = { session };
@@ -106,17 +115,26 @@ export const WhiteboardRequest = Schema.Union([
 	Schema.Struct({ ...binding, op: Schema.Literal("edit"), edit: BoardEdit }),
 	Schema.Struct({ ...binding, op: Schema.Literals(["undo", "redo", "clear"]), revision }),
 	Schema.Struct({ ...binding, op: Schema.Literal("select"), id: Schema.NullOr(key) }),
-	Schema.Struct({ ...binding, op: Schema.Literal("close") }),
+	Schema.Struct({ ...binding, op: Schema.Literals(["close", "warm"]) }),
+	Schema.Struct({ ...binding, op: Schema.Literal("voices") }),
+	Schema.Struct({ ...binding, op: Schema.Literal("saveVoice"), voice: key, current: key }),
 	Schema.Struct({ ...binding, op: Schema.Literals(["sources", "chooseFolder", "forgetFolder"]) }),
 	Schema.Struct({
 		...call,
 		op: Schema.Literal("prepare"),
+		pace: Schema.optionalKey(pace),
+		visuals: Schema.optionalKey(Schema.Boolean),
 		context,
 		project: Schema.optionalKey(session),
 		folder: Schema.optionalKey(session),
 	}),
 	Schema.Struct({ ...call, op: Schema.Literal("start"), sdp }),
 	Schema.Struct({ ...call, op: Schema.Literal("ask"), text: nonempty(2000) }),
+	Schema.Struct({
+		...call,
+		op: Schema.Literal("sharing"),
+		source: Schema.Literals(["board", "screen", "off"]),
+	}),
 	Schema.Struct({ ...call, op: Schema.Literals(["stop", "interrupt", "heartbeat"]) }),
 ]);
 export type WhiteboardRequest = typeof WhiteboardRequest.Type;
@@ -125,6 +143,7 @@ export const WhiteboardResponse = Schema.Union([
 		ok: Schema.Literal(true),
 		state: Schema.optionalKey(state),
 		sdp: Schema.optionalKey(sdp),
+		accountVoices: Schema.optionalKey(BoardVoices),
 		project: Schema.optionalKey(source),
 		folder: Schema.optionalKey(source),
 	}),

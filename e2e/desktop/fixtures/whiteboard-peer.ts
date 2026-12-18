@@ -9,7 +9,7 @@ export const virtualAudio = [
 	"--mute-audio",
 ];
 
-export async function joinAudio(page: Page, root: string) {
+export async function joinAudio(page: Page, root: string, waitForAudio = true) {
 	const offer = await until(async () =>
 		existsSync(join(root, "offer"))
 			? readFileSync(join(root, "offer"), "utf8") || undefined
@@ -22,6 +22,7 @@ export async function joinAudio(page: Page, root: string) {
 		};
 		peer.ondatachannel = (e) => {
 			e.channel.onclose = () => peer.close();
+			e.channel.onopen = () => e.channel.send(JSON.stringify({ type: "session.started" }));
 		};
 		await peer.setRemoteDescription({ type: "offer", sdp });
 		const track = peer.getReceivers().find((receiver) => receiver.track.kind === "audio")?.track;
@@ -40,18 +41,19 @@ export async function joinAudio(page: Page, root: string) {
 	if (!answer) throw new Error("No answer from the test peer");
 	writeFileSync(join(root, "answer"), answer);
 	await page.getByRole("button", { name: "Mute", exact: true }).waitFor();
-	await until(() =>
-		loopback.evaluate(async (peer) => {
-			const stats = await peer.getStats();
-			let received = false;
-			let sent = false;
-			stats.forEach((stream) => {
-				if (stream.kind !== "audio") return;
-				if (stream.type === "inbound-rtp" && stream.packetsReceived > 0) received = true;
-				if (stream.type === "outbound-rtp" && stream.packetsSent > 0) sent = true;
-			});
-			return received && sent ? true : undefined;
-		}),
-	);
-	await loopback.dispose();
+	if (waitForAudio)
+		await until(() =>
+			loopback.evaluate(async (peer) => {
+				const stats = await peer.getStats();
+				let received = false;
+				let sent = false;
+				stats.forEach((stream) => {
+					if (stream.kind !== "audio") return;
+					if (stream.type === "inbound-rtp" && stream.packetsReceived > 0) received = true;
+					if (stream.type === "outbound-rtp" && stream.packetsSent > 0) sent = true;
+				});
+				return received && sent ? true : undefined;
+			}),
+		);
+	return loopback;
 }

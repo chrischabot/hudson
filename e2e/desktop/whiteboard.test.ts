@@ -494,7 +494,15 @@ test("Desktop whiteboard edits, moves, links, erases and restores a diagram with
 	expect(await note("Browser").count()).toBe(1);
 	expect(await label.textContent()).toBe("request");
 	expect(await ink.count()).toBe(1);
-	expect(calls()).toEqual([]);
+	const checks = [
+		"initialize",
+		"initialized",
+		"config/read",
+		"account/read",
+		"account/rateLimits/read",
+		"model/list",
+	];
+	expect(calls().filter((c) => c.method && !checks.includes(String(c.method)))).toEqual([]);
 	await page.keyboard.press("Escape");
 	await page.locator(".wb-dialog").waitFor({ state: "detached" });
 }, 45000);
@@ -520,8 +528,10 @@ test("Whiteboard voice rejects API auth, an overridden endpoint, unavailable inc
 	for (const [state, message] of [
 		["key", "Sign in to Codex with ChatGPT"],
 		["override", "overrides voice"],
+		["ws-override", "overrides voice"],
 		["over", "included usage"],
 		["unknown", "included usage"],
+		["missing-account", "included usage"],
 		["metered", "included usage"],
 		["no-plan", "included usage"],
 		["no-default", "did not offer a default"],
@@ -562,9 +572,11 @@ test("Whiteboard voice rejects API auth, an overridden endpoint, unavailable inc
 	mode("depleted");
 	await button("call").click();
 	await page.locator(".wb-error").filter({ hasText: "included usage" }).waitFor();
-	expect(
+	const checks = Map.groupBy(
 		calls().filter((c) => c.mode === "depleted" && c.method === "account/rateLimits/read"),
-	).toHaveLength(2);
+		(c) => c.pid,
+	);
+	expect(Math.max(...[...checks.values()].map((reads) => reads.length))).toBe(2);
 	expect(calls().some((c) => c.method === "thread/realtime/start")).toBe(false);
 }, 45000);
 
@@ -595,7 +607,7 @@ test("A voice conversation edits the whiteboard over isolated Codex stdio and We
 		tools: ["read_whiteboard", "draw_whiteboard"],
 	});
 	expect(calls().find((c) => c.voice)).toMatchObject({
-		voice: "configured by Codex",
+		voice: "gpt-live-1.2-codex",
 		managed: false,
 		version: "v3",
 		transport: "webrtc",

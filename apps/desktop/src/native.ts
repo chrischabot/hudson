@@ -16,6 +16,10 @@ export interface ElectronNotificationLike {
 
 export interface ElectronMainPorts {
 	readonly dialog: {
+		showMessageBox?(
+			window: unknown,
+			options: Record<string, unknown>,
+		): Promise<{ readonly response: number }>;
 		showOpenDialog(
 			window: unknown,
 			options: Record<string, unknown>,

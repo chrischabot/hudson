@@ -100,7 +100,7 @@ bun run licenses        # verify third-party SPDX license compliance
 bun run full            # all local gates (check, verify, evals, TLA+, mutation, licenses)
 ```
 
-For voice on macOS, sign in to Codex locally. Hudson uses the default reasoning model offered by your account and lets Codex choose the realtime voice model. See the [whiteboard guide](docs/whiteboard.md) and [optional overrides](.env.example).
+For voice on macOS, sign in to Codex locally. Hudson uses your account’s default reasoning model and requests `gpt-live-1.2-codex` for voice. Choose **Share** during a call to show the board, a window or a display through the same subscription. See the [whiteboard guide](docs/whiteboard.md) and [optional overrides](.env.example).
 
 ### Running with live agents
 

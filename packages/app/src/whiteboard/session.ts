@@ -7,6 +7,7 @@ import type {
 import type { ThreadViewData } from "../workspace-views/types.ts";
 import { frame, interact } from "./interaction.ts";
 import { BoardVoice, type Exchange } from "./media.ts";
+import { canSendVideo, OfferCache } from "./offer.ts";
 import { type BoardModel, selected } from "./scene.ts";
 import { addFiles, sharedContext } from "./sharing.ts";
 
@@ -23,6 +24,7 @@ export class BoardSession {
 	readonly id = crypto.randomUUID();
 	readonly model: BoardModel;
 	private voice: BoardVoice | undefined;
+	private readonly offers = new OfferCache();
 	private scheduled = 0;
 	constructor(
 		private readonly options: Options,
@@ -44,6 +46,12 @@ export class BoardSession {
 			from: null,
 			confirming: false,
 			voice: "off",
+			pace: "natural",
+			visuals: true,
+			live: "off",
+			voices: null,
+			choice: "",
+			loadingVoices: false,
 			thinking: false,
 			muted: false,
 			canShareRoom,
@@ -105,9 +113,20 @@ export class BoardSession {
 			this.refresh();
 		}
 	}
+	private warm() {
+		const m = this.model;
+		if (this.voice || !m.loaded || this.options.signal.aborted) return;
+		this.offers.prepare(m.visuals && canSendVideo());
+		void this.options.request({ session: this.id, op: "warm" }).catch(() => undefined);
+	}
 	async open(room: { owner: string; threadId: string } | null) {
 		const { node, signal } = this.options;
 		const m = this.model;
+		const hover = (e: Event) => {
+			if (e.target instanceof Element && e.target.closest('[data-wb="call"]')) this.warm();
+		};
+		node.addEventListener("pointerover", hover, { signal });
+		node.addEventListener("focusin", hover, { signal });
 		interact({
 			model: m,
 			node,
@@ -127,6 +146,15 @@ export class BoardSession {
 			"change",
 			(e) => {
 				const picker = e.target;
+				if (
+					picker instanceof HTMLSelectElement &&
+					picker.hasAttribute("data-wb-voice") &&
+					!this.voice
+				) {
+					m.choice = picker.value;
+					this.refresh();
+					return;
+				}
 				if (
 					!(picker instanceof HTMLInputElement) ||
 					!picker.files ||
@@ -148,6 +176,7 @@ export class BoardSession {
 			)
 		) {
 			m.loaded = true;
+			this.warm();
 			if (room) void this.sources("sources");
 			frame(node, m);
 			this.refresh();
@@ -218,9 +247,11 @@ export class BoardSession {
 		const m = this.model;
 		const voice = this.voice;
 		this.voice = undefined;
-		voice?.close();
+		const stopped = voice?.close();
 		if (message) m.error = message;
 		m.voice = "off";
+		m.live = "off";
+		if (m.panel === "visuals") m.panel = null;
 		if (m.inquiries[0]?.status === "working")
 			m.inquiries[0] = {
 				...m.inquiries[0],
@@ -234,17 +265,57 @@ export class BoardSession {
 		m.muted = false;
 		m.thinking = false;
 		m.partial = {};
+		void stopped?.then(() => this.warm());
 		this.refresh();
+	}
+	private async voices(save = false) {
+		const m = this.model;
+		if (this.voice || m.loadingVoices || (save && !m.voices)) return;
+		m.loadingVoices = true;
+		m.error = "";
+		this.refresh();
+		try {
+			const result = await this.options.request(
+				save && m.voices
+					? { op: "saveVoice", session: this.id, voice: m.choice, current: m.voices.selected }
+					: { op: "voices", session: this.id },
+			);
+			if (this.options.signal.aborted) return;
+			if (!result.ok) {
+				m.error = result.message;
+				m.voices = null;
+			} else if (result.accountVoices) {
+				m.voices = result.accountVoices;
+				m.choice = m.voices.selected;
+			} else throw new Error();
+		} catch {
+			m.error = "Couldn’t load account voices. Reopen voice settings.";
+			m.voices = null;
+		} finally {
+			m.loadingVoices = false;
+			this.refresh();
+		}
 	}
 	private call() {
 		const m = this.model;
 		const thread = this.options.thread();
-		if (!m.loaded || m.picking || this.voice || (m.canShareRoom && !thread)) return;
+		if (!m.loaded || m.picking || m.loadingVoices || this.voice || (m.canShareRoom && !thread))
+			return;
 		m.voice = "connecting";
+		if (m.panel === "voice") m.panel = null;
 		m.error = "";
 		const voice: BoardVoice = new BoardVoice({
 			session: this.id,
 			request: this.options.request,
+			pace: m.pace,
+			visuals: m.visuals,
+			sharing: (state, error) => {
+				if (this.voice !== voice) return;
+				m.live = state;
+				if (error) m.error = error;
+				if (state === "board" || state === "screen") m.panel = null;
+				this.refresh();
+			},
 			status: (status) => {
 				if (this.voice !== voice) return;
 				m.voice = status;
@@ -255,10 +326,14 @@ export class BoardSession {
 			},
 		});
 		this.voice = voice;
-		void voice.start(sharedContext(m, thread), {
-			...(m.shareProject && m.project ? { project: m.project.ticket } : {}),
-			...(m.folder ? { folder: m.folder.ticket } : {}),
-		});
+		void voice.start(
+			sharedContext(m, thread),
+			{
+				...(m.shareProject && m.project ? { project: m.project.ticket } : {}),
+				...(m.folder ? { folder: m.folder.ticket } : {}),
+			},
+			(visuals) => this.offers.take(visuals),
+		);
 	}
 	private ask = async (text: string) => {
 		const voice = this.voice;
@@ -313,6 +388,40 @@ export class BoardSession {
 			case "dismiss":
 				m.panel = null;
 				break;
+			case "voice":
+				if (!this.voice) {
+					m.panel = m.panel === "voice" ? null : "voice";
+					if (m.panel === "voice") void this.voices();
+				}
+				break;
+			case "save-voice":
+				void this.voices(true);
+				break;
+			case "reload-voices":
+				void this.voices();
+				break;
+			case "patient":
+			case "natural":
+			case "quick":
+				if (!this.voice) m.pace = action;
+				break;
+			case "allow-visuals":
+				if (!this.voice) {
+					m.visuals = !m.visuals;
+					this.warm();
+				}
+				break;
+			case "visuals":
+				m.panel = m.panel === "visuals" ? null : "visuals";
+				break;
+			case "share-board":
+			case "share-screen":
+				m.error = "";
+				void this.voice?.view?.start(action === "share-board" ? "board" : "screen", node, m);
+				break;
+			case "stop-sharing":
+				this.voice?.view?.stop();
+				break;
 			case "sources":
 				m.panel = m.panel === "sources" ? null : "sources";
 				break;
@@ -358,6 +467,7 @@ export class BoardSession {
 	dispose() {
 		cancelAnimationFrame(this.scheduled);
 		this.end();
+		this.offers.discard();
 		this.model.sharedFiles = [];
 		this.model.captions = [];
 		this.model.inquiries = [];

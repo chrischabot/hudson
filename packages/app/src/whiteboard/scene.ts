@@ -2,11 +2,14 @@ import type {
 	BoardColor,
 	BoardFigure,
 	BoardInvestigation,
+	BoardPace,
 	BoardPoint,
 	BoardState,
+	BoardVoices,
 	WhiteboardSource,
 } from "@hudson/platform/whiteboard";
 
+import type { LiveState } from "./live-view.ts";
 export const tools = ["point", "note", "arrow", "pen", "erase", "pan"] as const;
 export type Tool = (typeof tools)[number];
 export type Note = Extract<BoardFigure, { kind: "note" }>;
@@ -31,6 +34,12 @@ export interface BoardModel {
 	from: string | null;
 	confirming: boolean;
 	voice: VoiceStatus;
+	pace: BoardPace;
+	visuals: boolean;
+	live: LiveState;
+	voices: BoardVoices | null;
+	choice: string;
+	loadingVoices: boolean;
 	thinking: boolean;
 	muted: boolean;
 	canShareRoom: boolean;
@@ -45,7 +54,7 @@ export interface BoardModel {
 	sharedFiles: readonly { name: string; text: string }[];
 	captions: Caption[];
 	partial: Partial<Record<Caption["role"], string>>;
-	panel: "conversation" | "sources" | "evidence" | null;
+	panel: "conversation" | "sources" | "evidence" | "voice" | "visuals" | null;
 }
 
 export const WIDTH = 220;

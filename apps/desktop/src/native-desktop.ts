@@ -56,6 +56,7 @@ export function createNativeDesktopHandlers(
 		pair,
 		deliverDeepLink: shell.deliverDeepLink,
 		closeWhiteboard: whiteboard.close,
+		displayCall: whiteboard.displayCall,
 		membership: makeDeviceMembership(ctx.userData, custody),
 	};
 }

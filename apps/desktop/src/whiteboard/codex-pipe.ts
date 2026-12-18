@@ -65,7 +65,7 @@ interface Pending {
 	readonly timer: ReturnType<typeof setTimeout>;
 }
 
-type Incoming = (method: string, params: Fields, id?: string | number) => void;
+export type Incoming = (method: string, params: Fields, id?: string | number) => void;
 export class CodexPipe {
 	private readonly child: ChildProcessWithoutNullStreams;
 	private readonly pending = new Map<number, Pending>();
@@ -205,7 +205,7 @@ export class CodexPipe {
 		);
 	}
 
-	private async reasoningModel() {
+	async reasoningModel() {
 		if (this.model) return this.model;
 		const configured = process.env.HUDSON_WHITEBOARD_MODEL?.trim();
 		if (configured) return configured;
@@ -214,6 +214,7 @@ export class CodexPipe {
 		const selected = choices.find((choice) => choice.isDefault === true && choice.hidden !== true);
 		if (typeof selected?.model !== "string" || !selected.model.trim())
 			throw new BoardFault("Codex did not offer a default reasoning model for this sign-in.");
+		this.model = selected.model;
 		return selected.model;
 	}
 
@@ -257,6 +258,10 @@ export class CodexPipe {
 			capabilities: { experimentalApi: true },
 		});
 		this.send({ method: "initialized", params: {} });
+		return this.verify();
+	}
+
+	async verify() {
 		const config = record((await this.rpc("config/read", { includeLayers: false })).config);
 		const features = record(config.features);
 		const endpoint = config.chatgpt_base_url;
@@ -264,6 +269,7 @@ export class CodexPipe {
 			config.model_provider !== "openai" ||
 			config.openai_base_url ||
 			config.experimental_realtime_webrtc_call_base_url ||
+			config.experimental_realtime_ws_base_url ||
 			config.experimental_realtime_ws_model ||
 			record(config.model_providers).openai ||
 			config.realtime ||
@@ -297,9 +303,10 @@ export class CodexPipe {
 			{ excludeResetCreditDetails: true, supportsLunaReserve: false },
 			9000,
 		);
+		if (typeof usage.accountId !== "string" || !usage.accountId.trim()) throw new BoardFault(limit);
 		if (this.accountId && this.accountId !== usage.accountId)
 			throw new BoardFault("Your Codex account changed. Reconnect to start a new conversation.");
-		if (typeof usage.accountId === "string") this.accountId = usage.accountId;
+		this.accountId = usage.accountId;
 		const limits = record(usage.rateLimits);
 		if (usage.ordinaryUsageAllowed !== true || !this.usable(limits, true))
 			throw new BoardFault(limit);
@@ -358,6 +365,33 @@ function usable(limits: Fields, requireWindow: boolean) {
 		(main === undefined ? !requireWindow : valid(main)) &&
 		(secondary === undefined || valid(secondary))
 	);
+}
+
+export async function isolatedCodex(
+	cwd: string,
+	launch: (pipe: CodexPipe) => void,
+	incoming: Incoming,
+	fail: (error: BoardFault) => void,
+	check: () => void,
+) {
+	const open = (disabled: readonly string[]) => {
+		const pipe = new CodexPipe(cwd, disabled, incoming, fail);
+		launch(pipe);
+		return pipe;
+	};
+	let pipe = open([]);
+	const names = await pipe.initialize();
+	check();
+	if (names.length) {
+		pipe.close();
+		pipe = open(names);
+		if ((await pipe.initialize()).length)
+			throw new BoardFault("Couldn’t isolate Codex tools for this call.");
+		check();
+	}
+	await pipe.authorize();
+	check();
+	return pipe;
 }
 
 export function privateDirectory() {

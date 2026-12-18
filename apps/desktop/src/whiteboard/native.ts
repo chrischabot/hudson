@@ -11,6 +11,8 @@ import { VoiceCall } from "./call.ts";
 import { BoardFault, boardPath, Drawing } from "./document.ts";
 import { type Folder, grantFolder } from "./folder.ts";
 import { localProject, type ProjectAccess } from "./project.ts";
+import { CodexStandby } from "./standby.ts";
+import { voiceSettings } from "./voice-settings.ts";
 
 interface Room {
 	readonly origin: string;
@@ -29,11 +31,13 @@ const expired = "This whiteboard session has ended. Reopen it in the conversatio
 
 export function makeWhiteboard(ctx: DesktopNativeContext) {
 	const rooms = new Map<string, Room>();
+	let standby: CodexStandby | undefined;
 	const close = (windowId: string | undefined) => {
 		if (!windowId) return;
 		const room = rooms.get(windowId);
 		rooms.delete(windowId);
 		room?.call?.stop();
+		if (!rooms.size) standby?.drop();
 	};
 	ctx.onWindowClosed(close);
 
@@ -73,6 +77,12 @@ export function makeWhiteboard(ctx: DesktopNativeContext) {
 				case "close":
 					close(key);
 					return { ok: true };
+				case "warm":
+					if (!standby && ![...rooms.values()].some((r) => r.call))
+						standby = new CodexStandby((s) => {
+							if (standby === s) standby = undefined;
+						});
+					return { ok: true };
 				case "undo":
 				case "redo":
 				case "clear":
@@ -89,6 +99,23 @@ export function makeWhiteboard(ctx: DesktopNativeContext) {
 						room.call?.interrupt();
 					}
 					return { ok: true, state: page.state() };
+				case "voices":
+				case "saveVoice": {
+					if (room.picking || [...rooms.values()].some((r) => r.call))
+						return fail("End the call before changing the account voice.");
+					room.picking = true;
+					try {
+						const accountVoices = await voiceSettings(
+							ctx,
+							key,
+							q,
+							() => rooms.get(key) === room && ![...rooms.values()].some((r) => r.call),
+						);
+						return { ok: true, accountVoices };
+					} finally {
+						room.picking = false;
+					}
+				}
 				case "sources": {
 					if (!room.threadId || room.call) return { ok: true };
 					const project = await localProject(ctx.host, room.threadId, origin);
@@ -157,11 +184,15 @@ export function makeWhiteboard(ctx: DesktopNativeContext) {
 							Effect.runFork(ctx.emit("hudson:whiteboard:event", event, key));
 						},
 						access,
+						q.pace,
+						q.visuals,
 					);
 					room.call = call;
 					room.folder = undefined;
 					room.project = undefined;
-					await call.prepare();
+					const warm = standby;
+					standby = undefined;
+					await call.prepare(warm);
 					if (rooms.get(key) !== room || room.call !== call) return fail(expired);
 					return { ok: true };
 				}
@@ -175,6 +206,9 @@ export function makeWhiteboard(ctx: DesktopNativeContext) {
 							if (rooms.get(key) !== room || room.call !== call) return fail(expired);
 							return { ok: true, sdp };
 						}
+						case "sharing":
+							await call.share(q.source);
+							break;
 						case "ask":
 							await call.ask(q.text);
 							break;
@@ -219,5 +253,12 @@ export function makeWhiteboard(ctx: DesktopNativeContext) {
 				}
 			}),
 	};
-	return { handlers, close };
+	return {
+		handlers,
+		close,
+		displayCall: (key: string, origin: string) => {
+			const room = rooms.get(key);
+			return room?.origin === origin && room.call?.canShare ? room.call.id : undefined;
+		},
+	};
 }

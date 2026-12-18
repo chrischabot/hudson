@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { appendFile, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -6,8 +6,10 @@ import { createInterface } from "node:readline";
 const root = process.argv[2];
 if (!root || process.argv[3] !== "app-server" || !process.argv.includes("--stdio"))
 	throw new Error("Expected a test app-server");
-const mode = (await readFile(join(root, "mode"), "utf8")).trim();
-const log = (value: unknown) => appendFile(join(root, "calls"), `${JSON.stringify(value)}\n`);
+const currentMode = () => readFileSync(join(root, "mode"), "utf8").trim();
+let mode = currentMode();
+const log = (value: object) =>
+	appendFile(join(root, "calls"), `${JSON.stringify({ ...value, pid: process.pid })}\n`);
 const send = (data: unknown) => process.stdout.write(`${JSON.stringify(data)}\n`);
 const threadId = "demo-thread";
 const notify = (method: string, params: object) =>
@@ -16,6 +18,7 @@ let turnId = "";
 let nextThread = 0;
 let usageChecks = 0;
 let revision = 0;
+let voice = "glimmer";
 const research = new Map<string, { thread: string; turn: string; source: string }>();
 function finish(thread: string, turn: string, data: unknown) {
 	notify("item/completed", {
@@ -95,9 +98,12 @@ await log({
 });
 for await (const line of createInterface({ input: process.stdin })) {
 	const { method, id, params, result } = JSON.parse(line);
+	mode = currentMode();
 	const answer = (data: unknown) => send({ id, result: data });
 	if (method) await log({ mode, method });
 	if (method === "initialize") answer({});
+	if (method === "initialized")
+		send({ method: "account/updated", params: { authMode: "chatgpt", planType: "plus" } });
 	if (method === "config/read") {
 		const features = Object.fromEntries(
 			process.argv.flatMap((key, i) => (key === "--disable" ? [[process.argv[i + 1], false]] : [])),
@@ -109,6 +115,9 @@ for await (const line of createInterface({ input: process.stdin })) {
 				mcp_servers: {
 					project: { enabled: !process.argv.includes("mcp_servers.project.enabled=false") },
 				},
+				...(mode === "ws-override"
+					? { experimental_realtime_ws_base_url: "wss://unexpected.invalid" }
+					: {}),
 				...(mode === "override" ? { openai_base_url: "https://unexpected.invalid" } : {}),
 			},
 		});
@@ -127,6 +136,7 @@ for await (const line of createInterface({ input: process.stdin })) {
 		});
 	if (method === "account/rateLimits/read")
 		answer({
+			accountId: mode === "missing-account" ? null : "included-account",
 			ordinaryUsageAllowed:
 				mode === "unknown" ? null : mode !== "over" && (mode !== "depleted" || ++usageChecks === 1),
 			rateLimits: {
@@ -134,6 +144,19 @@ for await (const line of createInterface({ input: process.stdin })) {
 				credits: { balance: "10" },
 			},
 		});
+	if (method === "account/voiceSettings/read")
+		answer({
+			selected: voice,
+			voices: [
+				{ voice: "glimmer", name: "Glimmer", accent: "English (United States)" },
+				{ voice: "ivy", name: "Ivy", accent: "English (United Kingdom)" },
+			],
+		});
+	if (method === "account/voiceSettings/write") {
+		voice = params.voice;
+		await log({ accountVoice: voice });
+		answer({});
+	}
 	if (method === "model/list")
 		answer({
 			data: [
@@ -171,6 +194,8 @@ for await (const line of createInterface({ input: process.stdin })) {
 			mode,
 			voice: "model" in params ? params.model : "configured by Codex",
 			transport: params.transport.type,
+			patient: params.prompt.includes("Allow long pauses"),
+			visuals: params.transport.sdp.includes("m=video "),
 			version: params.version,
 			startup: params.includeStartupContext,
 			managed: params.clientManagedHandoffs,
@@ -183,6 +208,17 @@ for await (const line of createInterface({ input: process.stdin })) {
 			await waitForFile("caption");
 			notify("thread/realtime/transcript/done", { role: "assistant", text: "Ready to draw." });
 		}
+	}
+	if (method === "thread/realtime/appendText") {
+		await log({ live: params.text, role: params.role });
+		if (params.role === "user" && params.text.includes("End included usage")) {
+			notify("account/rateLimits/updated", {
+				ordinaryUsageAllowed: false,
+				rateLimits: { primary: { usedPercent: 41 } },
+			});
+			continue;
+		}
+		answer({});
 	}
 	if (method === "thread/realtime/appendSpeech") {
 		await log({ spoken: params.text });
@@ -478,3 +514,4 @@ for await (const line of createInterface({ input: process.stdin })) {
 		if (id === "zoom") end();
 	}
 }
+await log({ mode, exited: true });

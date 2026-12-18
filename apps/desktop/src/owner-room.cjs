@@ -780,7 +780,28 @@ async function ready(lifecycle) {
 		}
 		return registeredRoomOrigins.get(candidate.scope)?.has(candidate.parsed.origin) === true;
 	};
+	const displayOwner = (frame, origin) => {
+		if (!frame || !origin) return;
+		const contents = electron.webContents.fromFrame(frame);
+		if (
+			!contents ||
+			contents.mainFrame !== frame ||
+			!isTrustedOwnerRoomAudioTarget(contents, frame.url, origin)
+		)
+			return;
+		const [key, window] = windows.windowFor(contents.id);
+		const call = native.displayCall(key, normalizeTrustedOrigin(frame.url));
+		if (call) return { call, window };
+	};
+	require("./whiteboard/display.cjs").installDisplayPicker(electron, displayOwner);
 	session.defaultSession.setPermissionRequestHandler((contents, permission, respond, details) => {
+		if (permission === "display-capture") {
+			respond(
+				details?.isMainFrame === true &&
+					!!displayOwner(contents?.mainFrame, normalizeTrustedOrigin(details.requestingUrl)),
+			);
+			return;
+		}
 		if (
 			permission !== "media" ||
 			details?.isMainFrame !== true ||
@@ -814,6 +835,10 @@ async function ready(lifecycle) {
 	});
 	session.defaultSession.setPermissionCheckHandler(
 		(contents, permission, requestingOrigin, details) => {
+			if (permission === "display-capture")
+				return (
+					details?.isMainFrame === true && !!displayOwner(contents?.mainFrame, requestingOrigin)
+				);
 			if (
 				permission !== "media" ||
 				details?.isMainFrame !== true ||
