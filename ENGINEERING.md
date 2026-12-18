@@ -142,7 +142,7 @@ _A witness model for every fix_
 Every defect the model checker found keeps a `Without<Fix>` configuration that disables the fix and must still produce the violation. That proves each model is strong enough to see the bug it guards against, and it stops a later edit from weakening a spec until the bug becomes invisible.
 
 _Proof tied to the implementation_
-Each reachable defect found in a model has a reproduction against the real code and real SQLite files in a `*-tla-recovery.test.ts` suite. Each reproduction failed before its fix, so the specification and the implementation are held to the same behaviour.
+The defects found in credential custody, in credential leases and in the release swap's commit signal have reproductions against the real code and real files in `*-tla-recovery.test.ts` suites, so there the specification and the implementation are held to the same behaviour. The other defects found in the release swap, such as the order of a rollback, are guarded by the model and its witness configurations only.
 
 ## Model-based, differential and exhaustive testing
 
