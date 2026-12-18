@@ -10,6 +10,7 @@ export const REVIEW_TABLES: readonly string[] = [
 ];
 export const HOME_REVIEW_DDL: readonly string[] = [
 	DECISION_CARDS_DDL,
+	"CREATE INDEX IF NOT EXISTS decisions_open ON decisions(created_at,id) WHERE state='open' AND authority='owner'",
 	...REVIEW_TABLES,
 	...AGENT_TABLES,
 	...SHARED_REVIEW_TABLES,

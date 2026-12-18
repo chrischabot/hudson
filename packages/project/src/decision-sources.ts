@@ -289,7 +289,7 @@ function relatedDecisions(
 	});
 	const waiting = tx
 		.all<{ id: string; question: string; body_json: string }>(
-			"SELECT d.id,d.question,c.body_json FROM decision_cards c CROSS JOIN decisions d ON d.id=c.decision_id WHERE instr(c.body_json,?1)>0 AND d.state='open' AND d.authority='owner' AND EXISTS(SELECT 1 FROM json_each(c.body_json,'$.related') r WHERE json_extract(r.value,'$.decision')=?1) ORDER BY d.created_at,d.id LIMIT 8",
+			"SELECT d.id,d.question,c.body_json FROM decisions d CROSS JOIN decision_cards c ON c.decision_id=d.id WHERE d.state='open' AND d.authority='owner' AND instr(c.body_json,?1)>0 AND EXISTS(SELECT 1 FROM json_each(c.body_json,'$.related') r WHERE json_extract(r.value,'$.decision')=?1) ORDER BY d.created_at,d.id LIMIT 8",
 			id,
 		)
 		.filter((row) => !related.some(({ decision }) => decision === row.id))

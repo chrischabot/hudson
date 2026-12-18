@@ -33,6 +33,10 @@ const settleTheOldOnes = (home: string) => {
 			"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?1) INSERT INTO decisions(id,fold_key,asker_id,authority,state,question,options_json,answered_option,answered_by,answered_at,version,created_at,updated_at) SELECT 'old-'||i,'old-'||i,'owner','owner','answered','Was step '||i||' fine?','[\"Yes\",\"No\"]','Yes','owner',?2-i*?3,1,?2-i*?3-60000,?2-i*?3 FROM n",
 			[HISTORY / files.length, Date.now() - 60_000, Math.round((90 * DAY) / HISTORY)],
 		);
+		db.run(
+			"INSERT INTO decision_cards(decision_id,body_json) SELECT id,json_object('title','Step '||id,'context',json_array(?1)) FROM decisions WHERE id LIKE 'old-%'",
+			["What was measured, and what it means for the people waiting. ".repeat(12)],
+		);
 	}
 };
 
