@@ -178,15 +178,6 @@ const BENCHES: readonly BenchSpec[] = [
 
 const EXCLUSIONS: readonly Exclusion[] = [
 	{
-		script: "bench/ring6b/head-to-head.ts",
-		reason:
-			"renderer head-to-head comparison that records a promotion receipt; it is a decision record, not a regression measurement",
-	},
-	{
-		script: "bench/ring6b/promotion.ts",
-		reason: "promotion decision tooling over head-to-head receipts, no workload of its own",
-	},
-	{
 		script: "scripts/eval-executive.ts",
 		reason: "executive evaluation needs live subscription model calls",
 	},

@@ -257,7 +257,7 @@ interface GlobalClosureTargetSpec {
 	readonly external?: readonly string[];
 }
 
-export const GLOBAL_RING6A_CLOSURE_TARGETS: readonly GlobalClosureTargetSpec[] = Object.freeze([
+const GLOBAL_RING6A_CLOSURE_TARGETS: readonly GlobalClosureTargetSpec[] = Object.freeze([
 	{ name: "apps/web/main", entryRelativePath: "apps/web/src/main.ts", target: "browser" },
 	{ name: "apps/web/worker", entryRelativePath: "apps/web/worker/main.ts", target: "browser" },
 	{

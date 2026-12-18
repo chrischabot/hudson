@@ -25,12 +25,6 @@ export const tempDirectory = Effect.acquireRelease(
 	(dir) => Effect.promise(() => rm(dir, { recursive: true, force: true })),
 );
 
-export function withTempDirectory<T>(measure: (dir: string) => Promise<T>) {
-	return run(
-		Effect.scoped(Effect.flatMap(tempDirectory, (dir) => Effect.promise(() => measure(dir)))),
-	);
-}
-
 const domLock = Semaphore.makeUnsafe(1);
 export function runDomScenario<T, E>(effect: Effect.Effect<T, E, import("effect/Scope").Scope>) {
 	return run(domLock.withPermit(Effect.scoped(effect)));

@@ -1808,7 +1808,7 @@ export const REGISTERED_SANDBOX_PROVIDERS: readonly SandboxProviderName[] = ["do
 export const unregisteredSandboxProvider = (provider: string) =>
 	new HostCallError({
 		code: "unsupported",
-		message: `Hudson has no ${provider} sandbox adapter: the parity baseline registers only the Docker and Fly daemon sandbox mounts (docs/effect-redesign/01-current-map/12-host-execution-environments.md §1), so place the sandbox on docker or fly`,
+		message: `Hudson has no ${provider} sandbox adapter: the parity baseline registers only the Docker and Fly daemon sandbox mounts, so place the sandbox on docker or fly`,
 		details: { provider, problem: "provider_unavailable" },
 	});
 

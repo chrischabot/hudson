@@ -66,7 +66,7 @@ function computePercentile(sortedSamples: readonly number[], percentile: number)
 	return sortedSamples[idx] ?? 0;
 }
 
-export function summarizeTimingMs(samples: readonly number[]): TimingSummaryMs {
+function summarizeTimingMs(samples: readonly number[]): TimingSummaryMs {
 	if (samples.length === 0) {
 		return { count: 0, p50Ms: 0, p95Ms: 0, maxMs: 0, totalMs: 0 };
 	}

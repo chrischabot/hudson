@@ -24,8 +24,8 @@
 ### 0. Pinned Reference Snapshot (`00-references/`)
 - Verbatim `Effect-TS/ui` `main` (`9a74c8278e18ceea2ef0aa153d1b78fb69a8694a`) sources, `LLMS.md`, `website-text.md`, package manifests, `port-base-ui` skill, `ui-kit`, `ui-opentui`, and `ui-native` captures under [`00-references/effect-ui/`](00-references/effect-ui/LLMS.md).
 
-### 1. Complete Current Codebase Atlas (`01-current-map/`) — 100.00% Coverage (`3,838 / 3,838` Production Files)
-- [00-INDEX.md](01-current-map/00-INDEX.md) — Master coverage certification & shard directory linking all 26 atlases (`01-*.md` through `26-user-journeys-and-parity-baseline.md`).
+### 1. Codebase Atlas
+- The map of the previous Hudson code base guided the redesign. It was removed once the redesign replaced that code; mentions of its shards below are historical.
 
 ### 2. Phase 1 Deep Research & Ratified Decisions (`02-research/`)
 - [01-effect-ui-and-shadcn-strategy.md](02-research/01-effect-ui-and-shadcn-strategy.md) — Current `Effect-TS/ui` architecture & React/shadcn/Base UI replacement study.

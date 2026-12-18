@@ -57,7 +57,7 @@ function tail(frame: string) {
 	return line.split("[LIVE*] ")[1]?.split("│")[0]?.trimEnd();
 }
 
-export const desktopShells = {
+const desktopShells = {
 	electron: { origin: "https://hudson.local", mount: mountDesktopRenderer },
 } satisfies Record<
 	string,
@@ -69,7 +69,7 @@ export const desktopShells = {
 		) => Effect.Effect<DesktopRendererHandle, unknown>;
 	}
 >;
-export type DesktopShell = keyof typeof desktopShells;
+type DesktopShell = keyof typeof desktopShells;
 
 function mountDesktop(
 	windowId: string,

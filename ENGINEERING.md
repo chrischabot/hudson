@@ -208,7 +208,7 @@ _Bundle budgets for the web shell_
 ## Living specifications
 
 _Blueprints before code_
-`docs/effect-redesign` holds the architecture: the current map, research, the Effect architecture with its state-machine and concurrency parity matrix, and the optimisation plan. `docs/executive-agent-stack` holds the blueprint, implementation plan, ADR amendments and connector configuration for the executive agent. Code follows these documents, and the dependency check enforces the architecture's import graph directly.
+`docs/effect-redesign` holds the architecture: the research, the Effect architecture with its state-machine and concurrency parity matrix, and the optimisation plan. `docs/executive-agent-stack` holds the blueprint, implementation plan, ADR amendments and connector configuration for the executive agent. Code follows these documents, and the dependency check enforces the architecture's import graph directly.
 
 _A completion ledger with evidence_
 `docs/completion-ledger.md` records every gap found by audit. Each entry carries the code evidence, what "done" means, how it is verified and the commit that closed it, so completeness is a table anyone can audit rather than a feeling.

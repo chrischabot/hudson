@@ -170,7 +170,7 @@ Effect fiber scopes govern **in-process resource disposal** (sockets, handles, s
 
 ### 5.2 Complete 29 User Journeys (`UJ-01`–`UJ-29`) Owner, Driver & Surface Matrix
 
-*(Carries forward every witness and driver link from [BP02 §Owner journeys](02-agent-runner-inference-and-harnesses.md#owner-journeys) and [M26 §1](../01-current-map/26-user-journeys-and-parity-baseline.md#1-complete-user-journey-matrix); release qualification, native SwiftUI trial, and owner-only live passes remain distinct evidence columns.)*
+*(Carries forward every witness and driver link from [BP02 §Owner journeys](02-agent-runner-inference-and-harnesses.md#owner-journeys) and M26 §1; release qualification, native SwiftUI trial, and owner-only live passes remain distinct evidence columns.)*
 
 | Journey | Contributing Blueprints | Driver & World / Surface | Primary Observable Witness & Ring Gate |
 | --- | --- | --- | --- |
