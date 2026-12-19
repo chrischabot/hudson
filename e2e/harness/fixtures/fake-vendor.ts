@@ -262,6 +262,45 @@ if (harness === "claude" && args.includes("stream-json")) {
 					is_error: false,
 					content: "Rendered Isolated Harness Card",
 				});
+				const uiId = `toolu_ui_${crypto.randomUUID().slice(0, 8)}`;
+				out({
+					type: "assistant",
+					message: {
+						model: "claude-sonnet-fixture",
+						content: [
+							{
+								type: "tool_use",
+								id: uiId,
+								name: "mcp__hudson__ui_render",
+								input: {
+									title: "Harness Status",
+									summary: "Every harness is ready",
+									spec: JSON.stringify({
+										root: "status",
+										elements: {
+											status: {
+												type: "Card",
+												props: { title: "Harness status" },
+												children: ["ready"],
+											},
+											ready: {
+												type: "Metric",
+												props: { label: "Harnesses ready", value: "3" },
+											},
+										},
+									}),
+								},
+							},
+						],
+					},
+				});
+				out({
+					type: "tool_result",
+					tool_use_id: uiId,
+					tool_name: "mcp__hudson__ui_render",
+					is_error: false,
+					content: "Rendered Harness Status",
+				});
 				const markdown = [
 					"## Harness Report",
 					"",

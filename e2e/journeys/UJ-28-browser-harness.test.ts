@@ -138,6 +138,13 @@ test("UJ-28 real Chromium browser harness: status, tool/diff/Markdown, Allow & D
 	expect(artifactViewerCsp ?? "").not.toContain("script-src 'unsafe-inline'");
 	expect(await artifactIframe.getAttribute("referrerpolicy")).toBe("no-referrer");
 
+	const uiView = page.locator('[data-slot="response-ui-spec"] [data-slot="ui-spec-root"]');
+	await uiView
+		.locator('[data-slot="ui-spec-element"][data-ui-type="Metric"]')
+		.getByText("Harnesses ready")
+		.waitFor({ timeout: 20_000 });
+	expect(await uiView.count()).toBe(1);
+
 	const frameHandle = await artifactIframe.elementHandle();
 	const artifactFrame = await frameHandle?.contentFrame();
 	expect(artifactFrame).not.toBeNull();
