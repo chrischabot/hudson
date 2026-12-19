@@ -47,7 +47,12 @@ test("The PM renders every catalog component in the room, hears back from its ac
 	const view = room.page.locator('[data-slot="ui-spec-root"]');
 	await view.first().waitFor({ timeout: 10000 });
 	expect(await view.count()).toBe(1);
+	expect(await room.page.locator('[data-slot="room-ui-card"][data-call-id="plan"]').count()).toBe(
+		1,
+	);
 	await view.getByRole("switch", { name: "Show details" }).click();
+	const shown = view.getByText("Lease ends 30 June");
+	await shown.waitFor({ timeout: 5000 });
 	for (const type of uiSpecCorpusTypes)
 		await view
 			.locator(`[data-slot="ui-spec-element"][data-ui-type="${type}"]`)
@@ -56,4 +61,7 @@ test("The PM renders every catalog component in the room, hears back from its ac
 	await view.getByRole("button", { name: "Pick Harbor Freight Lines" }).click();
 	await view.getByText("Picked: Harbor Freight Lines", { exact: true }).waitFor({ timeout: 5000 });
 	await until(async () => model.requests.find((r) => r.includes("Book Harbor Freight Lines")));
+	await room.page.getByText("Booking Harbor Freight Lines.").first().waitFor({ timeout: 10000 });
+	expect(await shown.isVisible()).toBe(true);
+	await view.getByText("Picked: Harbor Freight Lines", { exact: true }).waitFor({ timeout: 5000 });
 }, 60000);

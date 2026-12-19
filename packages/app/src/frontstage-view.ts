@@ -58,9 +58,13 @@ export function roomPresentations(rows: unknown) {
 		if (p._tag === "None") return [];
 		const { value } = p;
 		const html = value.presentation === "html_render" ? value.html : undefined;
+		const callId = [row.payload.callId, row.payload.toolCallId].find(
+			(candidate): candidate is string => typeof candidate === "string" && candidate.length > 0,
+		);
 		return [
 			{
 				id: row.id as number,
+				callId: callId ?? String(row.id),
 				value,
 				...(html === undefined ? {} : { digest: sha256Hex(html) }),
 			},
@@ -71,7 +75,12 @@ export interface FrontstageData {
 	readonly roomBinding?: { readonly thread: string; readonly scope: string };
 	readonly room?: ExecutiveRoomState | undefined;
 	readonly decisionLink?: { readonly id: string; readonly version: number } | undefined;
-	readonly presentations?: readonly { id: number; value: Presentation; digest?: string }[];
+	readonly presentations?: readonly {
+		id: number;
+		callId: string;
+		value: Presentation;
+		digest?: string;
+	}[];
 	readonly setup?: SetupState | null;
 	readonly setupOpen?: boolean;
 	readonly memoriesOpen?: boolean;
@@ -357,9 +366,9 @@ export function frontstageInlineContent<Msg>(
 		preauth?.status
 			? h.p.attrs({ role: "status", "data-slot": "room-status-pill" }).children(preauth.status)
 			: null,
-		data.presentations?.map(({ digest, id, value: p }) =>
+		data.presentations?.map(({ callId, digest, id, value: p }) =>
 			h.section
-				.key(String(id))
+				.key(callId)
 				.attr("data-slot", "room-presentation")
 				.children(
 					p.presentation === "html_render"
@@ -393,31 +402,26 @@ export function frontstageInlineContent<Msg>(
 									)
 								: null
 						: p.presentation === "ui_render"
-							? h.article.attr("data-slot", "room-ui-card").children(
+							? h.article.attrs({ "data-slot": "room-ui-card", "data-call-id": callId }).children(
 									h.h3.children(p.title),
 									h.p.children(p.summary),
 									p.spec !== undefined
-										? renderHudsonUiSpec(h, p.spec, String(id), (callId, action, params) =>
+										? renderHudsonUiSpec(h, p.spec, callId, (actionCallId, action, params) =>
 												callbacks.onElements?.(data.roomBinding?.thread ?? "", {
 													_tag: "UiSpecAction",
-													callId,
+													callId: actionCallId,
 													action,
 													params,
 												}),
 											)
 										: p.specRef !== undefined
-											? renderHudsonUiSpecRef(
-													h,
-													p.specRef,
-													String(id),
-													"",
-													(callId, action, params) =>
-														callbacks.onElements?.(data.roomBinding?.thread ?? "", {
-															_tag: "UiSpecAction",
-															callId,
-															action,
-															params,
-														}),
+											? renderHudsonUiSpecRef(h, p.specRef, callId, "", (callId, action, params) =>
+													callbacks.onElements?.(data.roomBinding?.thread ?? "", {
+														_tag: "UiSpecAction",
+														callId,
+														action,
+														params,
+													}),
 												)
 											: null,
 								)

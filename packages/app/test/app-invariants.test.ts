@@ -3494,6 +3494,7 @@ describe("@hudson/app — dock panels", () => {
 								presentations: [
 									{
 										id: 1,
+										callId: "call_room_artifact",
 										value: {
 											presentation: "html_render",
 											title: "Room Artifact",

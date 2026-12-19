@@ -18,7 +18,7 @@ A `ui_render` view should appear piece by piece while the model writes it, keep 
 **Running the call.** When the call runs, `validateHudsonUiSpec` checks the whole spec (`apps/cli/src/runner-ports/presentation.ts`, `packages/shared/src/ui-catalog.ts:1662`). The tool result then carries `structured: { presentation: "ui_render", title, summary, spec }`, with `spec` still a string.
 
 **Where the view appears.**
-- **Executive room.** It renders only in an executive room's frontstage. `roomPresentations` decodes it from tool-result rows (`packages/app/src/frontstage-view.ts:45`, `packages/app/src/owner-surface.ts:1214`). The view is keyed by the tool-result row id, not the call id (`packages/app/src/frontstage-view.ts:400`).
+- **Executive room.** It renders in an executive room's frontstage. `roomPresentations` decodes it from tool-result rows and keys it by call id (`packages/app/src/frontstage-view.ts:45`, `packages/app/src/owner-surface.ts:1214`).
 - **Native calls in other threads.** Native `ui_render` exists only in chief and manager threads (`packages/runner/src/boot.ts:1122`), and those are the executive rooms above.
 - **Thread transcript.** In an ordinary thread, `ui_render` comes from an external driver (Claude, Codex or Antigravity) through the MCP bridge. The projector stores the spec as a blob, `details.uiSpec = { spec: "blob:<sha>" }` (`packages/runner/src/external-runtime/transcript-projector.ts:343`). The transcript adds a `ui-spec` block when the result carries a `specRef` (`packages/client/src/tool-call-rows.ts:45`). `room-transcript.ts` turns `uiSpec` into `specRef` (`packages/client/src/room-transcript.ts:230`), as it does `htmlRender` into `htmlRef`.
   
@@ -49,7 +49,7 @@ Non-goals:
 Streaming into a surface is pointless while finished views do not render there.
 
 - Done on 2026-12-19: external drivers' views render in the thread (§1).
-- Remaining: the room keys its view by call id, as `ui-spec:<callId>`, so a streamed view and its finished form share one identity.
+- Done on 2026-12-19: the room keys each presentation, and the view inside it, by call id (`ui-spec:<callId>`), so a streamed view and its finished form can share one identity. The room card carries `data-call-id`.
 
 ## 4. Argument format
 
@@ -146,7 +146,6 @@ OpenAI reported that its first build more than doubled server CPU. The CPU measu
 
 Phases:
 
-0. Key the room view by call id (§3).
 1. Object arguments with `strict: false`, the order rule in the summary, the parser and the prefix validator, with the corpus property and fuzz suites.
 2. The runner's presentation stream, redaction, the `runner.presentation` contract and corpus, and the crash case.
 3. Client subscription, blocks, placeholders, state computed from owner writes over the spec, action gating, and the journeys.

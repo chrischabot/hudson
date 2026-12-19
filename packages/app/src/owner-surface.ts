@@ -1219,7 +1219,7 @@ export function bindOwnerRoom(
 								...prev.project,
 								presentations: [
 									...(prev.project.presentations ?? []).filter(
-										(p) => !presentations.some((v) => v.id === p.id),
+										(p) => !presentations.some((v) => v.callId === p.callId),
 									),
 									...presentations,
 								].slice(-12),
