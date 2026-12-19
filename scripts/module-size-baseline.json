@@ -51,7 +51,7 @@
 		"packages/client/src/transport.ts": 2189,
 		"packages/elements/src/conversation.ts": 1683,
 		"packages/elements/src/markdown.ts": 2897,
-		"packages/elements/src/ui-spec-view.ts": 990,
+		"packages/elements/src/ui-spec-view.ts": 873,
 		"packages/elements/src/viewers.ts": 2916,
 		"packages/events/src/calendar.ts": 1129,
 		"packages/events/src/rules.ts": 2630,

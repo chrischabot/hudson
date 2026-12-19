@@ -50,9 +50,15 @@ test("The PM renders every catalog component in the room, hears back from its ac
 	expect(await room.page.locator('[data-slot="room-ui-card"][data-call-id="plan"]').count()).toBe(
 		1,
 	);
-	await view.getByRole("switch", { name: "Show details" }).click();
+	const toggle = view.getByRole("switch", { name: "Show details" });
+	expect(await toggle.getAttribute("aria-checked")).toBe("false");
+	expect(await view.getByRole("radio", { name: "Weekly" }).getAttribute("aria-checked")).toBe(
+		"true",
+	);
+	await toggle.click();
 	const shown = view.getByText("Lease ends 30 June");
 	await shown.waitFor({ timeout: 5000 });
+	expect(await toggle.getAttribute("aria-checked")).toBe("true");
 	for (const type of uiSpecCorpusTypes)
 		await view
 			.locator(`[data-slot="ui-spec-element"][data-ui-type="${type}"]`)
@@ -64,4 +70,7 @@ test("The PM renders every catalog component in the room, hears back from its ac
 	await room.page.getByText("Booking Harbor Freight Lines.").first().waitFor({ timeout: 10000 });
 	expect(await shown.isVisible()).toBe(true);
 	await view.getByText("Picked: Harbor Freight Lines", { exact: true }).waitFor({ timeout: 5000 });
+	await toggle.click();
+	await shown.waitFor({ state: "detached", timeout: 5000 });
+	expect(await toggle.getAttribute("aria-checked")).toBe("false");
 }, 60000);

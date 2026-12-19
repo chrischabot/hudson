@@ -50,144 +50,23 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { decodeHudsonUiSpec, loadBody } from "./ui-spec-load.ts";
+import {
+	conditionHolds,
+	isRecord,
+	type Json,
+	type RenderContext,
+	readPointer,
+	resolve,
+	resolveParams,
+	setUiSpecState,
+} from "./ui-spec-state.ts";
 import { ArtifactViewer } from "./viewers.ts";
 
-type Json = Readonly<Record<string, unknown>>;
 type Content<Msg> = View.Content<Msg, never>;
-
-interface RenderContext {
-	readonly state: Json;
-	readonly item: unknown;
-	readonly index: number | undefined;
-	readonly itemPath: string | undefined;
-}
 
 interface UiSpecActionRequest {
 	readonly action: HudsonUiActionName;
 	readonly params: Json;
-}
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-	typeof value === "object" && value !== null && !Array.isArray(value);
-
-function readPointer(target: unknown, path: string): unknown {
-	if (path === "") return target;
-	const absolute = path.startsWith("/") ? path : `/${path}`;
-	if (!isSafeStatePath(absolute)) return undefined;
-	let current = target;
-	for (const raw of absolute.slice(1).split("/")) {
-		const key = raw.replace(/~1/gu, "/").replace(/~0/gu, "~");
-		if (Array.isArray(current)) {
-			const idx = Number(key);
-			if (!Number.isInteger(idx) || idx < 0 || idx >= current.length) return undefined;
-			current = current[idx];
-		} else if (isRecord(current) && Object.hasOwn(current, key)) {
-			current = current[key];
-		} else return undefined;
-	}
-	return current;
-}
-
-function writePointer(target: unknown, segments: readonly string[], value: unknown): unknown {
-	const [head, ...rest] = segments;
-	if (head === undefined) return value;
-	if (Array.isArray(target)) {
-		const idx = head === "-" ? target.length : Number(head);
-		if (!Number.isInteger(idx) || idx < 0 || idx > target.length) return target;
-		const next = [...target];
-		next[idx] = writePointer(target[idx], rest, value);
-		return next;
-	}
-	const base = isRecord(target) ? target : {};
-	return { ...base, [head]: writePointer(base[head], rest, value) };
-}
-
-function setUiSpecState(state: Json, path: string, value: unknown): Json {
-	if (!isSafeStatePath(path)) return state;
-	const segments = path
-		.slice(1)
-		.split("/")
-		.map((s) => s.replace(/~1/gu, "/").replace(/~0/gu, "~"));
-	const next = writePointer(state, segments, value);
-	return isRecord(next) ? next : state;
-}
-
-function interpolate(template: string, ctx: RenderContext): string {
-	return template.replace(/\$\{([^}]+)\}/gu, (_m, raw: string) => {
-		const path = raw.trim();
-		const fromItem =
-			!path.startsWith("/") && ctx.item !== undefined ? readPointer(ctx.item, path) : undefined;
-		const value = fromItem ?? readPointer(ctx.state, path.startsWith("/") ? path : `/${path}`);
-		return value === undefined || value === null ? "" : String(value);
-	});
-}
-
-function resolve(value: unknown, ctx: RenderContext, depth = 0): unknown {
-	if (depth > 24) return undefined;
-	if (Array.isArray(value)) return value.map((entry) => resolve(entry, ctx, depth + 1));
-	if (!isRecord(value)) return value;
-	if ("$cond" in value)
-		return resolve(conditionHolds(value.$cond, ctx) ? value.$then : value.$else, ctx, depth + 1);
-	if (typeof value.$state === "string") return readPointer(ctx.state, value.$state);
-	if (typeof value.$bindState === "string") return readPointer(ctx.state, value.$bindState);
-	if (typeof value.$item === "string") return readPointer(ctx.item, value.$item);
-	if (typeof value.$bindItem === "string") return readPointer(ctx.item, value.$bindItem);
-	if (value.$index === true) return ctx.index;
-	if (typeof value.$template === "string") return interpolate(value.$template, ctx);
-	const out: Record<string, unknown> = {};
-	for (const [key, entry] of Object.entries(value)) out[key] = resolve(entry, ctx, depth + 1);
-	return out;
-}
-
-function compare(target: unknown, condition: Json, ctx: RenderContext): boolean {
-	const operand = (raw: unknown) =>
-		isRecord(raw) && typeof raw.$state === "string" ? readPointer(ctx.state, raw.$state) : raw;
-	let ok = true;
-	let compared = false;
-	for (const [op, raw] of Object.entries(condition)) {
-		if (op.startsWith("$") || op === "not") continue;
-		compared = true;
-		const rhs = operand(raw);
-		if (op === "eq") ok &&= target === rhs;
-		else if (op === "neq") ok &&= target !== rhs;
-		else if (typeof target === "number" && typeof rhs === "number") {
-			if (op === "gt") ok &&= target > rhs;
-			if (op === "gte") ok &&= target >= rhs;
-			if (op === "lt") ok &&= target < rhs;
-			if (op === "lte") ok &&= target <= rhs;
-		} else ok = false;
-	}
-	const result = compared ? ok : Boolean(target) && !(Array.isArray(target) && !target.length);
-	return condition.not === true ? !result : result;
-}
-
-function conditionHolds(condition: unknown, ctx: RenderContext, depth = 0): boolean {
-	if (depth > 16) return false;
-	if (typeof condition === "boolean") return condition;
-	if (Array.isArray(condition)) return condition.every((c) => conditionHolds(c, ctx, depth + 1));
-	if (!isRecord(condition)) return true;
-	if (Array.isArray(condition.$and))
-		return condition.$and.every((c) => conditionHolds(c, ctx, depth + 1));
-	if (Array.isArray(condition.$or))
-		return condition.$or.some((c) => conditionHolds(c, ctx, depth + 1));
-	const target =
-		typeof condition.$state === "string"
-			? readPointer(ctx.state, condition.$state)
-			: typeof condition.$item === "string"
-				? readPointer(ctx.item, condition.$item)
-				: condition.$index === true
-					? ctx.index
-					: undefined;
-	return compare(target, condition, ctx);
-}
-
-function resolveParams(params: unknown, ctx: RenderContext): Json {
-	const resolved = resolve(params ?? {}, ctx);
-	if (!isRecord(resolved)) return {};
-	const out: Record<string, unknown> = {};
-	for (const [key, value] of Object.entries(resolved))
-		out[key] = typeof value === "string" && value.includes("${") ? interpolate(value, ctx) : value;
-	return out;
 }
 
 function safeAction(request: UiSpecActionRequest): UiSpecActionRequest | undefined {
@@ -380,6 +259,10 @@ function renderComponent(
 	const ui = (suffix: string) => r.ui[`${uiKey}:${suffix}`];
 	const setUi = (suffix: string, value: unknown) =>
 		UiSpecMessage.SetUi({ key: `${uiKey}:${suffix}`, value });
+	const bound = (valueKey: string) =>
+		(typeof p.bindPath === "string" && isSafeStatePath(p.bindPath)
+			? readPointer(ctx.state, p.bindPath)
+			: undefined) ?? p[valueKey];
 	const field = (label: string, description: unknown, control: Content<UiSpecMessage>) =>
 		h.label
 			.attr("data-slot", "ui-spec-field")
@@ -669,7 +552,7 @@ function renderComponent(
 				p.description,
 				Input(h, {
 					type: pick(p.inputType, ["text", "number", "email", "url", "search", "date"] as const),
-					value: str(p.value),
+					value: str(bound("value")),
 					placeholder: optStr(p.placeholder),
 					ariaLabel: str(p.label),
 					onUpdate: (value) => controlUpdate(el, raw, ctx, "value", value),
@@ -680,7 +563,7 @@ function renderComponent(
 				str(p.label),
 				p.description,
 				Textarea(h, {
-					value: str(p.value),
+					value: str(bound("value")),
 					rows: optNum(p.rows),
 					placeholder: optStr(p.placeholder),
 					ariaLabel: str(p.label),
@@ -692,7 +575,7 @@ function renderComponent(
 				Select(h, {
 					key: uiKey,
 					open: ui("open") === true,
-					value: optStr(p.value) ?? null,
+					value: optStr(bound("value")) ?? null,
 					label: str(p.label),
 					placeholder: optStr(p.placeholder),
 					options: records(p.options).map((o) => ({ value: str(o.value), label: str(o.label) })),
@@ -703,7 +586,7 @@ function renderComponent(
 			);
 		case "Switch":
 			return Switch(h, {
-				checked: p.checked === true,
+				checked: bound("checked") === true,
 				label: str(p.label),
 				description: optStr(p.description),
 				onToggle: (checked) => controlUpdate(el, raw, ctx, "checked", checked),
@@ -713,7 +596,7 @@ function renderComponent(
 				RadioGroup(h, {
 					key: uiKey,
 					label: str(p.label),
-					value: optStr(p.value) ?? null,
+					value: optStr(bound("value")) ?? null,
 					options: records(p.options).map((o) => ({
 						value: str(o.value),
 						label: str(o.label),
