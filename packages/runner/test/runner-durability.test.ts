@@ -5382,7 +5382,29 @@ describe("6. Loop-1 Adversarial Review Regressions (P0-1..P0-5 & P1s)", () => {
 					const firstReq = capturedRequests[0];
 					expect(firstReq?.instructions).toBeDefined();
 					expect((firstReq?.instructions ?? "").length).toBeGreaterThan(500);
-					expect(firstReq?.instructions ?? "").toContain(dir);
+					expect(firstReq?.instructions ?? "").not.toContain(dir);
+					const leadingMsg = firstReq?.messages[0];
+					const leadingMsgText =
+						typeof leadingMsg?.content === "string"
+							? leadingMsg.content
+							: (leadingMsg?.content ?? [])
+									.map((p) => (p.type === "text" ? p.text : ""))
+									.join("\n");
+					expect(leadingMsgText).toContain('<hudson_context kind="environment"');
+					expect(leadingMsgText).toContain(dir);
+					const persistedPrefixRow = yield* booted.journal.read((tx) =>
+						tx.get<{ readonly environment_bytes: Uint8Array; readonly prefix_bytes: Uint8Array }>(
+							"SELECT environment_bytes, prefix_bytes FROM thread_prefix_epochs WHERE conversation_id = 1 ORDER BY prefix_epoch DESC LIMIT 1",
+						),
+					);
+					const persistedEnvText = persistedPrefixRow?.environment_bytes
+						? new TextDecoder().decode(persistedPrefixRow.environment_bytes)
+						: "";
+					const persistedPrefixText = persistedPrefixRow?.prefix_bytes
+						? new TextDecoder().decode(persistedPrefixRow.prefix_bytes)
+						: "";
+					expect(persistedEnvText).toContain(dir);
+					expect(persistedPrefixText).toContain('<hudson_context kind=\\"environment\\"');
 					const applyPatchDef = firstReq?.tools?.find((t) => t.name === "apply_patch");
 					expect(applyPatchDef?.kind).toBe("custom");
 					expect(applyPatchDef?.grammar).toBe(APPLY_PATCH_LARK_GRAMMAR);

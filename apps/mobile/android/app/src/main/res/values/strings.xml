@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Hudson</string>
+    <string name="title_activity_main">Hudson</string>
+    <string name="package_name">com.hudson.app</string>
+    <string name="custom_url_scheme">hudson</string>
+</resources>

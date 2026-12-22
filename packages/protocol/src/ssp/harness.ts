@@ -90,12 +90,14 @@ const OptionalCommittedSpend = Schema.optionalKey(
 export const harnessContracts = {
 	"harness.list": {
 		mutation: false,
+		replay: "safe",
 		feature: "harness.v1",
 		params: args({}),
 		result: stored({ harnesses: Schema.Array(HarnessAvailability) }),
 	},
 	"harness.probe": {
 		mutation: false,
+		replay: "safe",
 		feature: "harness.v1",
 		params: args({
 			harness: Schema.Literals(["antigravity", "claude", "codex"]),
@@ -106,12 +108,14 @@ export const harnessContracts = {
 	},
 	"harness.thread.create": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		feature: "harness.v1",
 		params: HarnessThreadCreateParams,
 		result: ThreadCreateResult,
 	},
 	"harness.auth.start": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		feature: "harness.v1",
 		params: args({
 			harness: Schema.Literals(["antigravity", "claude", "codex"]),
@@ -130,6 +134,7 @@ export const harnessContracts = {
 	},
 	"harness.auth.complete": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		feature: "harness.v1",
 		params: args({ attemptId: SignInAttemptIdString, code: Schema.optionalKey(NonEmptyText) }),
 		result: stored({
@@ -140,12 +145,14 @@ export const harnessContracts = {
 	},
 	"harness.auth.cancel": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		feature: "harness.v1",
 		params: args({ attemptId: SignInAttemptIdString }),
 		result: stored({ cancelled: Schema.Boolean }),
 	},
 	"harness.review.dispatch": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		feature: "harness.v1",
 		params: args({
 			threadId: ThreadIdString,
@@ -157,6 +164,7 @@ export const harnessContracts = {
 	},
 	"harness.review.dismiss": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		feature: "harness.v1",
 		params: args({
 			threadId: ThreadIdString,
@@ -167,6 +175,7 @@ export const harnessContracts = {
 	},
 	run_observed: {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: Schema.Union([
 			args({
 				projectId: ProjectIdString,

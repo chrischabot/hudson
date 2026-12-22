@@ -48,6 +48,7 @@ import {
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import { hasArchivedSegmentsSync, rehydrateStagedArchiveFileSync } from "./entry-archive.ts";
 import { IsolatedReaderError, type StorageFailure, StoreError } from "./errors.ts";
 import {
 	assertPrivateDirectorySync,
@@ -362,11 +363,13 @@ export interface WrittenContainer {
 export interface LiveSnapshotRequest {
 	readonly databasePath: string;
 	readonly outputPath: string;
+	readonly rehydrateArchive?: boolean;
 }
 
 export interface ColdCopyRequest {
 	readonly databasePath: string;
 	readonly outputPath: string;
+	readonly rehydrateArchive?: boolean;
 }
 
 export interface ColdCopyResult {
@@ -1509,99 +1512,36 @@ export function makeMoveExportService(options?: {
 			);
 
 			const leftBehindCommands = tx.all<QuiesceLeftBehindCommand>(
-				`SELECT
-					cmd_id AS cmdId,
-					call_id AS callId,
-					conversation_id AS conversationId,
-					task_id AS taskId,
-					state,
-					host_id AS hostId,
-					boot_id AS bootId,
-					started_ms AS startedMs
-				 FROM thread_commands
-				 WHERE state IN ('admitted', 'running', 'unknown')
-				 ORDER BY started_ms ASC, cmd_id ASC`,
+				"SELECT cmd_id AS cmdId, call_id AS callId, conversation_id AS conversationId, task_id AS taskId, state, host_id AS hostId, boot_id AS bootId, started_ms AS startedMs FROM thread_commands WHERE state IN ('admitted','running','unknown') ORDER BY started_ms ASC, cmd_id ASC",
 			);
-
 			const openInteractions = tx.all<QuiesceOutstandingEffects["openInteractions"][number]>(
-				`SELECT
-					id,
-					conversation_id AS conversationId,
-					kind,
-					task_id AS taskId,
-					tool_call_id AS toolCallId,
-					expires_ms AS expiresMs
-				 FROM thread_interactions
-				 WHERE status = 'open'
-				 ORDER BY created_ms ASC, id ASC`,
+				"SELECT id, conversation_id AS conversationId, kind, task_id AS taskId, tool_call_id AS toolCallId, expires_ms AS expiresMs FROM thread_interactions WHERE status = 'open' ORDER BY created_ms ASC, id ASC",
 			);
-
 			const openSubmissions = tx.all<QuiesceOutstandingEffects["openSubmissions"][number]>(
-				`SELECT
-					id,
-					conversation_id AS conversationId,
-					request_id AS requestId,
-					kind,
-					status
-				 FROM thread_submissions
-				 WHERE status IN ('queued', 'placed')
-				 ORDER BY id ASC`,
+				"SELECT id, conversation_id AS conversationId, request_id AS requestId, kind, status FROM thread_submissions WHERE status IN ('queued','placed') ORDER BY id ASC",
 			);
-
 			const unappliedCarry = tx.all<QuiesceOutstandingEffects["unappliedCarry"][number]>(
-				`SELECT
-					seq,
-					delivery_id AS deliveryId,
-					kind,
-					migration_id AS migrationId
-				 FROM thread_carry
-				 WHERE applied_ms IS NULL
-				 ORDER BY seq ASC`,
+				"SELECT seq, delivery_id AS deliveryId, kind, migration_id AS migrationId FROM thread_carry WHERE applied_ms IS NULL ORDER BY seq ASC",
 			);
-
 			const pendingRequests = tx.all<QuiesceOutstandingEffects["pendingRequests"][number]>(
-				`SELECT
-					request_id AS requestId,
-					digest,
-					created_ms AS createdMs
-				 FROM thread_requests
-				 WHERE state = 'pending'
-				 ORDER BY created_ms ASC, request_id ASC`,
+				"SELECT request_id AS requestId, digest, created_ms AS createdMs FROM thread_requests WHERE state = 'pending' ORDER BY created_ms ASC, request_id ASC",
 			);
-
 			const workspaces = tx.all<QuiesceWorkspaceRow>(
-				`SELECT
-					conversation_id AS conversationId,
-					kind,
-					host_path AS hostPath,
-					repo_url AS repoUrl,
-					repo_commit AS repoCommit,
-					repo_branch AS repoBranch,
-					workspace_ref AS workspaceRef
-				 FROM thread_workspaces
-				 ORDER BY conversation_id ASC`,
+				"SELECT conversation_id AS conversationId, kind, host_path AS hostPath, repo_url AS repoUrl, repo_commit AS repoCommit, repo_branch AS repoBranch, workspace_ref AS workspaceRef FROM thread_workspaces ORDER BY conversation_id ASC",
 			);
-
 			const blobs = tx.all<QuiesceBlobRow>(
-				`SELECT
-					sha256,
-					bytes,
-					media_type AS mediaType,
-					origin,
-					expires_ms AS expiresMs
-				 FROM thread_blobs
-				 ORDER BY sha256 ASC`,
+				"SELECT sha256, bytes, media_type AS mediaType, origin, expires_ms AS expiresMs FROM thread_blobs ORDER BY sha256 ASC",
 			);
 			const totalBlobBytes = blobs.reduce((sum, item) => sum + item.bytes, 0);
 
+			const archivedEntries = hasArchivedSegmentsSync(tx)
+				? (tx.get<{ readonly n: number }>(
+						"SELECT coalesce(sum(row_count), 0) AS n FROM thread_entry_archive_segments",
+					)?.n ?? 0)
+				: 0;
 			const counts = tx.get<QuiesceInventory["counts"]>(
-				`SELECT
-					(SELECT count(*) FROM thread_conversations) AS conversations,
-					(SELECT count(*) FROM thread_entries) AS entries,
-					(SELECT count(*) FROM thread_tasks) AS tasks,
-					(SELECT count(*) FROM thread_submissions) AS submissions,
-					coalesce((SELECT max(id) FROM thread_entries), 0) AS newestEntryId,
-					? AS nextCommitSeq`,
+				"SELECT (SELECT count(*) FROM thread_conversations) AS conversations, ((SELECT count(*) FROM thread_entries) + ?) AS entries, (SELECT count(*) FROM thread_tasks) AS tasks, (SELECT count(*) FROM thread_submissions) AS submissions, coalesce((SELECT max(id) FROM thread_entries), 0) AS newestEntryId, ? AS nextCommitSeq",
+				archivedEntries,
 				meta.next_commit_seq,
 			);
 			if (!counts) {
@@ -1645,6 +1585,24 @@ export function makeMoveExportService(options?: {
 			};
 		});
 
+	const rehydrateStagedSnapshot = (
+		reply: SnapshotReply,
+		rehydrateArchive?: boolean,
+	): SnapshotReply => {
+		if (
+			!rehydrateArchive ||
+			rehydrateStagedArchiveFileSync(reply.stagedPath).segmentsRehydrated === 0
+		)
+			return reply;
+		const hasher = createSha256();
+		let bytes = 0;
+		for (const chunk of fileChunks(reply.stagedPath)) {
+			hasher.update(chunk);
+			bytes += chunk.byteLength;
+		}
+		return { ...reply, bytes, sha256: hexEncode(hasher.digest()) };
+	};
+
 	const createLiveSnapshot: MoveExportServiceContract["createLiveSnapshot"] = (request) =>
 		Effect.scoped(
 			Effect.gen(function* () {
@@ -1661,22 +1619,24 @@ export function makeMoveExportService(options?: {
 						)
 					: undefined;
 				// invariant(01-effect-v4-core-layers-protocol-store §MoveExportLive): execute live VACUUM INTO strictly via IsolatedReader child OS process so writer PID never opens a second descriptor to thread.sqlite.
-				const reply = yield* reader.snapshot({
+				const rawReply = yield* reader.snapshot({
 					databasePath,
 					durable: true,
 					immutable,
 					prepareStaging: stagingFor(target.parent, join(stageDir, "snapshot.sqlite")),
 				});
+				const reply = yield* attempt("snapshot_failed", "Failed rehydrating snapshot archive", () =>
+					rehydrateStagedSnapshot(rawReply, request.rehydrateArchive),
+				);
 				yield* attempt("snapshot_failed", `Failed publishing snapshot of ${databasePath}`, () => {
 					if (
 						before !== undefined &&
 						(hasJournalSidecarsSync(databasePath) || stampSync(databasePath) !== before)
-					) {
+					)
 						throw fault(
 							"source_mutated",
 							`Database ${databasePath} changed during immutable snapshot`,
 						);
-					}
 					publishSync(reply.stagedPath, target);
 				});
 				return { ...reply, path: target.path };
@@ -1689,16 +1649,14 @@ export function makeMoveExportService(options?: {
 				const databasePath = resolve(request.databasePath);
 				const pinned = yield* attempt("cold_copy_failed", `Cannot pin ${databasePath}`, () => {
 					const anchor = capturePathAnchorSync(databasePath);
-					if (anchor.fileIdentity === undefined) {
+					if (anchor.fileIdentity === undefined)
 						throw fault("missing_database", `Cold copy source does not exist: ${databasePath}`);
-					}
 					const path = anchor.fileIdentity.canonicalPath;
-					if (hasUncheckpointedJournalSync(path)) {
+					if (hasUncheckpointedJournalSync(path))
 						throw fault(
 							"wal_not_checkpointed",
 							`Cold copy source has an uncheckpointed journal: ${path}`,
 						);
-					}
 					return { anchor, identity: anchor.fileIdentity, path, stamp: stampSync(path) };
 				});
 				// invariant(01-effect-v4-core-layers-protocol-store §MoveExportLive): never open or read thread.sqlite inside the writer PID (Linux POSIX close drops SQLite locks); pin stat metadata (dev, ino, size, mtimeNs, ctimeNs) and run schema/copy strictly via IsolatedReader child process.
@@ -1706,28 +1664,31 @@ export function makeMoveExportService(options?: {
 					databasePath: pinned.path,
 					immutable: true,
 				});
-				if (!inspected.ok) {
+				if (!inspected.ok)
 					return yield* fault(
 						"cold_copy_failed",
 						`Cold copy schema verification failed (${inspected.reason}): ${inspected.message}`,
 					);
-				}
-				if (!inspected.meta?.cleanClose) {
+				if (!inspected.meta?.cleanClose)
 					return yield* fault(
 						"dirty_close",
 						`Cold copy requires clean_close = 1 on ${databasePath}`,
 					);
-				}
 				const target = yield* attempt("cold_copy_failed", "Invalid cold copy destination", () =>
 					destinationSync(request.outputPath),
 				);
 				const stageDir = yield* acquireStagingDir(target.parent, ".hudson-cold-");
-				const reply = yield* reader.snapshot({
+				const rawReply = yield* reader.snapshot({
 					databasePath: pinned.path,
 					durable: true,
 					immutable: true,
 					prepareStaging: stagingFor(target.parent, join(stageDir, "cold.sqlite")),
 				});
+				const reply = yield* attempt(
+					"cold_copy_failed",
+					"Failed rehydrating cold copy archive",
+					() => rehydrateStagedSnapshot(rawReply, request.rehydrateArchive),
+				);
 				// invariant(01-effect-v4-core-layers-protocol-store §MoveExportLive): re-verify pinned file identity, journal absence, and kernel stat timestamps (size, mtimeNs, ctimeNs) after immutable copy without opening thread.sqlite in the writer PID.
 				const sourceIdentity = yield* attempt(
 					"source_mutated",
@@ -1739,12 +1700,11 @@ export function makeMoveExportService(options?: {
 							verified.size !== pinned.identity.size ||
 							hasUncheckpointedJournalSync(pinned.path) ||
 							stampSync(pinned.path) !== pinned.stamp
-						) {
+						)
 							throw fault(
 								"source_mutated",
 								`Cold copy source changed during copy: ${databasePath}`,
 							);
-						}
 						publishSync(reply.stagedPath, target);
 						return verified;
 					},

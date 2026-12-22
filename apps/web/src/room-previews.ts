@@ -1,3 +1,5 @@
+import { sha256Hex } from "@hudson/protocol/canonical";
+import { SharedPageMediaType } from "@hudson/protocol/shared-ops";
 import type { SspResult } from "@hudson/protocol/ssp";
 import { sspMethodTable } from "@hudson/protocol/ssp";
 import { previewBridgeSource } from "@hudson/shared/preview-bridge";
@@ -33,23 +35,38 @@ interface Shown {
 	readonly data: string | null;
 }
 
-// invariant(mission-control-05): a preview runs in an opaque origin with no network, storage, forms, popups or parent access, whichever way its address is opened.
-const PREVIEW_HEADERS = {
+const ALLOWED_MEDIA_TYPES = new Set<string>(SharedPageMediaType.literals);
+
+// invariant(W3-M1/RoomPreviews): static previews (text/image) serve zero injected script under script-src 'none'; interactive HTML pages run only in an opaque sandbox with origin-bound bridge messaging.
+const STRICT_PREVIEW_HEADERS = {
 	"Content-Type": "text/html; charset=utf-8",
-	"Content-Security-Policy":
-		"sandbox allow-scripts allow-forms; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'",
 	"Cache-Control": "no-store",
 	"Referrer-Policy": "no-referrer",
 	"X-Content-Type-Options": "nosniff",
 	"X-DNS-Prefetch-Control": "off",
 	"Permissions-Policy":
 		"camera=(), microphone=(), geolocation=(), clipboard-read=(), clipboard-write=(), display-capture=(), usb=(), serial=(), payment=(), fullscreen=()",
+	"Content-Security-Policy":
+		"sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'",
+} as const;
+
+const INTERACTIVE_PAGE_HEADERS = {
+	"Content-Type": "text/html; charset=utf-8",
+	"Cache-Control": "no-store",
+	"Referrer-Policy": "no-referrer",
+	"X-Content-Type-Options": "nosniff",
+	"X-DNS-Prefetch-Control": "off",
+	"Permissions-Policy":
+		"camera=(), microphone=(), geolocation=(), clipboard-read=(), clipboard-write=(), display-capture=(), usb=(), serial=(), payment=(), fullscreen=()",
+	"Content-Security-Policy":
+		"sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'",
 } as const;
 
 const safe = (text: string) =>
 	text.replace(
-		/[&<>"]/gu,
-		(char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[char] ?? char,
+		/[&<>"']/gu,
+		(char) =>
+			({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char] ?? char,
 	);
 
 const frame = (title: string, style: string, body: string) =>
@@ -61,7 +78,7 @@ const pageOf = ({ artifact }: Shown, bytes: Buffer): string => {
 		return frame(
 			artifact.title,
 			"body{margin:0;min-height:100vh;display:grid;place-items:center;background:#e9e8eb}img{max-width:100%;max-height:100vh}",
-			`<img id="image" alt="${safe(artifact.title)}" src="data:${artifact.mediaType};base64,${bytes.toString("base64")}">`,
+			`<img id="image" alt="${safe(artifact.title)}" src="data:${safe(artifact.mediaType)};base64,${bytes.toString("base64")}">`,
 		);
 	const lines = bytes.toString("utf8").split("\n").slice(0, TEXT_LINES);
 	return frame(
@@ -71,8 +88,8 @@ const pageOf = ({ artifact }: Shown, bytes: Buffer): string => {
 	);
 };
 
-const withBridge = (page: string) => {
-	const script = `<script>${previewBridgeSource()}</script>`;
+const withBridge = (page: string, parentOrigin?: string) => {
+	const script = `<script>${previewBridgeSource(parentOrigin)}</script>`;
 	const head = /<head(?:\s[^>]*)?>/iu.exec(page);
 	return head
 		? page.slice(0, head.index + head[0].length) + script + page.slice(head.index + head[0].length)
@@ -83,7 +100,15 @@ export function roomPreviews(deps: {
 	readonly call: Call;
 	readonly json: (value: unknown, status?: number) => Response;
 }) {
-	const tickets = new Map<string, { readonly page: string; readonly until: number }>();
+	const tickets = new Map<
+		string,
+		{
+			readonly page: string;
+			readonly until: number;
+			readonly sha256: string;
+			readonly interactive: boolean;
+		}
+	>();
 	const issue = async (req: Request) => {
 		const subject = decodeSubject(await req.json().catch(() => null));
 		if (Option.isNone(subject)) return deps.json({}, 400);
@@ -103,13 +128,25 @@ export function roomPreviews(deps: {
 		if (Option.isNone(opened))
 			return deps.json({ error: "This version is no longer available to you." }, 404);
 		const { artifact, data } = opened.value;
+		if (!ALLOWED_MEDIA_TYPES.has(artifact.mediaType))
+			return deps.json({ error: "Unsupported preview media type." }, 415);
 		if (data === null) return deps.json({ artifact, url: null });
 		for (const [id, { until }] of tickets)
 			if (until <= Date.now() || tickets.size >= TICKETS) tickets.delete(id);
 		const id = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("hex");
+		const rawBytes = Buffer.from(data, "base64url");
+		const interactive = artifact.kind === "page";
+		const originHeader = req.headers.get("origin");
+		const parentOrigin =
+			originHeader && originHeader !== "null" && /^https?:\/\//u.test(originHeader)
+				? originHeader
+				: undefined;
+		const rendered = pageOf(opened.value, rawBytes);
 		tickets.set(id, {
-			page: withBridge(pageOf(opened.value, Buffer.from(data, "base64url"))),
+			page: interactive ? withBridge(rendered, parentOrigin) : rendered,
 			until: Date.now() + (review === undefined ? TICKET_MS : SHARED_TICKET_MS),
+			sha256: sha256Hex(rawBytes),
+			interactive,
 		});
 		return deps.json({ artifact, url: `/room/preview/${id}` });
 	};
@@ -117,11 +154,17 @@ export function roomPreviews(deps: {
 		const id = ROUTE.exec(pathname)?.[1];
 		if (id === undefined) return undefined;
 		const ticket = tickets.get(id);
+		if (ticket) tickets.delete(id);
 		return ticket && ticket.until > Date.now()
-			? new Response(ticket.page, { headers: PREVIEW_HEADERS })
+			? new Response(ticket.page, {
+					headers: {
+						...(ticket.interactive ? INTERACTIVE_PAGE_HEADERS : STRICT_PREVIEW_HEADERS),
+						"X-Hudson-Content-Sha256": ticket.sha256,
+					},
+				})
 			: new Response("This preview has expired. Open it again from Hudson.", {
 					status: 410,
-					headers: { ...PREVIEW_HEADERS, "Content-Type": "text/plain; charset=utf-8" },
+					headers: { ...STRICT_PREVIEW_HEADERS, "Content-Type": "text/plain; charset=utf-8" },
 				});
 	};
 	return { issue, serve, clear: () => tickets.clear() };

@@ -14,6 +14,7 @@ import type { SspMethodContract } from "./primitives.ts";
 export const workspaceContracts = {
 	"fs.list": {
 		mutation: false,
+		replay: "safe",
 		params: args({ path: Schema.optionalKey(NonEmptyText) }),
 		result: stored({
 			path: NonEmptyText,
@@ -25,6 +26,7 @@ export const workspaceContracts = {
 	},
 	"workspace.list": {
 		mutation: false,
+		replay: "safe",
 		params: args({ threadId: Schema.optionalKey(ThreadRefString) }),
 		result: stored({
 			workspaces: Schema.Array(
@@ -39,11 +41,13 @@ export const workspaceContracts = {
 	},
 	"workspace.ports": {
 		mutation: false,
+		replay: "safe",
 		params: ThreadParams,
 		result: stored({ ports: Schema.Array(stored({ port: PortNumber, cmdId: CommandIdString })) }),
 	},
 	"workspace.search": {
 		mutation: false,
+		replay: "safe",
 		params: args({
 			threadId: ThreadIdString,
 			query: Schema.String,
@@ -58,6 +62,7 @@ export const workspaceContracts = {
 	},
 	"workspace.read": {
 		mutation: false,
+		replay: "safe",
 		params: args({ threadId: ThreadIdString, path: NonEmptyText }),
 		result: stored({
 			path: NonEmptyText,
@@ -66,6 +71,7 @@ export const workspaceContracts = {
 	},
 	"workspace.checkpoint": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			bindingId: NonEmptyText,
 			kind: Schema.Literals([
@@ -81,6 +87,7 @@ export const workspaceContracts = {
 	},
 	"workspace.restore": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			bindingId: NonEmptyText,
 			target: NonEmptyText,
@@ -98,6 +105,7 @@ export const workspaceContracts = {
 	},
 	"workspace.diff": {
 		mutation: false,
+		replay: "safe",
 		params: Schema.Union([
 			args({
 				bindingId: NonEmptyText,
@@ -128,26 +136,31 @@ export const workspaceContracts = {
 	},
 	"terminal.open": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ threadId: ThreadIdString, cols: IntAboveZero, rows: IntAboveZero }),
 		result: stored({ terminalId: NonEmptyText }),
 	},
 	"terminal.write": {
 		mutation: true,
+		replay: "unsafe_no_retry",
 		params: args({ terminalId: NonEmptyText, data: Schema.String }),
 		result: stored({}),
 	},
 	"terminal.resize": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ terminalId: NonEmptyText, cols: IntAboveZero, rows: IntAboveZero }),
 		result: stored({}),
 	},
 	"terminal.close": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ terminalId: NonEmptyText }),
 		result: stored({}),
 	},
 	"terminal.info": {
 		mutation: false,
+		replay: "safe",
 		params: args({ terminalId: NonEmptyText }),
 		result: stored({ terminalId: NonEmptyText, threadId: ThreadRefString }),
 	},

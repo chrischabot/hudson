@@ -46,6 +46,7 @@ import { HostCallError } from "./errors.ts";
 import { type HostIdentityRecord, signHostPayload, verifyHostPayload } from "./identity.ts";
 import { type HostLayout, helperSocketPath } from "./layout.ts";
 import { withoutAgent } from "./mission-tools.ts";
+import { type ErasureKeychainBackend, scrubAccountPhysicalStorage } from "./removal-scrub.ts";
 import type { HostSchedulerService } from "./scheduler.ts";
 import type { HostStoreWorkerService } from "./store.ts";
 import {
@@ -1009,7 +1010,7 @@ export function deleteThreadWithRetention(
 					revokeToolsTokensForThreadTx(tx, request.threadId);
 					return resolvedLiveDir;
 				},
-				{ priority: "priority" },
+				{ priority: "priority", durable: true },
 			)
 			.pipe(
 				Effect.mapError((error) =>
@@ -1122,7 +1123,7 @@ export function deleteThreadWithRetention(
 						request.threadId,
 					);
 				},
-				{ priority: "priority" },
+				{ priority: "priority", durable: true },
 			)
 			.pipe(
 				Effect.mapError(
@@ -1156,6 +1157,8 @@ export function eraseAccount(params: {
 	readonly identity: HostIdentityRecord;
 	readonly accountId: string;
 	readonly requestId: string;
+	readonly keychainBackend?: ErasureKeychainBackend;
+	readonly keychainService?: string;
 	readonly deleteThread: (
 		threadId: string,
 		placementEpoch: number,
@@ -1192,25 +1195,24 @@ export function eraseAccount(params: {
 			.write(
 				(tx) => {
 					tx.run(
-						`UPDATE removal_journal SET purge_after_ms = ?, updated_ms = ?
-						 WHERE kind = 'thread_delete' AND state = 'trashed'
-						   AND target_id IN (SELECT thread_id FROM threads WHERE account_id = ?)`,
+						"UPDATE removal_journal SET purge_after_ms = ?, updated_ms = ? WHERE kind = 'thread_delete' AND state = 'trashed' AND target_id IN (SELECT thread_id FROM threads WHERE account_id = ?)",
 						startedMs,
 						startedMs,
 						params.accountId,
 					);
 				},
-				{ priority: "priority" },
+				{ priority: "priority", durable: true },
 			)
 			.pipe(Effect.mapError(storeFailure));
 		const purged = yield* purgeExpiredTrash(params.store, params.layout);
+		const erasedThreadIds = threads.map((thread) => thread.thread_id);
 		const nowMs = yield* Clock.currentTimeMillis;
 		const payload = {
 			erasureId: `era_${generateDaemonUlid(nowMs)}`,
 			accountId: params.accountId,
 			hostId: params.identity.hostId,
 			erasedAtMs: nowMs,
-			erasedThreads: threads.map((thread) => thread.thread_id),
+			erasedThreads: erasedThreadIds,
 			purgedThreads: purged.map((receipt) => receipt.threadId),
 		};
 		const receipt: AccountErasureReceipt = {
@@ -1219,39 +1221,22 @@ export function eraseAccount(params: {
 				signHostPayload(params.identity.ed25519PrivateKeyPem, OFFLINE_ERASURE_DOMAIN, payload),
 			),
 		};
-		yield* params.store
-			.write(
-				(tx) => {
-					tx.run(
-						`INSERT INTO removal_journal (
-							removal_id, kind, target_id, request_id, request_digest, placement_epoch,
-							state, trash_path, purge_after_ms, receipt_json, created_ms, updated_ms
-						) VALUES (?, 'account_erase', ?, ?, ?, NULL, 'completed', NULL, NULL, ?, ?, ?)`,
-						payload.erasureId,
-						params.accountId,
-						requestId,
-						hexEncode(sha256(new TextEncoder().encode(params.accountId))),
-						canonicalJson(receipt),
-						startedMs,
-						nowMs,
-					);
-					tx.run(
-						"DELETE FROM deliveries WHERE thread_id IN (SELECT thread_id FROM threads WHERE account_id = ?)",
-						params.accountId,
-					);
-					tx.run(
-						"DELETE FROM kv WHERE key IN (SELECT 'runner_launch:' || thread_id FROM threads WHERE account_id = ?)",
-						params.accountId,
-					);
-					tx.run(
-						"UPDATE threads SET title = '', summary_json = '{}', updated_ms = ? WHERE account_id = ?",
-						nowMs,
-						params.accountId,
-					);
-				},
-				{ priority: "priority" },
-			)
-			.pipe(Effect.mapError(storeFailure));
+		yield* scrubAccountPhysicalStorage({
+			...(params.layout ? { layout: params.layout } : {}),
+			store: params.store,
+			accountId: params.accountId,
+			erasedThreadIds,
+			erasureRecord: {
+				erasureId: payload.erasureId,
+				requestId,
+				accountDigest: hexEncode(sha256(new TextEncoder().encode(params.accountId))),
+				receiptJson: canonicalJson(receipt),
+				startedMs,
+				nowMs,
+			},
+			...(params.keychainBackend ? { keychainBackend: params.keychainBackend } : {}),
+			...(params.keychainService ? { keychainService: params.keychainService } : {}),
+		});
 		return receipt;
 	});
 }
@@ -1309,28 +1294,21 @@ export function uninstallHost(params: {
 		if (params.dryRun) return { dryRun: true, liveThreadIds, pathsToRemove, executed: false };
 
 		// invariant(UJ-22): uninstall refuses to purge live threads unless explicit owner confirmation is supplied.
-		if (
-			pathsToRemove.length > 0 &&
-			liveThreadIds.length > 0 &&
-			params.confirmLiveThreads !== true
-		) {
+		if (pathsToRemove.length > 0 && liveThreadIds.length > 0 && params.confirmLiveThreads !== true)
 			return yield* Effect.fail(
 				new HostCallError({
 					code: "invalid",
 					message: `Refusing to purge ${liveThreadIds.length} thread(s) without confirmation`,
 				}),
 			);
-		}
-
 		const lock = tryAcquireFileLockSync(params.layout.daemonLock, "exclusive");
-		if (lock === undefined) {
+		if (lock === undefined)
 			return yield* Effect.fail(
 				new HostCallError({
 					code: "busy",
 					message: "Cannot uninstall while daemon lock is held by a live daemon",
 				}),
 			);
-		}
 		try {
 			for (const target of pathsToRemove) rmSync(target, { recursive: true, force: true });
 		} finally {
@@ -1377,9 +1355,12 @@ export function makeHostRemovalService(
 		readonly scheduler: HostSchedulerService;
 		readonly version: string;
 		readonly account: () => AccountMembershipSource | undefined;
+		readonly onHistoryForget?: (scope?: string) => Effect.Effect<void>;
 	},
 ): HostRemovalService {
 	const sweep = () => purgeExpiredTrash(store, layout);
+	const tapForget = (scope?: string) =>
+		context.onHistoryForget ? context.onHistoryForget(scope).pipe(Effect.ignore) : Effect.void;
 	const armTrashPurge = (): Effect.Effect<void> =>
 		listTrash(store).pipe(
 			Effect.flatMap((pending) => {
@@ -1407,12 +1388,16 @@ export function makeHostRemovalService(
 				peerHostSigningKey(context.identity, context.account),
 			),
 		deleteThread: (request) =>
-			deleteThreadWithRetention(layout, store, request).pipe(Effect.tap(armTrashPurge)),
+			deleteThreadWithRetention(layout, store, request).pipe(
+				Effect.tap(() => tapForget(request.threadId)),
+				Effect.tap(armTrashPurge),
+			),
 		listTrash: () => listTrash(store),
 		purgeExpiredTrash: () => sweep().pipe(Effect.tap(armTrashPurge)),
 		armTrashPurge,
 		eraseAccount: (params) =>
 			eraseAccount({ layout, store, identity: context.identity, ...params }).pipe(
+				Effect.tap(() => tapForget(params.accountId)),
 				Effect.tap(armTrashPurge),
 			),
 		uninstall: (params) => uninstallHost({ layout, store, ...params }),

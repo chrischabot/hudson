@@ -129,153 +129,67 @@ function makeScopedKey(scope: AccountScopeKey, ...parts: readonly string[]): str
 	return [scope.accountId, scope.principalId, ...parts].join("\u001f");
 }
 
+const nonEmptyStr = (v: unknown): string | null =>
+	typeof v === "string" && v.length > 0 ? v : null;
+const finiteNum = (v: unknown, fb: number): number =>
+	typeof v === "number" && Number.isFinite(v) ? v : fb;
+const rawRecord = (v: unknown): Record<string, unknown> | null =>
+	typeof v === "object" && v !== null ? (v as Record<string, unknown>) : null;
+
 function resolveBackfilledThreadKey(
 	threadKey: unknown,
 	threadId: string | null,
 	localId: string | null,
 	requestId: string,
 ): string {
-	if (typeof threadKey === "string" && threadKey.length > 0) return threadKey;
-	if (threadId !== null && threadId.length > 0) return threadId;
-	if (localId !== null && localId.length > 0) return `local:${localId}`;
-	return `synthetic:${requestId}`;
+	return (
+		nonEmptyStr(threadKey) ?? threadId ?? (localId ? `local:${localId}` : `synthetic:${requestId}`)
+	);
 }
 
 function stripOutboxRow(row: IdbOutboxRow): StoredOutboxRecord {
-	return {
-		...(row.receiptTargetKey !== undefined ? { receiptTargetKey: row.receiptTargetKey } : {}),
-		accountId: row.accountId,
-		principalId: row.principalId,
-		requestId: row.requestId,
-		seq: row.seq,
-		hostId: row.hostId,
-		threadKey: row.threadKey,
-		threadId: row.threadId,
-		localId: row.localId,
-		lane: row.lane,
-		operationKind: row.operationKind,
-		payloadJson: row.payloadJson,
-		status: row.status,
-		revision: row.revision,
-		createdAt: row.createdAt,
-		updatedAt: row.updatedAt,
-		noDeliveryCount: row.noDeliveryCount,
-		errorMessage: row.errorMessage,
-		receiptJson: row.receiptJson,
-		createdThreadId: row.createdThreadId,
-		mailboxEligible: row.mailboxEligible,
-	};
+	const { key: _k, opSeq: _o, insertOrder: _i, ...rest } = row;
+	return rest;
 }
 
-function stripDraftRow(row: IdbDraftRow): StoredDraftRecord {
-	return {
-		accountId: row.accountId,
-		principalId: row.principalId,
-		threadKey: row.threadKey,
-		text: row.text,
-		revision: row.revision,
-		departureGeneration: row.departureGeneration,
-		attachmentsJson: row.attachmentsJson,
-		reviewCommentsJson: row.reviewCommentsJson,
-		conflictSignature: row.conflictSignature,
-		updatedAt: row.updatedAt,
-	};
+const cmpDraft = (a: StoredDraftRecord, b: StoredDraftRecord) =>
+	b.updatedAt - a.updatedAt || a.threadKey.localeCompare(b.threadKey);
+
+function stripKey<T extends { readonly key: string }>(row: T): Omit<T, "key"> {
+	const { key: _key, ...rest } = row;
+	return rest;
 }
 
-function stripQueueActionRow(row: IdbQueueActionRow): StoredQueueActionRecord {
-	return {
-		accountId: row.accountId,
-		principalId: row.principalId,
-		actionId: row.actionId,
-		hostId: row.hostId,
-		threadKey: row.threadKey,
-		submissionId: row.submissionId,
-		kind: row.kind,
-		phase: row.phase,
-		payloadJson: row.payloadJson,
-		updatedAt: row.updatedAt,
-	};
-}
+const stripDraftRow: (row: IdbDraftRow) => StoredDraftRecord = stripKey;
+const stripQueueActionRow: (row: IdbQueueActionRow) => StoredQueueActionRecord = stripKey;
+const stripUiReceiptRow: (row: IdbUiReceiptRow) => StoredUiReceiptRecord = stripKey;
+const stripAttentionRow: (row: IdbAttentionRow) => StoredAttentionRecord = stripKey;
+const stripPendingWipeRow: (row: IdbPendingWipeRow) => PendingWipeRecord = stripKey;
 
-function stripUiReceiptRow(row: IdbUiReceiptRow): StoredUiReceiptRecord {
-	return {
-		accountId: row.accountId,
-		principalId: row.principalId,
-		operationKind: row.operationKind,
-		targetKey: row.targetKey,
-		requestId: row.requestId,
-		status: row.status,
-		revision: row.revision,
-		createdId: row.createdId,
-		detailJson: row.detailJson,
-		updatedAt: row.updatedAt,
-	};
-}
-
-function stripAttentionRow(row: IdbAttentionRow): StoredAttentionRecord {
-	return {
-		accountId: row.accountId,
-		principalId: row.principalId,
-		itemId: row.itemId,
-		until: row.until,
-		updatedAt: row.updatedAt,
-		cleared: row.cleared,
-		synced: row.synced,
-		pendingRequestId: row.pendingRequestId,
-	};
-}
-
-function stripPendingWipeRow(row: IdbPendingWipeRow): PendingWipeRecord {
-	return {
-		accountId: row.accountId,
-		principalId: row.principalId,
-		startedAt: row.startedAt,
-		reason: row.reason,
-		completedAt: row.completedAt,
-	};
+function pErr(code: PersistenceError["code"], message: string, store?: string): PersistenceError {
+	return new PersistenceError({ code, message, ...(store !== undefined ? { store } : {}) });
 }
 
 function mapIdbError(cause: unknown, store?: string): PersistenceError {
 	if (cause instanceof PersistenceError) return cause;
-	const name =
-		typeof cause === "object" && cause !== null && "name" in cause && typeof cause.name === "string"
-			? cause.name
-			: "";
+	const obj =
+		typeof cause === "object" && cause !== null ? (cause as Record<string, unknown>) : null;
+	const name = obj && typeof obj.name === "string" ? obj.name : "";
 	const message =
 		cause instanceof Error
 			? cause.message
-			: typeof cause === "object" &&
-					cause !== null &&
-					"message" in cause &&
-					typeof cause.message === "string"
-				? cause.message
+			: obj && typeof obj.message === "string"
+				? obj.message
 				: String(cause);
-	if (name === "VersionError") {
-		return new PersistenceError({
-			code: "unsupported_version",
-			message,
-			...(store !== undefined ? { store } : {}),
-		});
-	}
-	if (name === "QuotaExceededError") {
-		return new PersistenceError({
-			code: "quota_exceeded",
-			message,
-			...(store !== undefined ? { store } : {}),
-		});
-	}
-	if (name === "DataError" || name === "ConstraintError") {
-		return new PersistenceError({
-			code: "corrupt_record",
-			message,
-			...(store !== undefined ? { store } : {}),
-		});
-	}
-	return new PersistenceError({
-		code: "io_failed",
-		message,
-		...(store !== undefined ? { store } : {}),
-	});
+	const code: PersistenceError["code"] =
+		name === "VersionError"
+			? "unsupported_version"
+			: name === "QuotaExceededError"
+				? "quota_exceeded"
+				: name === "DataError" || name === "ConstraintError"
+					? "corrupt_record"
+					: "io_failed";
+	return pErr(code, message, store);
 }
 
 // @guard:client-dom-global
@@ -307,61 +221,31 @@ function normalizeLegacyOutboxRow(
 	assignedInsertOrder: number,
 	rowIndex: number,
 ): IdbOutboxRow {
-	const rec =
-		typeof rawValue === "object" && rawValue !== null
-			? (rawValue as Record<string, unknown>)
-			: ({} as Record<string, unknown>);
-	const accountId =
-		typeof rec.accountId === "string" && rec.accountId.length > 0 ? rec.accountId : "default";
-	const principalId =
-		typeof rec.principalId === "string" && rec.principalId.length > 0 ? rec.principalId : "default";
-	const requestId =
-		typeof rec.requestId === "string" && rec.requestId.length > 0
-			? rec.requestId
-			: typeof rec.id === "string" && rec.id.length > 0
-				? rec.id
-				: String(rawKey);
-	const threadId =
-		typeof rec.threadId === "string" && rec.threadId.length > 0 ? rec.threadId : null;
-	const localId = typeof rec.localId === "string" && rec.localId.length > 0 ? rec.localId : null;
+	const rec = rawRecord(rawValue) ?? ({} as Record<string, unknown>);
+	const optStr = (v: unknown): string | null => (typeof v === "string" ? v : null);
+	const accountId = nonEmptyStr(rec.accountId) ?? "default";
+	const principalId = nonEmptyStr(rec.principalId) ?? "default";
+	const requestId = nonEmptyStr(rec.requestId) ?? nonEmptyStr(rec.id) ?? String(rawKey);
+	const threadId = nonEmptyStr(rec.threadId);
+	const localId = nonEmptyStr(rec.localId);
 	const threadKey = resolveBackfilledThreadKey(rec.threadKey, threadId, localId, requestId);
-	const opSeq =
-		typeof rec.opSeq === "number" && Number.isFinite(rec.opSeq)
-			? rec.opSeq
-			: typeof rec.seq === "number" && Number.isFinite(rec.seq)
-				? rec.seq
-				: typeof rec.order === "number" && Number.isFinite(rec.order)
-					? rec.order
-					: rowIndex;
-	const hostId = typeof rec.hostId === "string" ? rec.hostId : "";
+	const opSeq = finiteNum(rec.opSeq, finiteNum(rec.seq, finiteNum(rec.order, rowIndex)));
+	const hostId = optStr(rec.hostId) ?? "";
 	const lane: "thread" | "visit" = rec.lane === "visit" ? "visit" : "thread";
-	const operationKind =
-		typeof rec.operationKind === "string" && rec.operationKind.length > 0
-			? rec.operationKind
-			: typeof rec.kind === "string" && rec.kind.length > 0
-				? rec.kind
-				: "mutation";
+	const operationKind = nonEmptyStr(rec.operationKind) ?? nonEmptyStr(rec.kind) ?? "mutation";
 	const payloadJson =
-		typeof rec.payloadJson === "string"
-			? rec.payloadJson
-			: JSON.stringify(rec.payload !== undefined ? rec.payload : {});
+		optStr(rec.payloadJson) ?? JSON.stringify(rec.payload !== undefined ? rec.payload : {});
 	const status: OutboxRecordStatus =
 		typeof rec.status === "string" && VALID_OUTBOX_STATUSES.has(rec.status as OutboxRecordStatus)
 			? (rec.status as OutboxRecordStatus)
 			: "queued";
-	const revision =
-		typeof rec.revision === "number" && Number.isFinite(rec.revision) ? rec.revision : 1;
-	const createdAt =
-		typeof rec.createdAt === "number" && Number.isFinite(rec.createdAt) ? rec.createdAt : 0;
-	const updatedAt =
-		typeof rec.updatedAt === "number" && Number.isFinite(rec.updatedAt) ? rec.updatedAt : createdAt;
-	const noDeliveryCount =
-		typeof rec.noDeliveryCount === "number" && Number.isFinite(rec.noDeliveryCount)
-			? rec.noDeliveryCount
-			: 0;
-	const errorMessage = typeof rec.errorMessage === "string" ? rec.errorMessage : null;
-	const receiptJson = typeof rec.receiptJson === "string" ? rec.receiptJson : null;
-	const createdThreadId = typeof rec.createdThreadId === "string" ? rec.createdThreadId : null;
+	const revision = finiteNum(rec.revision, 1);
+	const createdAt = finiteNum(rec.createdAt, 0);
+	const updatedAt = finiteNum(rec.updatedAt, createdAt);
+	const noDeliveryCount = finiteNum(rec.noDeliveryCount, 0);
+	const errorMessage = optStr(rec.errorMessage);
+	const receiptJson = optStr(rec.receiptJson);
+	const createdThreadId = optStr(rec.createdThreadId);
 	const mailboxEligible = typeof rec.mailboxEligible === "boolean" ? rec.mailboxEligible : false;
 
 	return {
@@ -422,7 +306,7 @@ function upgradeHudsonUserSchema(
 			}
 		};
 		req.onerror = () => {
-			onUpgradeError(mapIdbError(req.error ?? "Failed to read meta during upgrade", "meta"));
+			onUpgradeError(mapIdbError(req.error ?? "meta read error", "meta"));
 		};
 	};
 
@@ -439,9 +323,7 @@ function upgradeHudsonUserSchema(
 	const collected: { readonly rawKey: IDBValidKey; readonly value: unknown }[] = [];
 	const cursorReq = existingOutbox.openCursor();
 	cursorReq.onerror = () => {
-		onUpgradeError(
-			mapIdbError(cursorReq.error ?? "Failed to scan legacy outbox during upgrade", "outbox"),
-		);
+		onUpgradeError(mapIdbError(cursorReq.error ?? "outbox upgrade scan error", "outbox"));
 	};
 	cursorReq.onsuccess = () => {
 		try {
@@ -454,12 +336,10 @@ function upgradeHudsonUserSchema(
 
 			let maxExistingInsertOrder = 0;
 			for (const entry of collected) {
-				if (typeof entry.value === "object" && entry.value !== null) {
-					const rawOrder = (entry.value as Record<string, unknown>).insertOrder;
-					if (typeof rawOrder === "number" && Number.isFinite(rawOrder)) {
-						maxExistingInsertOrder = Math.max(maxExistingInsertOrder, rawOrder);
-					}
-				}
+				maxExistingInsertOrder = Math.max(
+					maxExistingInsertOrder,
+					finiteNum(rawRecord(entry.value)?.insertOrder, 0),
+				);
 			}
 
 			let nextInsertOrder = maxExistingInsertOrder;
@@ -469,18 +349,9 @@ function upgradeHudsonUserSchema(
 			for (let idx = 0; idx < collected.length; idx += 1) {
 				const entry = collected[idx];
 				if (!entry) continue;
-				const rawOrder =
-					typeof entry.value === "object" && entry.value !== null
-						? (entry.value as Record<string, unknown>).insertOrder
-						: undefined;
-				const assignedInsertOrder =
-					typeof rawOrder === "number" && Number.isFinite(rawOrder) ? rawOrder : ++nextInsertOrder;
-				const row = normalizeLegacyOutboxRow(
-					entry.rawKey,
-					entry.value,
-					assignedInsertOrder,
-					idx + 1,
-				);
+				const assignedInsertOrder = finiteNum(rawRecord(entry.value)?.insertOrder, -1);
+				const resolvedOrder = assignedInsertOrder >= 0 ? assignedInsertOrder : ++nextInsertOrder;
+				const row = normalizeLegacyOutboxRow(entry.rawKey, entry.value, resolvedOrder, idx + 1);
 				migrated.push({ rawKey: entry.rawKey, row });
 				const part = scopePartition({ accountId: row.accountId, principalId: row.principalId });
 				scopeMaxOpSeq.set(part, Math.max(scopeMaxOpSeq.get(part) ?? 0, row.opSeq));
@@ -549,23 +420,13 @@ function openHudsonUserDb(
 		}
 
 		openReq.onblocked = () => {
-			settleErr(
-				new PersistenceError({
-					code: "busy",
-					message: `IndexedDB "${dbName}" upgrade to v${HUDSON_USER_IDB_VERSION} is blocked by another open connection`,
-					store: dbName,
-				}),
-			);
+			settleErr(pErr("busy", `IDB ${dbName} blocked`, dbName));
 		};
 
 		openReq.onupgradeneeded = () => {
 			const tx = openReq.transaction;
 			if (tx === null) {
-				upgradeError = new PersistenceError({
-					code: "schema_mismatch",
-					message: `IndexedDB "${dbName}" upgrade transaction is missing`,
-					store: dbName,
-				});
+				upgradeError = pErr("schema_mismatch", `IDB ${dbName} missing tx`, dbName);
 				return;
 			}
 			try {
@@ -704,18 +565,8 @@ function issueGetAllRequest(
 				.index("by_scope_order")
 				.getAll(
 					IDBKeyRange.bound(
-						[
-							scope.accountId,
-							scope.principalId,
-							Number.NEGATIVE_INFINITY,
-							Number.NEGATIVE_INFINITY,
-						],
-						[
-							scope.accountId,
-							scope.principalId,
-							Number.POSITIVE_INFINITY,
-							Number.POSITIVE_INFINITY,
-						],
+						[scope.accountId, scope.principalId, -Infinity, -Infinity],
+						[scope.accountId, scope.principalId, Infinity, Infinity],
 					),
 				);
 		}
@@ -741,17 +592,13 @@ function interpretNative<A>(
 		let resolvedValue: A | undefined;
 		let explicitError: PersistenceError | null = null;
 
-		const finishOk = (value: A): void => {
+		const finish = (eff: Effect.Effect<A, PersistenceError>): void => {
 			if (settled) return;
 			settled = true;
-			resume(Effect.succeed(value));
+			resume(eff);
 		};
-
-		const finishErr = (error: PersistenceError): void => {
-			if (settled) return;
-			settled = true;
-			resume(Effect.fail(error));
-		};
+		const finishOk = (value: A): void => finish(Effect.succeed(value));
+		const finishErr = (error: PersistenceError): void => finish(Effect.fail(error));
 
 		let tx: IDBTransaction;
 		try {
@@ -779,25 +626,18 @@ function interpretNative<A>(
 				finishOk(resolvedValue as A);
 				return;
 			}
-			finishErr(
-				new PersistenceError({
-					code: "io_failed",
-					message: `IndexedDB transaction completed without result (${storeLabel})`,
-					store: storeLabel,
-				}),
-			);
+			finishErr(pErr("io_failed", `IDB empty tx (${storeLabel})`, storeLabel));
 		};
 
-		tx.onerror = () => {
-			finishErr(
-				explicitError ?? mapIdbError(tx.error ?? "IndexedDB transaction failed", storeLabel),
-			);
+		const onTxFail = () => {
+			finishErr(explicitError ?? mapIdbError(tx.error ?? "IDB tx failed", storeLabel));
 		};
+		tx.onerror = onTxFail;
+		tx.onabort = onTxFail;
 
-		tx.onabort = () => {
-			finishErr(
-				explicitError ?? mapIdbError(tx.error ?? "IndexedDB transaction aborted", storeLabel),
-			);
+		const wire = (req: IDBRequest, store: StoreName, onOk: () => void): void => {
+			req.onsuccess = onOk;
+			req.onerror = () => abortWith(mapIdbError(req.error ?? "IDB op failed", store));
 		};
 
 		const step = (op: StoreOp<A>): void => {
@@ -814,45 +654,27 @@ function interpretNative<A>(
 				const objStore = tx.objectStore(op.store);
 				if (op._tag === "get") {
 					const req = objStore.get(op.key);
-					req.onsuccess = () => {
-						step(op.next(req.result));
-					};
-					req.onerror = () => {
-						abortWith(mapIdbError(req.error ?? "IndexedDB get failed", op.store));
-					};
+					wire(req, op.store, () => step(op.next(req.result)));
 					return;
 				}
 				if (op._tag === "getAll") {
 					const req = issueGetAllRequest(objStore, op.store, op.scope);
-					req.onsuccess = () => {
+					wire(req, op.store, () => {
 						const raw = Array.isArray(req.result) ? req.result : [];
 						const scope = op.scope;
-						const filtered =
-							scope !== undefined ? raw.filter((row) => matchesAccountScope(row, scope)) : raw;
-						step(op.next(filtered));
-					};
-					req.onerror = () => {
-						abortWith(mapIdbError(req.error ?? "IndexedDB getAll failed", op.store));
-					};
+						step(
+							op.next(
+								scope !== undefined ? raw.filter((row) => matchesAccountScope(row, scope)) : raw,
+							),
+						);
+					});
 					return;
 				}
 				if (op._tag === "put") {
-					const req = objStore.put(op.value);
-					req.onsuccess = () => {
-						step(op.next());
-					};
-					req.onerror = () => {
-						abortWith(mapIdbError(req.error ?? "IndexedDB put failed", op.store));
-					};
+					wire(objStore.put(op.value), op.store, () => step(op.next()));
 					return;
 				}
-				const req = objStore.delete(op.key);
-				req.onsuccess = () => {
-					step(op.next());
-				};
-				req.onerror = () => {
-					abortWith(mapIdbError(req.error ?? "IndexedDB delete failed", op.store));
-				};
+				wire(objStore.delete(op.key), op.store, () => step(op.next()));
 			} catch (cause) {
 				abortWith(mapIdbError(cause, storeLabel));
 			}
@@ -868,34 +690,6 @@ function cloneOverlay(overlay: TxOverlay): TxOverlay {
 		copy.set(store, new Map(entries));
 	}
 	return copy;
-}
-
-function readSingleFromDb(
-	db: IDBDatabase,
-	store: StoreName,
-	key: string,
-): Effect.Effect<unknown, PersistenceError> {
-	return interpretNative(
-		db,
-		[store],
-		"readonly",
-		store,
-		opGet(store, key, (v) => opSucceed(v)),
-	);
-}
-
-function readAllFromDb(
-	db: IDBDatabase,
-	store: StoreName,
-	scope: AccountScopeKey | undefined,
-): Effect.Effect<readonly unknown[], PersistenceError> {
-	return interpretNative(
-		db,
-		[store],
-		"readonly",
-		store,
-		opGetAll(store, scope, (rows) => opSucceed(rows)),
-	);
 }
 
 function interpretOverlay<A>(
@@ -915,12 +709,24 @@ function interpretOverlay<A>(
 					current = current.next(staged === TOMBSTONE ? undefined : staged);
 					continue;
 				}
-				const fromDb = yield* readSingleFromDb(db, current.store, current.key);
+				const fromDb = yield* interpretNative(
+					db,
+					[current.store],
+					"readonly",
+					current.store,
+					opGet(current.store, current.key, opSucceed),
+				);
 				current = current.next(fromDb);
 				continue;
 			}
 			if (current._tag === "getAll") {
-				const baseRows = yield* readAllFromDb(db, current.store, current.scope);
+				const baseRows = yield* interpretNative(
+					db,
+					[current.store],
+					"readonly",
+					current.store,
+					opGetAll(current.store, current.scope, opSucceed),
+				);
 				const merged = new Map<string, unknown>();
 				for (const row of baseRows) {
 					if (typeof row === "object" && row !== null && "key" in row) {
@@ -943,22 +749,13 @@ function interpretOverlay<A>(
 				current = current.next(Array.from(merged.values()));
 				continue;
 			}
-			if (current._tag === "put") {
-				let storeMap = overlay.get(current.store);
-				if (storeMap === undefined) {
-					storeMap = new Map();
-					overlay.set(current.store, storeMap);
-				}
-				storeMap.set(current.key, current.value);
-				current = current.next();
-				continue;
-			}
+			const val = current._tag === "put" ? current.value : TOMBSTONE;
 			let storeMap = overlay.get(current.store);
 			if (storeMap === undefined) {
 				storeMap = new Map();
 				overlay.set(current.store, storeMap);
 			}
-			storeMap.set(current.key, TOMBSTONE);
+			storeMap.set(current.key, val);
 			current = current.next();
 		}
 	});
@@ -974,40 +771,26 @@ function commitOverlay(db: IDBDatabase, overlay: TxOverlay): Effect.Effect<void,
 	return Effect.callback<void, PersistenceError>((resume) => {
 		let settled = false;
 		let explicitError: PersistenceError | null = null;
-
-		const finishOk = (): void => {
+		const finish = (err?: PersistenceError): void => {
 			if (settled) return;
 			settled = true;
-			resume(Effect.void);
-		};
-
-		const finishErr = (error: PersistenceError): void => {
-			if (settled) return;
-			settled = true;
-			resume(Effect.fail(error));
+			resume(err ? Effect.fail(err) : Effect.void);
 		};
 
 		let tx: IDBTransaction;
 		try {
 			tx = db.transaction(touchedStores, "readwrite");
 		} catch (cause) {
-			finishErr(mapIdbError(cause, "indexeddb"));
+			finish(mapIdbError(cause, "indexeddb"));
 			return;
 		}
 
-		tx.oncomplete = () => {
-			if (explicitError !== null) {
-				finishErr(explicitError);
-				return;
-			}
-			finishOk();
+		const onTxFail = () => {
+			finish(explicitError ?? mapIdbError(tx.error ?? "IDB commit failed", "indexeddb"));
 		};
-		tx.onerror = () => {
-			finishErr(explicitError ?? mapIdbError(tx.error ?? "IndexedDB commit failed", "indexeddb"));
-		};
-		tx.onabort = () => {
-			finishErr(explicitError ?? mapIdbError(tx.error ?? "IndexedDB commit aborted", "indexeddb"));
-		};
+		tx.oncomplete = () => finish(explicitError ?? undefined);
+		tx.onerror = onTxFail;
+		tx.onabort = onTxFail;
 
 		try {
 			for (const store of touchedStores) {
@@ -1017,9 +800,7 @@ function commitOverlay(db: IDBDatabase, overlay: TxOverlay): Effect.Effect<void,
 				for (const [key, staged] of entries) {
 					const req = staged === TOMBSTONE ? objStore.delete(key) : objStore.put(staged);
 					req.onerror = () => {
-						if (explicitError === null) {
-							explicitError = mapIdbError(req.error ?? "IndexedDB commit write failed", store);
-						}
+						explicitError ??= mapIdbError(req.error ?? "IDB commit write failed", store);
 						try {
 							tx.abort();
 						} catch {}
@@ -1031,7 +812,7 @@ function commitOverlay(db: IDBDatabase, overlay: TxOverlay): Effect.Effect<void,
 			try {
 				tx.abort();
 			} catch {
-				finishErr(explicitError);
+				finish(explicitError);
 			}
 		}
 	});
@@ -1040,13 +821,7 @@ function commitOverlay(db: IDBDatabase, overlay: TxOverlay): Effect.Effect<void,
 function checkNotErasedOp<A>(scope: AccountScopeKey, next: () => StoreOp<A>): StoreOp<A> {
 	return opGet<IdbPendingWipeRow, A>("erased_scopes", scopePartition(scope), (wipe) => {
 		if (wipe !== undefined) {
-			return opFail(
-				new PersistenceError({
-					code: "erased",
-					message: `Account ${scope.accountId} has been erased or has a pending wipe`,
-					store: "erased_scopes",
-				}),
-			);
+			return opFail(pErr("erased", `Erased: ${scope.accountId}`, "erased_scopes"));
 		}
 		return next();
 	});
@@ -1069,13 +844,7 @@ export function createIndexedDbClientPersistence(
 	const acquireDb = Effect.gen(function* () {
 		const factory = options?.indexedDB ?? getGlobalIndexedDb();
 		if (factory === undefined) {
-			return yield* Effect.fail(
-				new PersistenceError({
-					code: "io_failed",
-					message: "IndexedDB is unavailable in this environment",
-					store: dbName,
-				}),
-			);
+			return yield* Effect.fail(pErr("io_failed", "IDB unavailable", dbName));
 		}
 		const db = yield* openHudsonUserDb(factory, dbName);
 		const minReaderExit = yield* Effect.exit(
@@ -1101,11 +870,11 @@ export function createIndexedDbClientPersistence(
 		) {
 			db.close();
 			return yield* Effect.fail(
-				new PersistenceError({
-					code: "unsupported_version",
-					message: `IndexedDB schema min_reader_version ${minReaderRow.value} exceeds supported version ${HUDSON_USER_IDB_VERSION}`,
-					store: dbName,
-				}),
+				pErr(
+					"unsupported_version",
+					`IDB version ${minReaderRow.value} > ${HUDSON_USER_IDB_VERSION}`,
+					dbName,
+				),
 			);
 		}
 		return db;
@@ -1165,6 +934,47 @@ export function createIndexedDbClientPersistence(
 						return yield* txSem.withPermits(1)(
 							Effect.uninterruptibleMask((restore) =>
 								Effect.gen(function* () {
+									let lockDone = false;
+									let releaseLock = () => {
+										lockDone = true;
+									};
+									const locks = (
+										Reflect.get(globalThis, "navigator") as
+											| {
+													readonly locks?: {
+														readonly request?: (
+															n: string,
+															cb: () => Promise<void>,
+														) => Promise<void>;
+													};
+											  }
+											| undefined
+									)?.locks;
+									const req = locks?.request;
+									if (typeof req === "function") {
+										yield* restore(
+											Effect.callback<void>((resume) => {
+												void req
+													.call(
+														locks,
+														`hudson:idb:${dbName}`,
+														() =>
+															new Promise<void>((r) => {
+																if (lockDone) return r();
+																releaseLock = () => {
+																	lockDone = true;
+																	r();
+																};
+																resume(Effect.void);
+															}),
+													)
+													.catch(() => {
+														if (!lockDone) resume(Effect.void);
+													});
+												return Effect.sync(() => releaseLock());
+											}),
+										);
+									}
 									const overlay: TxOverlay = new Map();
 									activeOverlay = overlay;
 									const lease: ActiveTxLease = { storeToken, active: true };
@@ -1181,13 +991,17 @@ export function createIndexedDbClientPersistence(
 									lease.active = false;
 									const finalOverlay = activeOverlay;
 									activeOverlay = null;
-									if (Exit.isSuccess(exit)) {
-										if (finalOverlay !== null) {
-											yield* commitOverlay(db, finalOverlay);
+									try {
+										if (Exit.isSuccess(exit)) {
+											if (finalOverlay !== null) {
+												yield* commitOverlay(db, finalOverlay);
+											}
+											return exit.value;
 										}
-										return exit.value;
+										return yield* exit;
+									} finally {
+										releaseLock();
 									}
-									return yield* exit;
 								}),
 							),
 						);
@@ -1406,13 +1220,7 @@ export function createIndexedDbClientPersistence(
 								fence.lockName,
 								(leaseRow) => {
 									if (!isLeaseValid(leaseRow, fence, now)) {
-										return opFail(
-											new PersistenceError({
-												code: "lease_lost",
-												message: `Lease fence failed for ${fence.lockName}`,
-												store: "outbox",
-											}),
-										);
+										return opFail(pErr("lease_lost", `Lease lost: ${fence.lockName}`, "outbox"));
 									}
 									return proceed();
 								},
@@ -1460,9 +1268,7 @@ export function createIndexedDbClientPersistence(
 				listDrafts: (scope) =>
 					runOp(["drafts"], "readonly", "drafts", () =>
 						opGetAll<IdbDraftRow, readonly StoredDraftRecord[]>("drafts", scope, (rows) => {
-							const sorted = [...rows].sort(
-								(a, b) => b.updatedAt - a.updatedAt || a.threadKey.localeCompare(b.threadKey),
-							);
+							const sorted = [...rows].sort(cmpDraft);
 							return opSucceed(sorted.map(stripDraftRow));
 						}),
 					),
@@ -1690,15 +1496,7 @@ export function createIndexedDbClientPersistence(
 						"erased_scopes",
 						(now) => {
 							const part = scopePartition(scope);
-							const scopedTargets: readonly StoreName[] = [
-								"outbox",
-								"drafts",
-								"queue_actions",
-								"ui_receipts",
-								"query_cache",
-								"attention",
-								"departures",
-							];
+							const scopedTargets: readonly StoreName[] = ["outbox", ...SCOPED_STORES];
 							return opGet<IdbPendingWipeRow, boolean>("erased_scopes", part, (pending) => {
 								if (pending === undefined) return opSucceed(false);
 								const wipeNextStore = (idx: number): StoreOp<boolean> => {
@@ -1751,11 +1549,7 @@ export function createIndexedDbClientPersistence(
 											a.insertOrder - b.insertOrder,
 									)
 									.map(stripOutboxRow);
-								const drafts = [...draftRows]
-									.sort(
-										(a, b) => b.updatedAt - a.updatedAt || a.threadKey.localeCompare(b.threadKey),
-									)
-									.map(stripDraftRow);
+								const drafts = [...draftRows].sort(cmpDraft).map(stripDraftRow);
 								return opSucceed({ outbox, drafts });
 							}),
 						),

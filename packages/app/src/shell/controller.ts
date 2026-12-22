@@ -13,7 +13,11 @@ import {
 	type ThemeMode,
 	ToastService,
 } from "@hudson/ui";
-import { resolveRootLanding, SIDEBAR_OVERLAY_MAX_PX } from "@hudson/ui-logic";
+import {
+	createSplitThreadState,
+	resolveRootLanding,
+	SIDEBAR_OVERLAY_MAX_PX,
+} from "@hudson/ui-logic";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -33,6 +37,7 @@ import {
 	createRowRenderInstrumentation,
 	sanitizeHistorySnapshotForB1,
 } from "../runtime.ts";
+import { loadExecutiveScreen, onLazyChunkReady } from "../workspace-views/active-screen.ts";
 import type { AppWorkspaceData } from "../workspace-views.ts";
 import { createControllerAccountActions } from "./controller-account-actions.ts";
 import { createControllerBrowser } from "./controller-browser.ts";
@@ -42,9 +47,11 @@ import { createProductConsent } from "./controller-product-consent.ts";
 import { createControllerScroller } from "./controller-scroller.ts";
 import { createControllerThreadActions } from "./controller-thread-actions.ts";
 import { createControllerViewers } from "./controller-viewers.ts";
+import type { createControllerWorkbench } from "./controller-workbench.ts";
 import { dockConfig, readLiveWindowViewportFacts, resolveDefaultWindow } from "./layout-helpers.ts";
 import { DEFAULT_PALETTE_ITEMS } from "./palette.ts";
 import { reconcileQueuedInputs } from "./queued-inputs.ts";
+import { shouldHandlePlacementUndoKey } from "./rail.ts";
 import {
 	allocateControllerId,
 	controllerPendingActions,
@@ -276,6 +283,26 @@ export function createHudsonAppController(
 			reconcilingPopstate: false,
 			initialBrowserHistorySynced: false,
 			stagedToolSecret: undefined,
+			inspectorTab: "plan",
+			splitThread: createSplitThreadState(),
+			tabSearch: {
+				open: false,
+				mode: "tabs",
+				query: "",
+				selectedIndex: 0,
+				recentlyClosed: [],
+				files: [],
+			},
+			placementUndo: [],
+			placementUndoExpanded: false,
+			deliverablesByThread: new Map(),
+			decisionDock: {
+				folded: true,
+				expandedId: null,
+				loneLockApplied: false,
+				revealedId: null,
+				items: [],
+			},
 		};
 
 		const stageDeparture = () => {
@@ -312,6 +339,16 @@ export function createHudsonAppController(
 				listener();
 			}
 		};
+
+		const liveTailIdentities = new Map<
+			string,
+			{
+				readonly scopeKey: string;
+				readonly threadId: string;
+				readonly conversationId: string;
+				readonly historyGeneration: number;
+			}
+		>();
 
 		const flushOutbox = Effect.gen(function* () {
 			const wire = options.outboxWire;
@@ -387,8 +424,28 @@ export function createHudsonAppController(
 
 		const threadActions = createControllerThreadActions(runtime);
 		const accountActions = createControllerAccountActions(runtime);
+		type Workbench = ReturnType<typeof createControllerWorkbench>;
+		let workbenchInstance: Workbench | undefined;
+		let workbenchPromise: Promise<Workbench> | undefined;
+		const loadWorkbench = (): Promise<Workbench> => {
+			if (workbenchInstance) return Promise.resolve(workbenchInstance);
+			if (!workbenchPromise) {
+				workbenchPromise = import("./controller-workbench.ts").then((m) => {
+					workbenchInstance = m.createControllerWorkbench(runtime);
+					return workbenchInstance;
+				});
+			}
+			return workbenchPromise;
+		};
+		const withWorkbench = (fn: (wb: Workbench) => void): void => {
+			if (workbenchInstance) fn(workbenchInstance);
+			else void loadWorkbench().then(fn);
+		};
+		const runWorkbench = <A, E>(fn: (wb: Workbench) => Effect.Effect<A, E>): Effect.Effect<A, E> =>
+			workbenchInstance ? fn(workbenchInstance) : Effect.flatMap(Effect.promise(loadWorkbench), fn);
 		runtime.refreshUiReceipts = accountActions.refreshUiReceipts;
 		listeners.add(reconcileQueuedInputs(runtime));
+		const unsubscribeLazyChunks = onLazyChunkReady(notify);
 		const productConsent = createProductConsent(runtime);
 
 		const controller: HudsonAppController = {
@@ -422,6 +479,13 @@ export function createHudsonAppController(
 				paletteState: state.paletteSnap,
 				deploymentNotice: state.deploymentNotice,
 				connectedViewers: Array.from(runtime.connectedViewers.values()),
+				inspectorTab: state.inspectorTab,
+				splitThread: state.splitThread,
+				tabSearch: state.tabSearch,
+				placementUndo: state.placementUndo,
+				placementUndoExpanded: state.placementUndoExpanded,
+				deliverablesByThread: state.workspace.deliverablesByThread ?? state.deliverablesByThread,
+				decisionDock: state.decisionDock,
 			}),
 			subscribe: (listener) => {
 				listeners.add(listener);
@@ -430,9 +494,30 @@ export function createHudsonAppController(
 				};
 			},
 			updateScroller: scroller.updateScroller,
-			attachBrowserWindow: browser.attachBrowserWindow,
+			attachBrowserWindow: (win) => {
+				const baseCleanup = browser.attachBrowserWindow(win);
+				const undoController = new AbortController();
+				win.addEventListener(
+					"keydown",
+					(ev) => {
+						if (state.placementUndo.length === 0) return;
+						if (!shouldHandlePlacementUndoKey(win.document, ev)) return;
+						ev.preventDefault();
+						runControllerEffect(
+							controllerId,
+							runWorkbench((wb) => wb.undoThreadPlacement()),
+						);
+					},
+					{ signal: undoController.signal },
+				);
+				return () => {
+					undoController.abort();
+					baseCleanup();
+				};
+			},
 			hydrateClient: () =>
 				Effect.gen(function* () {
+					yield* Effect.promise(() => loadExecutiveScreen());
 					yield* bootGate.markClientHydrated();
 					state.hydrated = true;
 					notify();
@@ -461,26 +546,29 @@ export function createHudsonAppController(
 			appendStreamingToken: (threadId, delta, opts) => {
 				// invariant(BP05-2.3/H2): streaming token appends mutate ONLY the keyed LiveTailAtomFamily member without triggering parent/settled-row re-renders
 				const thread = state.workspace.threads[threadId];
-				return appendLiveTailDelta(
-					atomRegistry,
-					{
-						scopeKey: state.workspace.scopeKey,
-						threadId,
-						conversationId: thread?.conversationId ?? "conv_1",
-						historyGeneration: thread?.historyGeneration ?? 0,
-					},
-					delta,
-					opts,
-				);
-			},
-			clearStreamingTail: (threadId) => {
-				const thread = state.workspace.threads[threadId];
-				clearLiveTail(atomRegistry, {
+				const identity = {
 					scopeKey: state.workspace.scopeKey,
 					threadId,
 					conversationId: thread?.conversationId ?? "conv_1",
 					historyGeneration: thread?.historyGeneration ?? 0,
-				});
+				};
+				liveTailIdentities.set(threadId, identity);
+				return appendLiveTailDelta(atomRegistry, identity, delta, opts);
+			},
+			clearStreamingTail: (threadId) => {
+				const thread = state.workspace.threads[threadId];
+				const current = {
+					scopeKey: state.workspace.scopeKey,
+					threadId,
+					conversationId: thread?.conversationId ?? "conv_1",
+					historyGeneration: thread?.historyGeneration ?? 0,
+				};
+				const prior = liveTailIdentities.get(threadId);
+				if (prior !== undefined) {
+					liveTailIdentities.delete(threadId);
+					clearLiveTail(atomRegistry, prior);
+				}
+				clearLiveTail(atomRegistry, current);
 			},
 			invalidateSettledRow: scroller.invalidateSettledRow,
 			reconcileThreadRows: scroller.reconcileThreadRows,
@@ -490,6 +578,8 @@ export function createHudsonAppController(
 				const next = updater(state.workspace);
 				if (next === state.workspace) return;
 				state.workspace = next;
+				if (next.inbox.shown.length > 0 || state.decisionDock.items.length > 0)
+					withWorkbench((wb) => wb.reconcileDock());
 				viewers.syncThreadViewersToHost();
 				notify();
 				runControllerEffect(controllerId, productConsent.offerToNewHosts);
@@ -513,6 +603,15 @@ export function createHudsonAppController(
 			setProductTelemetry: productConsent.setProductTelemetry,
 			saveSettingsScreen: accountActions.commitSettingsScreen,
 			stageToolSecret: accountActions.stageToolSecret,
+			dispatchWorkbenchAction: (payload) =>
+				withWorkbench((wb) => {
+					const out = wb.dispatchWorkbenchAction(payload);
+					if (Effect.isEffect(out)) runControllerEffect(controllerId, out);
+				}),
+			createDebugThread: () => runWorkbench((wb) => wb.createDebugThread()),
+			placeThreadWithUndo: (threadId, target) =>
+				runWorkbench((wb) => wb.placeThreadWithUndo(threadId, target)),
+			undoThreadPlacement: (undoToken) => runWorkbench((wb) => wb.undoThreadPlacement(undoToken)),
 			roomIntents: yield* PubSub.unbounded<RoomIntent>(),
 			rehydrateReceipts: (operationKind, targetKey) =>
 				receipts.rehydrateModalReceipts(operationKind, targetKey),
@@ -573,7 +672,9 @@ export function createHudsonAppController(
 					viewerHost?.disposeAll();
 					state.hostScreensRenderer = undefined;
 					state.roomExtrasRenderer = undefined;
+					unsubscribeLazyChunks();
 					listeners.clear();
+					liveTailIdentities.clear();
 					runtime.internalProjections.clear();
 					yield* Scope.close(controllerScope, Exit.void);
 				}),
@@ -582,7 +683,7 @@ export function createHudsonAppController(
 		viewers.syncThreadViewersToHost();
 
 		if (defaultWin !== null) {
-			browser.attachBrowserWindow(defaultWin);
+			controller.attachBrowserWindow(defaultWin);
 		}
 
 		if (options.viewportPlatform !== undefined) {

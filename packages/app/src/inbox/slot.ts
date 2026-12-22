@@ -4,6 +4,7 @@ import type { AgentPickerView } from "../agents/view.ts";
 import type { documentView } from "../document/view.ts";
 import type { ReviewView } from "../review/view.ts";
 import type { boardView } from "../studio/view.ts";
+import type { DecisionDockView } from "./decision-dock.ts";
 import type { InboxBesideView } from "./detail-view.ts";
 import type { InboxScreenView } from "./list-view.ts";
 
@@ -15,6 +16,7 @@ let picker: typeof AgentPickerView | undefined;
 let besideView: typeof InboxBesideView | undefined;
 let board: typeof boardView | undefined;
 let plan: typeof documentView | undefined;
+let dockView: typeof DecisionDockView | undefined;
 
 export const provideInboxScreen = (
 	screen: InboxScreen,
@@ -23,6 +25,7 @@ export const provideInboxScreen = (
 	beside: typeof InboxBesideView,
 	studio: typeof boardView,
 	document: typeof documentView,
+	dock?: typeof DecisionDockView,
 ) => {
 	loaded = screen;
 	review = preview;
@@ -30,7 +33,13 @@ export const provideInboxScreen = (
 	besideView = beside;
 	board = studio;
 	plan = document;
+	dockView = dock;
 };
+
+export const decisionDockSlot = <Msg>(
+	h: Html.H<Msg>,
+	options: Parameters<typeof DecisionDockView<Msg>>[1] | null,
+) => (options === null ? null : (dockView?.(h, options) ?? null));
 
 export const reviewSlot = <Msg>(
 	h: Html.H<Msg>,

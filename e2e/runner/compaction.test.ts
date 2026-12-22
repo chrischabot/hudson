@@ -103,8 +103,10 @@ test("an idle thread compacts on its own before the prompt cache goes cold and t
 		turns.push(raw);
 		const notes =
 			turns.length === 1
-				? ` ${"Fastnet stands on Carraig Aonair off Cape Clear. ".repeat(3_000)}`
-				: "";
+				? ` ${Array.from({ length: 2400 }, (_, i) => `Lighthouse ${i} stands off Cape Clear at bearing ${(i * 17) % 360} sector ${(i * 31) % 997}.`).join(" ")}`
+				: turns.length === 2
+					? ` ${Array.from({ length: 1100 }, (_, i) => `Beacon ${i} guards Bishop Rock on watch ${(i * 19) % 360} sector ${(i * 29) % 991}.`).join(" ")}`
+					: "";
 		return largeContextAnswer(`Logged lighthouse ${turns.length}.${notes}`, 100_000);
 	});
 	const host = await startHost(endpoint.url.origin);
@@ -153,7 +155,7 @@ test("an idle thread compacts on its own before the prompt cache goes cold and t
 		const last = turns.at(-1) ?? "";
 		expect(last).toContain("CHECKPOINT: the owner is mapping lighthouses");
 		expect(last).toContain("Which lighthouse came first?");
-		expect(last).not.toContain("Start a map of lighthouses with Fastnet.");
+		expect(last).not.toContain("Lighthouse 0 stands off Cape Clear");
 		expect(checkpoints).toBe(1);
 	} finally {
 		await host.stop();

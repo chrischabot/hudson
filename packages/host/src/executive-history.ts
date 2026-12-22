@@ -12,6 +12,11 @@ import { canonicalJson, sha256Hex } from "@hudson/protocol/canonical";
 import { OwnerSubmissionRef, SourceSpan } from "@hudson/protocol/executive";
 import type { LogPlacement } from "@hudson/protocol/frontstage";
 import { EntryId, NonNegativeInt, PositiveInt, ThreadId } from "@hudson/protocol/ids";
+import {
+	escapeExternalXml,
+	frameExternalTeamContext,
+	neutralizeLocalMentions,
+} from "@hudson/protocol/team-sharing";
 import type { HistoryReply, HistoryScope } from "@hudson/store/history";
 import { makeIsolatedReaderService } from "@hudson/store/reader-child";
 import type { SqliteConnection, SqliteReadSyncTx } from "@hudson/store/sqlite";
@@ -221,6 +226,37 @@ export function scopedEventHistory(
 	}));
 }
 
+const isExternalTeamAudience = (audience: readonly string[]): boolean =>
+	audience.some(
+		(entry) =>
+			entry === "external_team" || entry.startsWith("team_peer:") || entry.startsWith("peer:"),
+	);
+
+function frameBoundedExternalSnippet(hit: (typeof HistoryReply.Type)[number]): string {
+	const peer =
+		hit.audience.find((entry) => entry.startsWith("team_peer:") || entry.startsWith("peer:")) ??
+		"external_team";
+	const share = hit.span.sourceHome;
+	const wrapped = frameExternalTeamContext({
+		kind: "history_hit",
+		peer,
+		share,
+		body: hit.snippet,
+	});
+	if (wrapped.length <= 512) return wrapped;
+	const openTagEnd = wrapped.indexOf("\n");
+	const closeTag = "\n</external-team-context>";
+	if (openTagEnd < 0) return escapeExternalXml(neutralizeLocalMentions(hit.snippet)).slice(0, 512);
+	const header = wrapped.slice(0, openTagEnd + 1);
+	const bodyBudget = Math.max(0, 512 - header.length - closeTag.length);
+	const trimmedBody = wrapped
+		.slice(openTagEnd + 1, wrapped.length - closeTag.length)
+		.slice(0, bodyBudget)
+		.replace(/[\ud800-\udbff]$/u, "")
+		.replace(/&(?:[a-z]+|#\d+)?$/u, "");
+	return `${header}${trimmedBody}${closeTag}`;
+}
+
 export function scopedSourceQuery(
 	store: HostStoreWorkerService,
 	db: SqliteConnection,
@@ -299,16 +335,22 @@ export function scopedSourceQuery(
 		const filterVisible = (tx: SqliteReadSyncTx) => {
 			authorize(tx);
 			assertDreamReadContext(tx, grant);
-			return hits.filter(
-				(hit) =>
-					hit.span.sourceHome === grant.projectId &&
-					hit.span.threadId === args.threadId &&
-					(args.sinceMs === undefined ||
-						(hit.writtenMs !== undefined && hit.writtenMs >= args.sinceMs)) &&
-					(args.untilMs === undefined ||
-						(hit.writtenMs !== undefined && hit.writtenMs < args.untilMs)) &&
-					!hasForgottenSpan(tx, hit.span),
-			);
+			return hits
+				.filter(
+					(hit) =>
+						hit.span.sourceHome === grant.projectId &&
+						hit.span.threadId === args.threadId &&
+						(args.sinceMs === undefined ||
+							(hit.writtenMs !== undefined && hit.writtenMs >= args.sinceMs)) &&
+						(args.untilMs === undefined ||
+							(hit.writtenMs !== undefined && hit.writtenMs < args.untilMs)) &&
+						!hasForgottenSpan(tx, hit.span),
+				)
+				.map((hit) =>
+					isExternalTeamAudience(hit.audience)
+						? { ...hit, snippet: frameBoundedExternalSnippet(hit) }
+						: hit,
+				);
 		};
 		if (grant.seat !== "dream" || hits.length === 0)
 			return yield* db.readQueryOnly(filterVisible).pipe(Effect.mapError(deny));
@@ -331,7 +373,16 @@ export function attestMemoryChange(
 	return Effect.gen(function* () {
 		if (
 			grant.seat === "owner" &&
-			["age", "undo", "working_notes", "revoke_scope"].includes(String(args.action))
+			[
+				"age",
+				"undo",
+				"working_notes",
+				"revoke_scope",
+				"promote",
+				"revert",
+				"supersede",
+				"waiting_proposals",
+			].includes(String(args.action))
 		)
 			return grant;
 		const spans = yield* Schema.decodeUnknownEffect(

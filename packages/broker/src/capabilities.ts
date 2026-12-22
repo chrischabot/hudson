@@ -24,7 +24,9 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
+import { makeWebSearchDispatcher, type StandaloneSearchOptions } from "./capabilities-search.ts";
 import { type BrokerFault, brokerPreEffectFault, WebTransportError } from "./errors.ts";
+
 import type { SecretProviderService } from "./secrets.ts";
 
 const WEB_MAX_REDIRECTS = 5;
@@ -899,6 +901,7 @@ export interface CapabilitiesOptions {
 		query: unknown,
 		cursor?: string,
 	) => Effect.Effect<typeof BpPrecheckRunResult.Type>;
+	readonly standaloneSearch?: StandaloneSearchOptions;
 	readonly personalAdapters?: readonly PersonalAdapterPort[];
 }
 
@@ -1187,25 +1190,17 @@ export function makeCapabilitiesService(
 			personalMap.set(adapter.provider, adapter);
 		}
 
-		const webSearch: CapabilitiesServicePort["webSearch"] = (params) =>
-			Effect.gen(function* () {
-				if (!options?.searchProvider) {
-					if (searchFallback) return yield* searchFallback(params);
-					return {
-						state: "failed" as const,
-						errorClass: "unavailable" as const,
-						message: "No web search provider is configured",
-					};
-				}
-				const rows = yield* options.searchProvider(params.query, params.maxResults);
-				return {
-					state: "completed" as const,
-					content: [{ type: "text", text: JSON.stringify(rows) }],
-					structured: { query: params.query, results: rows } as never,
-					isError: false,
-					untrusted: true,
-				};
-			});
+		const webSearch = makeWebSearchDispatcher({
+			secrets,
+			search: options?.standaloneSearch,
+			...(options?.allowLocalWeb !== undefined ? { defaultAllowLocal: options.allowLocalWeb } : {}),
+			...(options?.resolveDns !== undefined ? { defaultResolveDns: options.resolveDns } : {}),
+			defaultValidateTarget: validateFetchTargetWithPin,
+			defaultPinnedFetch: pinnedHttpFetch,
+			defaultReadBoundedText: readBoundedResponseText,
+			...(options?.searchProvider !== undefined ? { searchProvider: options.searchProvider } : {}),
+			...(searchFallback !== undefined ? { searchFallback } : {}),
+		});
 
 		const fetchPage = (url: string, params?: typeof BpWebFetchParams.Type) =>
 			guardedHttpFetch(url, {

@@ -147,6 +147,7 @@ export const AppRootMsg = UiSchema.TaggedEnum({
 		revision: Schema.Int,
 		decision: Schema.Literals(["approve", "request_changes", "reject"]),
 	},
+	Workbench: { payload: Schema.Unknown },
 	Noop: {},
 	Elements: { threadId: Schema.String, event: ElementsEvent },
 });

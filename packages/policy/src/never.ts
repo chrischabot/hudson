@@ -1209,20 +1209,20 @@ function hudsonStateTargets(command: SimpleCommand, env: ShellEnvironment): stri
 	}
 }
 
+function isProtectedPathTarget(target: string, env: ShellEnvironment, isDarwin: boolean): boolean {
+	return (
+		isProtectedSystemDirectory(target, isDarwin) ||
+		matchesConfiguredPath(target, env.home, isDarwin) ||
+		env.mounts.some((m) => matchesConfiguredPath(target, m, isDarwin))
+	);
+}
+
 function matchSystemTree(command: SimpleCommand, env: ShellEnvironment): string | undefined {
 	// @guard:never-system-tree
 	const isDarwin = isDarwinEnv(env);
-	const targets = destructiveTargets(command, env);
-	for (let i = 0; i < targets.length; i++) {
-		const target = resolveShellTarget(targets[i], env);
-		if (
-			target !== undefined &&
-			(isProtectedSystemDirectory(target, isDarwin) ||
-				matchesConfiguredPath(target, env.home, isDarwin) ||
-				env.mounts.some((mount) => matchesConfiguredPath(target, mount, isDarwin)))
-		) {
-			return target;
-		}
+	for (const raw of destructiveTargets(command, env)) {
+		const target = resolveShellTarget(raw, env);
+		if (target !== undefined && isProtectedPathTarget(target, env, isDarwin)) return target;
 	}
 	return undefined;
 }
@@ -1230,15 +1230,17 @@ function matchSystemTree(command: SimpleCommand, env: ShellEnvironment): string 
 function matchSystemDisk(command: SimpleCommand, env: ShellEnvironment): string | undefined {
 	// @guard:never-system-disk
 	if (env.systemDevices.length === 0) return undefined;
-	const targets = shellDeviceTargets(command);
-	for (let i = 0; i < targets.length; i++) {
-		const value = targets[i];
+	for (const value of shellDeviceTargets(command)) {
 		if (value === undefined) continue;
-		const device = command.program === "diskutil" && !value.includes("/") ? `/dev/${value}` : value;
-		const target = resolveShellTarget(device, env);
-		if (target !== undefined && env.systemDevices.includes(target)) {
+		const target = resolveShellTarget(
+			command.program === "diskutil" && !value.includes("/") ? `/dev/${value}` : value,
+			env,
+		);
+		if (
+			target !== undefined &&
+			env.systemDevices.some((dev) => matchesConfiguredPath(target, dev, isDarwinEnv(env)))
+		)
 			return target;
-		}
 	}
 	return undefined;
 }
@@ -1251,23 +1253,17 @@ function matchRecursivePermissions(
 	if (
 		(command.program !== "chmod" && command.program !== "chown") ||
 		!shellFlag(command.args, "R", "--recursive")
-	) {
+	)
 		return undefined;
-	}
 	const isDarwin = isDarwinEnv(env);
 	const { operands, hasReference } = parsePermissionOperands(command.args, command.program);
-	const start = hasReference ? 0 : 1;
-	for (let i = start; i < operands.length; i++) {
+	for (let i = hasReference ? 0 : 1; i < operands.length; i++) {
 		const target = resolveShellTarget(operands[i], env);
 		if (
 			target !== undefined &&
-			(isProtectedSystemDirectory(target, isDarwin) ||
-				matchesConfiguredPath(target, env.home, isDarwin) ||
-				isProtectedHudsonStateTarget(target, env) ||
-				env.mounts.some((mount) => matchesConfiguredPath(target, mount, isDarwin)))
-		) {
+			(isProtectedPathTarget(target, env, isDarwin) || isProtectedHudsonStateTarget(target, env))
+		)
 			return target;
-		}
 	}
 	return undefined;
 }

@@ -53,7 +53,18 @@ export const toolSession = async (
 	};
 	const { endpoint } = startResponses(
 		async (request) => {
-			if (options.checkpoint && String(request.instructions).startsWith("<hudson_compaction ")) {
+			if (
+				options.checkpoint &&
+				(String(request.instructions).startsWith("<hudson_compaction ") ||
+					(Array.isArray(request.input) &&
+						request.input.some(
+							(item) =>
+								typeof item === "object" &&
+								item !== null &&
+								(item as { role?: unknown }).role === "user" &&
+								JSON.stringify(item).includes("<hudson_compaction "),
+						)))
+			) {
 				checkpoints++;
 				return options.checkpoint;
 			}

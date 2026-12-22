@@ -31,6 +31,8 @@ const decodeNews = Schema.decodeUnknownOption(PreviewNews);
 function connect(key: string, frame: HTMLIFrameElement): () => void {
 	const win = frame.ownerDocument.defaultView ?? window;
 	let port: MessagePort | undefined;
+	let bound = false;
+	let currentSrc = frame.getAttribute("src");
 	let next = 0;
 	const waiting = new Map<number, (reply: unknown) => void>();
 	const drop = () => {
@@ -43,10 +45,17 @@ function connect(key: string, frame: HTMLIFrameElement): () => void {
 		frame.dispatchEvent(
 			new CustomEvent<PreviewNewsDetail>(PREVIEW_NEWS, { bubbles: true, detail: { key, news } }),
 		);
-	const greet = () => {
+	const onMessage = (event: MessageEvent) => {
+		if (bound || event.source !== frame.contentWindow) return;
+		if (event.origin !== "null" && event.origin !== win.location.origin) return;
+		const payload = event.data as { readonly hudsonPreviewConnect?: unknown } | null | undefined;
+		if (payload?.hudsonPreviewConnect !== true) return;
+		const incoming = event.ports[0];
+		if (!incoming) return;
+		event.stopImmediatePropagation();
 		drop();
-		const channel = new MessageChannel();
-		port = channel.port1;
+		bound = true;
+		port = incoming;
 		port.onmessage = ({ data }) => {
 			const news = decodeNews(data?.news);
 			if (Option.isSome(news)) return void tell(news.value);
@@ -54,9 +63,16 @@ function connect(key: string, frame: HTMLIFrameElement): () => void {
 			waiting.delete(data?.id);
 			settle?.(data.reply);
 		};
-		frame.contentWindow?.postMessage("hudson:preview", "*", [channel.port2]);
 	};
-	frame.addEventListener("load", greet);
+	const observer = new MutationObserver(() => {
+		const nextSrc = frame.getAttribute("src");
+		if (nextSrc === currentSrc) return;
+		currentSrc = nextSrc;
+		bound = false;
+		drop();
+	});
+	observer.observe(frame, { attributes: true, attributeFilter: ["src"] });
+	win.addEventListener("message", onMessage);
 	const link: PreviewLink = {
 		frame,
 		ask: (op, args = {}) =>
@@ -79,7 +95,8 @@ function connect(key: string, frame: HTMLIFrameElement): () => void {
 	};
 	links.set(key, link);
 	return () => {
-		frame.removeEventListener("load", greet);
+		win.removeEventListener("message", onMessage);
+		observer.disconnect();
 		if (links.get(key) === link) links.delete(key);
 		drop();
 	};

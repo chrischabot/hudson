@@ -22,6 +22,7 @@ const SecretProviders = Schema.Array(
 export const secretsContracts = {
 	"secrets.list": {
 		mutation: false,
+		replay: "safe",
 		params: args({
 			hostId: Schema.optionalKey(HostIdString),
 			query: Schema.optionalKey(Schema.String),
@@ -61,6 +62,7 @@ export const secretsContracts = {
 	},
 	"secrets.providers.status": {
 		mutation: false,
+		replay: "safe",
 		params: args({ hostId: Schema.optionalKey(HostIdString) }),
 		result: stored({
 			providers: SecretProviders,
@@ -80,6 +82,7 @@ export const secretsContracts = {
 	},
 	"secrets.1password.configure": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			hostId: Schema.optionalKey(HostIdString),
 			desktopEnabled: Schema.optionalKey(Schema.Boolean),
@@ -92,6 +95,7 @@ export const secretsContracts = {
 	},
 	"secrets.1password.refresh": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			hostId: Schema.optionalKey(HostIdString),
 			force: Schema.optionalKey(Schema.Boolean),

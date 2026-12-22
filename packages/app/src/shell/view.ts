@@ -1,5 +1,8 @@
+import * as Component from "@effect/ui/Component";
 import type * as Html from "@effect/ui/html/Html";
 import * as Mount from "@effect/ui/Mount";
+import type * as View from "@effect/ui/View";
+import type { RecentlyClosedTab, TabSearchItem, TabSearchMode } from "@hudson/elements/tab-search";
 import {
 	Badge,
 	Banner,
@@ -13,25 +16,144 @@ import {
 	renderIcon,
 	Sidebar,
 } from "@hudson/ui";
+import { SplitSidebarPairRow, SplitThreadPanes } from "@hudson/ui/layout";
 import type { SettingsScreenId } from "@hudson/ui-logic";
-import { placeHref } from "../inbox/model.ts";
-import { pickerSlot, reviewSlot } from "../inbox/slot.ts";
 import {
-	hostDisplayName,
+	isMiddleThirdSplitBand,
+	isSplitViewActive,
+	orderedSplitPaneSlots,
+	type SplitThreadState,
+} from "@hudson/ui-logic/layout";
+import * as Effect from "effect/Effect";
+import * as Queue from "effect/Queue";
+import * as Stream from "effect/Stream";
+import { placeHref } from "../inbox/model.ts";
+import { type decisionDockSlot, pickerSlot, planSlot, reviewSlot } from "../inbox/slot.ts";
+import { notifyLazyChunkReady } from "../workspace-views/active-screen.ts";
+import {
+	getSettingsMod,
 	renderActiveWorkspaceScreen,
+	renderB1Placeholder,
 	renderDockRegion,
 	resolveSettingsScreenId,
 	resolveWorkspaceRoute,
-	SettingsScreenView,
 	screenOverlays,
 } from "../workspace-views.ts";
+import type { InspectorRailTab } from "./inspector-rail.ts";
 import { dockConfig } from "./layout-helpers.ts";
 import { PaletteFocusMount, paletteDestination } from "./palette.ts";
 import { railCompose, railView } from "./rail.ts";
 import { type HudsonAppShellProps, SUCCESS_TOAST_TIMEOUT_MS } from "./types.ts";
 
-export function HudsonAppShell<Msg>(h: Html.H<Msg>, props: HudsonAppShellProps<Msg>) {
-	const { layout, history, workspace, hydrated } = props;
+export interface ShellWorkbenchHooks<Msg> {
+	readonly inspectorTab?: InspectorRailTab | undefined;
+	readonly onSelectInspectorTab?: ((tab: InspectorRailTab) => Msg) | undefined;
+	readonly splitThread?: SplitThreadState | undefined;
+	readonly onSplitDropThread?: ((threadId: string, side: "left" | "right") => Msg) | undefined;
+	readonly onSelectSplitThread?: ((threadId: string) => Msg) | undefined;
+	readonly onCloseSplitSide?: ((side: "left" | "right") => Msg) | undefined;
+	readonly onUnsplit?: Msg | undefined;
+	readonly onSplitRatioCommit?: ((ratio: number) => Msg) | undefined;
+	readonly onSplitDividerKey?: ((key: string) => Msg) | undefined;
+	readonly onFocusSplitPane?: ((side: "left" | "right") => Msg) | undefined;
+	readonly tabSearch?:
+		| {
+				readonly open: boolean;
+				readonly mode: TabSearchMode;
+				readonly query: string;
+				readonly selectedIndex: number;
+				readonly recentlyClosed: readonly RecentlyClosedTab[];
+				readonly files: readonly TabSearchItem[];
+				readonly onOpen?: ((mode: TabSearchMode) => Msg) | undefined;
+				readonly onQueryChange: (query: string) => Msg;
+				readonly onSelectItem: (item: TabSearchItem) => Msg;
+				readonly onMoveSelection: (delta: number) => Msg;
+				readonly onModeChange?: ((mode: TabSearchMode) => Msg) | undefined;
+				readonly onClose: Msg;
+		  }
+		| undefined;
+	readonly decisionDock?: Parameters<typeof decisionDockSlot<Msg>>[1] | undefined;
+}
+
+type CompactDockRenderer<Msg> = (
+	h: Html.H<Msg>,
+	props: HudsonAppShellProps<Msg>,
+	mainScreen: ReturnType<typeof resolveWorkspaceRoute>,
+) => View.Content<Msg, never>;
+
+const shellMods = new Map<string, unknown>();
+const loadShellMod = <T>(k: string, fn: () => Promise<T>): T | undefined => {
+	if (!shellMods.has(k)) {
+		shellMods.set(k, null);
+		void fn().then((m) => {
+			shellMods.set(k, m);
+			notifyLazyChunkReady();
+		});
+	}
+	return (shellMods.get(k) as T | null) ?? undefined;
+};
+let compactDockHook: CompactDockRenderer<never> | undefined;
+let sortieOverlayHook: ((h: Html.H<never>) => View.Content<never, never>) | undefined;
+export function provideCompactDock<Msg>(renderer: CompactDockRenderer<Msg>): void {
+	compactDockHook = renderer as CompactDockRenderer<never>;
+}
+export function provideSortieOverlay<Msg>(
+	renderer: ((h: Html.H<Msg>) => View.Content<Msg, never>) | undefined,
+): void {
+	sortieOverlayHook = renderer as ((h: Html.H<never>) => View.Content<never, never>) | undefined;
+}
+const loadTabSearch = () => loadShellMod("ts", () => import("@hudson/elements/tab-search"));
+
+type ShellDropEvent =
+	| { readonly kind: "tab-search"; readonly mode: TabSearchMode }
+	| { readonly kind: "split-drop"; readonly threadId: string; readonly side: "left" | "right" };
+
+const ShellSplitDropMount = Mount.makeStream(
+	"HudsonShellSplitDrop",
+	{ args: {} },
+	(node: HTMLElement) =>
+		Stream.callback<ShellDropEvent>((queue) => {
+			const a = new AbortController();
+			const opt = { signal: a.signal };
+			node.ownerDocument.addEventListener(
+				"keydown",
+				(ev) => {
+					if (!(ev.metaKey || ev.ctrlKey) || ev.altKey) return;
+					const k = ev.key.toLowerCase();
+					const mode =
+						ev.shiftKey && k === "a" ? "tabs" : !ev.shiftKey && k === "p" ? "quick-open" : null;
+					if (!mode) return;
+					ev.preventDefault();
+					loadTabSearch();
+					Queue.offerUnsafe(queue, { kind: "tab-search", mode });
+				},
+				opt,
+			);
+			node.addEventListener(
+				"drop",
+				(ev) => {
+					const threadId = ev.dataTransfer?.getData("application/x-hudson-thread");
+					if (!threadId) return;
+					const r = node.getBoundingClientRect();
+					if (!isMiddleThirdSplitBand(ev.clientY, r.top, r.height)) return;
+					ev.preventDefault();
+					Queue.offerUnsafe(queue, {
+						kind: "split-drop",
+						threadId,
+						side: ev.clientX - r.left < r.width / 2 ? "left" : "right",
+					});
+				},
+				opt,
+			);
+			return Effect.addFinalizer(() => Effect.sync(() => a.abort()));
+		}),
+);
+
+export function HudsonAppShell<Msg>(
+	h: Html.H<Msg>,
+	props: HudsonAppShellProps<Msg> & { readonly workbench?: ShellWorkbenchHooks<Msg> | undefined },
+) {
+	const { layout, history, workspace, hydrated, workbench, callbacks: cb } = props;
 	const isCompact = layout.widthClass === "compact";
 	const activeScreen = resolveWorkspaceRoute(history.current.parsed);
 	const backgroundScreen = resolveWorkspaceRoute(history.background.parsed);
@@ -68,9 +190,16 @@ export function HudsonAppShell<Msg>(h: Html.H<Msg>, props: HudsonAppShellProps<M
 	const sidebarNav = railView(h, {
 		props,
 		screen: mainScreen,
-		onSettings: props.callbacks.onOpenSettings("general", "sidebar-settings-trigger"),
+		onSettings: cb.onOpenSettings("general", "sidebar-settings-trigger"),
 	});
 
+	const baseScreen = {
+		data: workspace,
+		theme: props.theme,
+		hydrated,
+		isCompact,
+		callbacks: cb,
+	};
 	const mainWorkspaceContent = h.main
 		.attrs({
 			id: "main",
@@ -84,71 +213,62 @@ export function HudsonAppShell<Msg>(h: Html.H<Msg>, props: HudsonAppShellProps<M
 		})
 		.children(
 			renderActiveWorkspaceScreen(h, {
+				...baseScreen,
 				screen: mainScreen,
-				data: workspace,
-				theme: props.theme,
-				hydrated,
-				isCompact,
 				returnHref: from ? placeHref(from) : undefined,
-				...(props.viewerHost !== undefined ? { viewerHostId: props.viewerHost.hostId } : {}),
-				callbacks: props.callbacks,
-				...(props.instrumentation !== undefined ? { instrumentation: props.instrumentation } : {}),
-				...(props.hostScreensRenderer !== undefined
-					? { hostScreensRenderer: props.hostScreensRenderer }
-					: {}),
-				...(props.roomExtrasRenderer !== undefined
-					? { roomExtrasRenderer: props.roomExtrasRenderer }
-					: {}),
+				...(props.viewerHost ? { viewerHostId: props.viewerHost.hostId } : {}),
+				...(props.instrumentation ? { instrumentation: props.instrumentation } : {}),
+				...(props.hostScreensRenderer ? { hostScreensRenderer: props.hostScreensRenderer } : {}),
+				...(props.roomExtrasRenderer ? { roomExtrasRenderer: props.roomExtrasRenderer } : {}),
+				...(workbench?.decisionDock ? { decisionDock: workbench.decisionDock } : {}),
 			}),
 			screenOverlays(h, {
 				screen: mainScreen,
 				data: workspace,
-				callbacks: props.callbacks,
+				callbacks: cb,
 				roomExtrasRenderer: props.roomExtrasRenderer,
 			}),
 		);
 
-	const environmentId = currentThread?.hostId ?? workspace.settings.hostId;
-	const environmentName = hostDisplayName(workspace, environmentId);
-	const sessionDetails = !hydrated
-		? null
-		: h.div
-				.attr("data-slot", "session-details")
-				.children(
-					h.details
-						.attr("open", "")
-						.children(
-							h.summary.children("Environment"),
-							h.div.children(renderIcon(h, "host"), environmentName),
-						),
-					currentThread
-						? h.details
-								.attr("open", "")
-								.children(
-									h.summary.children("Session"),
-									h.div.children(
-										renderIcon(h, "thread"),
-										frontstage && bound.scope.startsWith("acct_")
-											? "Chief of staff"
-											: currentThread.title.trim() && !currentThread.title.startsWith("thr_")
-												? currentThread.title
-												: "Conversation",
-									),
-									h.div.children(
-										renderIcon(h, "clock"),
-										currentThread.running ? "Running" : "Idle",
-									),
-								)
-						: null,
-				);
-	const onSplitDrag = props.callbacks.onSplitDrag;
+	const loadedRail = showInspectorDocked
+		? loadShellMod("rail", () => import("./inspector-rail.ts"))
+		: undefined;
+	const sessionDetails =
+		hydrated && loadedRail
+			? loadedRail.renderSessionDetails(h, {
+					workspace,
+					currentThread,
+					frontstage,
+					boundScope: bound?.scope,
+				})
+			: null;
+	const onSplitDrag = cb.onSplitDrag;
+	const primaryWorkspace =
+		workbench?.splitThread && isSplitViewActive(workbench.splitThread)
+			? SplitThreadPanes(h, {
+					slots: orderedSplitPaneSlots(workbench.splitThread),
+					ratio: workbench.splitThread.ratio,
+					onRatioCommit: workbench.onSplitRatioCommit,
+					onDividerKey: workbench.onSplitDividerKey,
+					onFocusPane: workbench.onFocusSplitPane,
+					renderPane: (slot) =>
+						slot.threadId === currentThreadId
+							? mainWorkspaceContent
+							: renderActiveWorkspaceScreen(h, {
+									...baseScreen,
+									screen: { kind: "thread", threadId: slot.threadId, isNew: false },
+								}),
+				})
+			: mainWorkspaceContent;
+	const splitDrag = (r: "bottom" | "inspector") =>
+		onSplitDrag && ((size: number, container: number) => onSplitDrag(r, size, container));
 	const centerWithBottomDock = ResizableSplitPanel(h, {
 		role: "bottom",
 		config: dockConfig(layout, "bottom", threadScreen !== undefined),
-		onPointerResize: onSplitDrag && ((size, container) => onSplitDrag("bottom", size, container)),
+		onPointerResize: splitDrag("bottom"),
 		state: showBottomDocked ? props.bottomSplit : { ...props.bottomSplit, collapsed: true },
-		onKeyResize: props.callbacks.onBottomSplitKey,
-		primary: mainWorkspaceContent,
+		onKeyResize: cb.onBottomSplitKey,
+		primary: primaryWorkspace,
 		secondary: h.aside
 			.attrs({
 				tabindex: "-1",
@@ -165,7 +285,7 @@ export function HudsonAppShell<Msg>(h: Html.H<Msg>, props: HudsonAppShellProps<M
 					"bottom",
 					currentThread,
 					props.theme,
-					props.callbacks,
+					cb,
 					h.p.children(
 						currentThread?.activeViewer?.kind === "terminal"
 							? "Terminal open in thread"
@@ -175,15 +295,39 @@ export function HudsonAppShell<Msg>(h: Html.H<Msg>, props: HudsonAppShellProps<M
 			),
 	});
 
+	const activePlan = planSlot(h, { data: workspace.inbox, emit: cb.onInbox }, props.theme);
+	const inspectorDockContent = renderDockRegion(
+		h,
+		"inspector",
+		currentThread,
+		props.theme,
+		cb,
+		sessionDetails ?? h.div,
+	);
+	const activeRailTab = workbench?.inspectorTab ?? "plan";
+	const planBody = h.div
+		.key("rail-panel-plan")
+		.attr("data-rail-panel", "plan")
+		.children(activePlan, inspectorDockContent);
+	const av = currentThread?.activeViewer;
+	const railChrome =
+		showInspectorDocked && loadedRail
+			? loadedRail.renderInspectorRailChrome(h, {
+					activeTab: activeRailTab,
+					workspace,
+					viewer: av,
+					onSelectTab: workbench?.onSelectInspectorTab,
+				})
+			: null;
+
 	const workspaceWithInspector = ResizableSplitPanel(h, {
 		role: "inspector",
 		config: dockConfig(layout, "inspector", currentThread !== undefined && !threadScreen?.isNew),
-		onPointerResize:
-			onSplitDrag && ((size, container) => onSplitDrag("inspector", size, container)),
+		onPointerResize: splitDrag("inspector"),
 		state: showInspectorDocked
 			? props.inspectorSplit
 			: { ...props.inspectorSplit, collapsed: true },
-		onKeyResize: props.callbacks.onInspectorSplitKey,
+		onKeyResize: cb.onInspectorSplitKey,
 		primary: centerWithBottomDock,
 		secondary: h.aside
 			.attrs({
@@ -195,44 +339,89 @@ export function HudsonAppShell<Msg>(h: Html.H<Msg>, props: HudsonAppShellProps<M
 			.children(
 				h.div
 					.attr("data-slot", "inspector-dock-header")
-					.children(renderIcon(h, "panel-right", { size: 16 }), h.span.children("Session details")),
-				renderDockRegion(
-					h,
-					"inspector",
-					currentThread,
-					props.theme,
-					props.callbacks,
-					sessionDetails ?? h.div,
-				),
+					.children(
+						renderIcon(h, "panel-right", { size: 16 }),
+						h.span.children(railChrome?.title ?? "Inspector"),
+					),
+				railChrome?.tablist ?? null,
+				planBody,
+				...(railChrome?.extraPanels ?? []),
 			),
 	});
 
-	const paletteOptions = props.paletteState.groups.flatMap((group) =>
-		group.items.map((item) => ({
-			value: `${item.kind}:${item.id}`,
-			label: item.title,
-			disabled: item.disabledReason !== undefined || paletteDestination(item) === null,
-		})),
-	);
-
-	const failedPaletteSources = Object.entries(props.paletteState.sources).filter(
-		([, status]) => status.status === "error",
-	);
-
-	const reservedSidebarPx = props.sidebarState.reservedGridTrackPx;
+	const trackPx = props.sidebarState.reservedGridTrackPx;
 	const inboxLayout = mainScreen.kind === "needs-you";
 	const threadLayout = mainScreen.kind === "thread" || frontstage;
+	const compactDock = isCompact ? compactDockHook : undefined;
+	const openPanel = history.current.state.selectedPanel;
+	const st = workbench?.splitThread;
+	const hasDialog =
+		showDesktopSettingsModal ||
+		props.paletteState.open ||
+		Boolean(workbench?.tabSearch?.open) ||
+		Boolean(workspace.review || workspace.picker);
 
+	const inboxForward =
+		(kind: "review" | "agents") =>
+		({ name, value }: { readonly name: string; readonly value?: string | undefined }) =>
+			cb.onInbox({ kind, id: name, ...(value === undefined ? {} : { value }) });
+	const signIn = workspace.openAiSignIn;
+	const signInPending = signIn?.status === "pending";
+	const signInBanner = signIn
+		? h.div
+				.key("openai-signin-banner")
+				.attr("data-slot", "openai-signin-banner")
+				.children(
+					Banner(h, {
+						tone: signIn.status === "failed" ? "destructive" : "info",
+						title: signInPending
+							? "Finish signing in with OpenAI in your browser"
+							: "Connect your ChatGPT subscription",
+						description: signInPending
+							? "Hudson continues here automatically once you finish signing in."
+							: signIn.status === "failed"
+								? (signIn.error ?? "Sign-in did not finish. Try again.")
+								: "Hudson runs on your ChatGPT plan. Sign in with OpenAI so your Chief can answer.",
+						action: signInPending
+							? h.div
+									.key("openai-signin-actions")
+									.attr("data-slot", "openai-signin-actions")
+									.children(
+										signIn.authUrl
+											? h.a
+													.key("openai-signin-link")
+													.attrs({
+														href: signIn.authUrl,
+														target: "_blank",
+														rel: "noopener noreferrer",
+													})
+													.children("Open OpenAI sign-in")
+											: null,
+										Button(h, { variant: "outline", size: "sm", children: "Cancel" })
+											.key("openai-signin-cancel")
+											.attrs({ "data-openai-action": "cancel" }),
+									)
+							: Button(h, { variant: "default", size: "sm", children: "Sign in with OpenAI" })
+									.key("openai-signin-submit")
+									.attrs({ "data-openai-action": "signin" }),
+					}),
+				)
+		: null;
 	return h.div
 		.attrs({
 			"data-slot": "hudson-app-shell",
 			...(threadLayout ? { "data-thread-layout": "" } : {}),
 			...(inboxLayout ? { "data-inbox-layout": "" } : {}),
-			...(workspace.review !== null ? { "data-review": workspace.review.place.view } : {}),
+			...(workspace.review ? { "data-review": workspace.review.place.view } : {}),
+			...(hasDialog ? { "data-has-dialog": "true" } : {}),
+			...(showInspectorDocked ? { "data-inspector-open": "true" } : {}),
+			...(showBottomDocked ? { "data-bottom-open": "true" } : {}),
+			...(st && isSplitViewActive(st) ? { "data-split-active": "true" } : {}),
+			...(compactDock ? { "data-compact-dock": "true" } : {}),
 			"data-theme": props.theme,
 			"data-width-class": layout.widthClass,
 			"data-sidebar-mode": layout.sidebar.mode,
-			"data-sidebar-track-px": String(reservedSidebarPx),
+			"data-sidebar-track-px": String(trackPx),
 			"data-inspector-placement": layout.inspectorPlacement,
 			"data-bottom-placement": layout.bottomPlacement,
 			"data-settings-open": history.settingsOpen ? "true" : "false",
@@ -240,18 +429,26 @@ export function HudsonAppShell<Msg>(h: Html.H<Msg>, props: HudsonAppShellProps<M
 			"data-hydrated": hydrated ? "true" : "false",
 			"data-ssr-mode": hydrated ? "false" : "true",
 		})
+		.onMount(
+			ShellSplitDropMount({}).pipe(
+				Mount.map((ev) =>
+					ev.kind === "tab-search"
+						? (workbench?.tabSearch?.onOpen?.(ev.mode) ?? Component.noop)
+						: (workbench?.onSplitDropThread?.(ev.threadId, ev.side) ?? Component.noop),
+				),
+			),
+		)
 		.style({
 			display: "grid",
 			"--text-scale": String(workspace.settings.fontScale),
-			"--hudson-sidebar-width": `${reservedSidebarPx}px`,
+			"--hudson-sidebar-width": `${trackPx}px`,
 			...(threadLayout
 				? {
 						gridTemplateRows:
 							props.deploymentNotice.status === "idle" ? "minmax(0, 1fr)" : "auto minmax(0, 1fr)",
 					}
 				: {}),
-			gridTemplateColumns:
-				reservedSidebarPx > 0 ? `${reservedSidebarPx}px minmax(0, 1fr)` : "minmax(0, 1fr)",
+			gridTemplateColumns: trackPx > 0 ? `${trackPx}px minmax(0, 1fr)` : "minmax(0, 1fr)",
 		})
 		.children(
 			props.deploymentNotice.status !== "idle"
@@ -271,110 +468,66 @@ export function HudsonAppShell<Msg>(h: Html.H<Msg>, props: HudsonAppShellProps<M
 									? Button(h, {
 											variant: "default",
 											size: "sm",
-											onPress: props.callbacks.onConfirmDeploymentReload(),
+											onPress: cb.onConfirmDeploymentReload(),
 											children: "Reload",
 										})
 									: undefined,
 							}),
 						)
 				: null,
-			Sidebar(h, {
-				key: "hudson-shell-sidebar",
-				state: props.sidebarState,
-				title: "Hudson",
-				onOpenChange: props.callbacks.onToggleSidebar,
-				onResizeKey: props.callbacks.onSidebarResizeKey,
-				headerAction: railCompose(h, props.callbacks.onNavigate("/new")),
-				children: sidebarNav,
-			}),
+			compactDock
+				? null
+				: Sidebar(h, {
+						key: "hudson-shell-sidebar",
+						state: props.sidebarState,
+						title: "Hudson",
+						onOpenChange: cb.onToggleSidebar,
+						onResizeKey: cb.onSidebarResizeKey,
+						headerAction: railCompose(h, cb.onNavigate("/new")),
+						children:
+							st &&
+							isSplitViewActive(st) &&
+							workbench?.onSelectSplitThread &&
+							workbench.onCloseSplitSide &&
+							workbench.onUnsplit !== undefined
+								? h.div.attr("data-slot", "sidebar-split-stack").children(
+										SplitSidebarPairRow(h, {
+											leftId: st.left ?? "",
+											rightId: st.right ?? "",
+											leftTitle:
+												(st.left ? workspace.directory.threads.get(st.left)?.title : undefined) ??
+												"Left",
+											rightTitle:
+												(st.right ? workspace.directory.threads.get(st.right)?.title : undefined) ??
+												"Right",
+											focus: st.focus,
+											onSelect: workbench.onSelectSplitThread,
+											onCloseSide: workbench.onCloseSplitSide,
+											onUnsplit: workbench.onUnsplit,
+										}),
+										sidebarNav,
+									)
+								: sidebarNav,
+					}),
 			h.div
 				.key("hudson-workspace-column")
 				.attr("data-slot", "hudson-workspace-column")
-				.children(
-					workspace.openAiSignIn !== undefined
-						? h.div
-								.key("openai-signin-banner")
-								.attr("data-slot", "openai-signin-banner")
-								.children(
-									Banner(h, {
-										tone: workspace.openAiSignIn.status === "failed" ? "destructive" : "info",
-										title:
-											workspace.openAiSignIn.status === "pending"
-												? "Finish signing in with OpenAI in your browser"
-												: "Connect your ChatGPT subscription",
-										description:
-											workspace.openAiSignIn.status === "pending"
-												? "Hudson continues here automatically once you finish signing in."
-												: workspace.openAiSignIn.status === "failed"
-													? (workspace.openAiSignIn.error ?? "Sign-in did not finish. Try again.")
-													: "Hudson runs on your ChatGPT plan. Sign in with OpenAI so your Chief can answer.",
-										action:
-											workspace.openAiSignIn.status === "pending"
-												? h.div
-														.key("openai-signin-actions")
-														.attr("data-slot", "openai-signin-actions")
-														.children(
-															workspace.openAiSignIn.authUrl
-																? h.a
-																		.key("openai-signin-link")
-																		.attrs({
-																			href: workspace.openAiSignIn.authUrl,
-																			target: "_blank",
-																			rel: "noopener noreferrer",
-																		})
-																		.children("Open OpenAI sign-in")
-																: null,
-															Button(h, {
-																variant: "outline",
-																size: "sm",
-																children: "Cancel",
-															})
-																.key("openai-signin-cancel")
-																.attrs({ "data-openai-action": "cancel" }),
-														)
-												: Button(h, {
-														variant: "default",
-														size: "sm",
-														children: "Sign in with OpenAI",
-													})
-														.key("openai-signin-submit")
-														.attrs({ "data-openai-action": "signin" }),
-									}),
-								)
-						: null,
-					workspaceWithInspector.key("hudson-workspace-inspector"),
-				),
+				.children(signInBanner, workspaceWithInspector.key("hudson-workspace-inspector")),
+			compactDock ? (compactDock as CompactDockRenderer<Msg>)(h, props, mainScreen) : null,
 			// invariant(04-hudson-ui): mount ConnectedViewerHost once at the shell root so iframes and terminals never reparent or reload across route/modal/dock transitions
-			ConnectedViewerHost(h, {
-				controller: props.viewerHost,
-				viewers: props.connectedViewers,
-			}).key("hudson-connected-viewer-host"),
+			ConnectedViewerHost(h, { controller: props.viewerHost, viewers: props.connectedViewers }).key(
+				"hudson-connected-viewer-host",
+			),
 			reviewSlot(
 				h,
-				hydrated && workspace.review !== null
-					? {
-							data: workspace.review,
-							emit: ({ name, value }) =>
-								props.callbacks.onInbox({
-									kind: "review",
-									id: name,
-									...(value === undefined ? {} : { value }),
-								}),
-						}
+				hydrated && workspace.review
+					? { data: workspace.review, emit: inboxForward("review") }
 					: null,
 			),
 			pickerSlot(
 				h,
-				hydrated && workspace.picker !== null
-					? {
-							data: workspace.picker,
-							emit: ({ name, value }) =>
-								props.callbacks.onInbox({
-									kind: "agents",
-									id: name,
-									...(value === undefined ? {} : { value }),
-								}),
-						}
+				hydrated && workspace.picker
+					? { data: workspace.picker, emit: inboxForward("agents") }
 					: null,
 			),
 			showDesktopSettingsModal
@@ -385,47 +538,50 @@ export function HudsonAppShell<Msg>(h: Html.H<Msg>, props: HudsonAppShellProps<M
 						modal: true,
 						topLayer: false,
 						title: "Settings",
-						fallbackFocusSelector:
-							history.settingsTriggerId !== null ? `#${history.settingsTriggerId}` : "#main",
-						onOpenChange: (open) =>
-							!open ? props.callbacks.onCloseSettings() : (undefined as never),
+						fallbackFocusSelector: history.settingsTriggerId
+							? `#${history.settingsTriggerId}`
+							: "#main",
+						onOpenChange: (open) => (!open ? cb.onCloseSettings() : (undefined as never)),
 						children: h.div.attr("data-slot", "desktop-settings-modal-body").children(
-							SettingsScreenView(h, {
-								screenId: settingsScreenId,
-								settings: workspace.settings,
-								hydrated,
-								callbacks: props.callbacks,
-								...(props.hostScreensRenderer !== undefined
-									? { hostScreensRenderer: props.hostScreensRenderer }
-									: {}),
-							}),
+							(() => {
+								const settingsMod = hydrated ? getSettingsMod() : undefined;
+								return settingsMod
+									? settingsMod.SettingsScreenView(h, {
+											screenId: settingsScreenId,
+											settings: workspace.settings,
+											hydrated,
+											callbacks: cb,
+											...(props.hostScreensRenderer
+												? { hostScreensRenderer: props.hostScreensRenderer }
+												: {}),
+										})
+									: renderB1Placeholder(h, "settings", settingsScreenId);
+							})(),
 						),
 					})
 				: null,
 			layout.inspectorPlacement !== "docked" && history.compactPanelOpen
-				? CompactDrawer(h, {
-						key: "compact-panel-drawer",
-						id: "compact-panel-drawer",
-						open: true,
-						inspector: true,
-						historyBacked: false,
-						title:
-							history.current.state.selectedPanel === "inspector"
-								? "Session details"
-								: (history.current.state.selectedPanel ?? "Panel"),
-						onOpenChange: (open) =>
-							!open ? props.callbacks.onCloseCompactPanel() : (undefined as never),
-						children: h.div
-							.attrs({
-								"data-slot": "compact-panel-content",
-								"data-panel": history.current.state.selectedPanel ?? "",
-							})
-							.children(
-								history.current.state.selectedPanel === "inspector"
-									? sessionDetails
-									: h.p.children(history.current.state.selectedPanel ?? "Panel"),
-							),
-					})
+				? (() => {
+						const isInsp = openPanel === "inspector";
+						const compactTitle = isInsp
+							? (railChrome?.title ?? "Inspector")
+							: (openPanel ?? "Panel");
+						const compactBody = h.div
+							.attrs({ "data-slot": "compact-panel-content", "data-panel": openPanel ?? "" })
+							.children(isInsp ? inspectorDockContent : h.p.children(openPanel ?? "Panel"));
+						return typeof CSS === "undefined"
+							? h.div.attr("id", "compact-panel-drawer").children(compactBody)
+							: CompactDrawer(h, {
+									key: "compact-panel-drawer",
+									id: "compact-panel-drawer",
+									open: true,
+									inspector: true,
+									historyBacked: false,
+									title: compactTitle,
+									onOpenChange: (open) => (!open ? cb.onCloseCompactPanel() : (undefined as never)),
+									children: compactBody,
+								});
+					})()
 				: null,
 			props.paletteState.open
 				? Dialog(h, {
@@ -441,13 +597,10 @@ export function HudsonAppShell<Msg>(h: Html.H<Msg>, props: HudsonAppShellProps<M
 								: props.sidebarState.mode === "compact-sheet"
 									? '[data-slot="sheet-trigger"][aria-label="Open directory"]'
 									: "#main",
-						onOpenChange: (open) =>
-							!open ? props.callbacks.onClosePalette() : (undefined as never),
+						onOpenChange: (open) => (!open ? cb.onClosePalette() : (undefined as never)),
 						children: h.div
 							.attr("data-slot", "command-palette-body")
-							.onMount(
-								PaletteFocusMount({}).pipe(Mount.map(() => props.callbacks.onClosePalette())),
-							)
+							.onMount(PaletteFocusMount({}).pipe(Mount.map(() => cb.onClosePalette())))
 							.children(
 								Combobox(h, {
 									key: "hudson-palette-combobox",
@@ -460,50 +613,71 @@ export function HudsonAppShell<Msg>(h: Html.H<Msg>, props: HudsonAppShellProps<M
 									emptyText: props.paletteState.input.trim()
 										? "No matches"
 										: "Start typing to search",
-									options: paletteOptions,
-									onInputChange: props.callbacks.onPaletteInput,
-									onChange: props.callbacks.onPaletteSelect,
+									options: props.paletteState.groups.flatMap((group) =>
+										group.items.map((item) => ({
+											value: `${item.kind}:${item.id}`,
+											label: item.title,
+											disabled:
+												item.disabledReason !== undefined || paletteDestination(item) === null,
+										})),
+									),
+									onInputChange: cb.onPaletteInput,
+									onChange: cb.onPaletteSelect,
 								}),
 								props.paletteState.pending
 									? Badge(h, { variant: "secondary", children: "Searching…" }).key(
 											"palette-searching-badge",
 										)
 									: null,
-								failedPaletteSources.length > 0
-									? h.div
-											.key("palette-source-errors")
-											.attr("data-slot", "palette-source-errors")
-											.children(
-												failedPaletteSources.map(([name, status]) =>
-													h.div.key(name).children(
-														h.span.children(status.status === "error" ? status.message : ""),
-														Button(h, {
-															variant: "outline",
-															size: "sm",
-															onPress: props.callbacks.onPaletteRetry(name),
-															children: `Retry ${name}`,
-														}),
+								(() => {
+									const errSources = Object.entries(props.paletteState.sources).flatMap(
+										([name, s]) => (s.status === "error" ? [[name, s.message] as const] : []),
+									);
+									return errSources.length > 0
+										? h.div
+												.key("palette-source-errors")
+												.attr("data-slot", "palette-source-errors")
+												.children(
+													errSources.map(([name, message]) =>
+														h.div.key(name).children(
+															h.span.children(message),
+															Button(h, {
+																variant: "outline",
+																size: "sm",
+																onPress: cb.onPaletteRetry(name),
+																children: `Retry ${name}`,
+															}),
+														),
 													),
-												),
-											)
-									: null,
+												)
+										: null;
+								})(),
 							),
 					})
 				: null,
+			workbench?.tabSearch?.open
+				? (loadTabSearch()?.renderWorkspaceTabSearch(h, {
+						...workbench.tabSearch,
+						directoryOrder: [...workspace.directory.threads.keys()],
+						getThread: (id) => workspace.directory.threads.get(id),
+						currentThreadId,
+						currentTitle: currentThread?.title || "Current",
+					}) ?? null)
+				: null,
 			h.div
 				.key("hudson-toaster-region")
-				.attrs({
-					"data-slot": "hudson-toaster-region",
-					"data-f6-landmark": "notifications",
-				})
+				.attrs({ "data-slot": "hudson-toaster-region", "data-f6-landmark": "notifications" })
 				.children(
 					HudsonToasterWithRelay(h, {
 						key: "hudson-shell-toaster",
 						limit: 2,
 						timeout: SUCCESS_TOAST_TIMEOUT_MS,
 						topLayer: false,
-						onDismiss: props.callbacks.onDismissToast,
+						onDismiss: cb.onDismissToast,
 					}),
 				),
+			sortieOverlayHook
+				? (sortieOverlayHook as (h: Html.H<Msg>) => View.Content<Msg, never>)(h)
+				: null,
 		);
 }

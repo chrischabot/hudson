@@ -15,6 +15,7 @@ const githubDiscussions = new Set([
 	"pull_request",
 	"pull_request_review",
 	"pull_request_review_comment",
+	"merge_queue",
 ]);
 
 const githubCi = new Set(["workflow_run", "check_suite", "check_run"]);
@@ -73,11 +74,25 @@ export const github = {
 			stringField(repository.full_name) ?? stringField(asObject(body.organization).login);
 		const action = stringField(body.action);
 		const issue = asObject(body.issue ?? body.pull_request);
-		const number = issue.number ?? body.number;
-		const subject = asObject(body[family] ?? body.alert ?? body.security_advisory);
-		const comment = asObject(body.comment ?? body.review);
 		const workflow = asObject(body.workflow_run ?? body.check_run ?? body.check_suite);
 		const suite = asObject(workflow.check_suite ?? body.check_suite);
+		const pullRef = Array.isArray(workflow.pull_requests)
+			? asObject(workflow.pull_requests[0])
+			: Array.isArray(suite.pull_requests)
+				? asObject(suite.pull_requests[0])
+				: {};
+		const prNumber =
+			typeof issue.number === "number"
+				? issue.number
+				: typeof body.number === "number"
+					? body.number
+					: typeof pullRef.number === "number"
+						? pullRef.number
+						: undefined;
+		const number = prNumber ?? issue.number ?? body.number;
+		const subject = asObject(body[family] ?? body.alert ?? body.security_advisory);
+		const comment = asObject(body.comment ?? body.review);
+		const review = asObject(body.review);
 		const deployment = asObject(body.deployment);
 		const advisory = asObject(
 			body.security_advisory ?? body.repository_advisory ?? asObject(body.alert).security_advisory,
@@ -125,10 +140,17 @@ export const github = {
 			defaultBranch: repository.default_branch,
 			conclusion: workflow.conclusion,
 			state: status.state ?? subject.state,
+			headSha: stringField(asObject(issue.head).sha ?? workflow.head_sha ?? body.sha),
+			reviewId: comment.id ?? review.id,
+			reviewState: stringField(review.state),
 			production:
 				deployment.production_environment === true ||
 				String(environment).toLowerCase() === "production",
-			pullRequest: family.startsWith("pull_request") || issue.pull_request !== undefined,
+			pullRequest:
+				family.startsWith("pull_request") ||
+				family === "merge_queue" ||
+				issue.pull_request !== undefined ||
+				typeof pullRef.number === "number",
 			commitCount: family === "push" ? commitCount : undefined,
 			installationId: asObject(body.installation).id,
 		});
@@ -207,3 +229,22 @@ export const github = {
 		return null;
 	},
 } satisfies SourceModule;
+
+export function extractGithubPrWebhookHint(
+	event: SourceEvent,
+): { readonly repo: string; readonly number: number } | undefined {
+	const f = event.typed;
+	const repo = typeof f.repository === "string" ? f.repository : undefined;
+	const num = typeof f.number === "number" ? f.number : undefined;
+	if (!repo || num === undefined || !Number.isSafeInteger(num) || num <= 0) return undefined;
+	const family = String(f.family ?? "");
+	if (
+		family.startsWith("pull_request") ||
+		family === "merge_queue" ||
+		f.pullRequest === true ||
+		githubCi.has(family)
+	) {
+		return { repo, number: num };
+	}
+	return undefined;
+}

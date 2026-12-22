@@ -36,8 +36,8 @@ import {
 	CORE_TOOL_NAMES,
 } from "../packages/agent/src/types.ts";
 import { TIME_TOOL_NAMES } from "../packages/events/src/time-tools.ts";
-import { checkEffortAndUnhobbling, type EffortFinding as Finding } from "./eval-effort.ts";
 import { ROLES } from "./eval-prompt-roles.ts";
+import { type Finding, runEffortAndLiveParity } from "./eval-prompts-live.ts";
 
 const root = resolve(import.meta.dir, "..");
 const PROMPT_DIR = "packages/agent/prompt";
@@ -764,7 +764,6 @@ function checkCases(universe: ReadonlySet<string>): Finding[] {
 function loadSkills() {
 	return Effect.runPromise(loadBundledSkills());
 }
-
 async function runOffline(update: boolean, emitJson: boolean): Promise<number> {
 	const started = performance.now();
 	const trees = await loadSkills();
@@ -791,7 +790,7 @@ async function runOffline(update: boolean, emitJson: boolean): Promise<number> {
 		...checkSnapshots(snapshots),
 		...rules.findings,
 		...checkCases(universe),
-		...(await checkEffortAndUnhobbling()),
+		...(await runEffortAndLiveParity()),
 	];
 	const elapsedMs = Math.round(performance.now() - started);
 	if (emitJson) {
@@ -1195,11 +1194,12 @@ async function main(): Promise<number> {
 		const maxRequests = Number(o["max-requests"]);
 		const maxSeconds = Number(o["max-seconds"]);
 		const access = o.access ?? "sealed";
+		const { home, out, profile, model } = o;
 		if (
-			!o.home ||
-			!o.out ||
-			!o.profile ||
-			!o.model ||
+			!home ||
+			!out ||
+			!profile ||
+			!model ||
 			!Number.isSafeInteger(maxRequests) ||
 			maxRequests < 1 ||
 			maxRequests > 20 ||
@@ -1211,17 +1211,17 @@ async function main(): Promise<number> {
 			throw new Error("Explicit subscription scope and budget required.");
 		}
 		const code = await runLive({
-			home: o.home,
-			profile: o.profile,
-			model: o.model,
+			home,
+			profile,
+			model,
 			maxRequests,
 			maxSeconds,
-			out: o.out,
+			out,
 			access,
 			only: o.case ?? [],
 		});
 		console.log(
-			`Score with: bun scripts/eval-prompts.ts --score ${relativeOut(join(resolve(o.out), "report.json"))}`,
+			`Score with: bun scripts/eval-prompts.ts --score ${relativeOut(join(resolve(out), "report.json"))}`,
 		);
 		return code;
 	}

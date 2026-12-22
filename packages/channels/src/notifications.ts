@@ -36,6 +36,12 @@ export interface AgentNoticeInput {
 	readonly foldKey?: string;
 	readonly link?: string;
 	readonly fromThreadId: string;
+	readonly quietTick?: boolean;
+	readonly isDelegate?: boolean;
+	readonly callerKind?: "user_typed" | "thread" | "autonomous";
+	readonly reportsToThreadId?: string | null;
+	readonly parentThreadId?: string | null;
+	readonly needs?: readonly string[];
 }
 
 export interface NoticePreferencesInput {
@@ -94,20 +100,14 @@ function pairedOwnersInState(
 		readonly recentAt: number;
 		readonly linkedAt: number;
 	}[] = [];
-
 	for (const ident of state.identities.values()) {
-		if (ident.principalKind !== "owner") continue;
-		if (excludedBindingId && ident.bindingId === excludedBindingId) continue;
-		const binding = state.bindings.get(ident.bindingId);
-		if (binding?.status !== "active") continue;
+		if (ident.principalKind !== "owner" || ident.bindingId === excludedBindingId) continue;
+		if (state.bindings.get(ident.bindingId)?.status !== "active") continue;
 		let recentAt = 0;
-		const convIds = state.contactPaths.get(identityKey(ident.bindingId, ident.platformUserId));
-		if (convIds) {
-			for (const cid of convIds) {
-				const conv = state.conversations.get(cid);
-				if (!conv) continue;
-				recentAt = Math.max(recentAt, conv.lastInboundAt ?? 0, conv.lastOutboundAt ?? 0);
-			}
+		for (const cid of state.contactPaths.get(identityKey(ident.bindingId, ident.platformUserId)) ??
+			[]) {
+			const conv = state.conversations.get(cid);
+			if (conv) recentAt = Math.max(recentAt, conv.lastInboundAt ?? 0, conv.lastOutboundAt ?? 0);
 		}
 		list.push({
 			bindingId: ident.bindingId,
@@ -116,7 +116,6 @@ function pairedOwnersInState(
 			linkedAt: ident.linkedAt,
 		});
 	}
-
 	list.sort(
 		(a, b) =>
 			b.recentAt - a.recentAt ||
@@ -140,9 +139,7 @@ function ownerDestinationsInState(
 			continue;
 		}
 		const selected = key === "recent" ? owners[0] : owners.find((o) => o.bindingId === key);
-		if (selected && !choices.has(selected.bindingId)) {
-			choices.set(selected.bindingId, selected);
-		}
+		if (selected && !choices.has(selected.bindingId)) choices.set(selected.bindingId, selected);
 	}
 	return [...choices.values()];
 }
@@ -154,44 +151,161 @@ function renderNoticeGroupInState(
 	const groupNotices = [...state.notices.values()]
 		.filter((n) => n.groupId === group.groupId)
 		.sort((a, b) => a.receivedAt - b.receivedAt || a.seq - b.seq);
-
 	let rows = group.held ? groupNotices : groupNotices.slice(-1);
 	// invariant(AD-32): quiet-end single summary preserves receipt order while keeping only the latest recurring status per status_update key
 	if (group.held && groupNotices.some((r) => r.foldKey?.startsWith("status_update/"))) {
 		const latestStatus = new Map<string, NoticeRecord>();
-		for (const row of groupNotices) {
-			if (row.foldKey?.startsWith("status_update/")) {
-				latestStatus.set(row.foldKey, row);
-			}
-		}
+		for (const row of groupNotices)
+			if (row.foldKey?.startsWith("status_update/")) latestStatus.set(row.foldKey, row);
 		const emitted = new Set<string>();
-		const deduped: NoticeRecord[] = [];
-		for (const row of groupNotices) {
-			if (row.foldKey?.startsWith("status_update/")) {
-				if (emitted.has(row.foldKey)) continue;
-				emitted.add(row.foldKey);
-				const latest = latestStatus.get(row.foldKey);
-				if (latest) deduped.push(latest);
-			} else {
-				deduped.push(row);
-			}
-		}
-		rows = deduped;
+		rows = groupNotices.flatMap((row) => {
+			if (!row.foldKey?.startsWith("status_update/")) return [row];
+			if (emitted.has(row.foldKey)) return [];
+			emitted.add(row.foldKey);
+			const latest = latestStatus.get(row.foldKey);
+			return latest ? [latest] : [];
+		});
 	}
-
 	const first = rows[0] ?? state.notices.get(group.groupId);
 	if (!first) return "";
-
 	const formatBody = (row: NoticeRecord) =>
 		row.link ? `${row.markdown}\n${row.link}` : row.markdown;
-
-	if (group.held) {
-		if (rows.length === 1) return formatBody(first);
-		return `${rows.length} notices\n\n${rows.map(formatBody).join("\n\n")}`;
-	}
-	if (group.wanted === 1) return formatBody(first);
-	if (group.foldKey?.startsWith("status_update/")) return formatBody(first);
+	if (group.held)
+		return rows.length === 1
+			? formatBody(first)
+			: `${rows.length} notices\n\n${rows.map(formatBody).join("\n\n")}`;
+	if (group.wanted === 1 || group.foldKey?.startsWith("status_update/")) return formatBody(first);
 	return `${formatBody(first)}\n\n×${group.wanted}`;
+}
+
+export interface RecordNoticeResult {
+	readonly noticeId: string;
+	readonly disposition: NoticeRecord["disposition"];
+	readonly effectiveUrgency: NoticeRecord["effectiveUrgency"];
+	readonly groupId: string | null;
+	readonly dueAt: number | null;
+	readonly relayedToThreadId?: string | null;
+	readonly suppressedReason?: string | null;
+	readonly serializedNeeds?: string | null;
+}
+
+const formatRelayedNeeds = (input: AgentNoticeInput): string =>
+	input.needs && input.needs.length > 0
+		? `${input.markdown}\n\nNeeds this thread asked to raise (not posted to the user):\n${input.needs.map((n) => `- ${n}`).join("\n")}`
+		: input.markdown;
+
+function replayNoticeInState(
+	state: Readonly<ChannelStateSnapshot>,
+	noticeId: string,
+	digest: string,
+	extra?: Pick<RecordNoticeResult, "relayedToThreadId" | "suppressedReason" | "serializedNeeds">,
+): Effect.Effect<RecordNoticeResult | null, ChannelError> {
+	const existing = state.notices.get(noticeId);
+	if (!existing) return Effect.succeed(null);
+	if (existing.payloadDigest !== digest) {
+		return Effect.fail(
+			new ChannelError({
+				code: "idempotency_conflict",
+				message: `Notice ID ${noticeId} reused with different content`,
+			}),
+		);
+	}
+	const group = existing.groupId ? state.noticeGroups.get(existing.groupId) : undefined;
+	return Effect.succeed({
+		noticeId: existing.noticeId,
+		disposition: existing.disposition,
+		effectiveUrgency: existing.effectiveUrgency,
+		groupId: existing.groupId,
+		dueAt: group?.dueAt ?? null,
+		...extra,
+	});
+}
+
+const newGroupRecord = (
+	groupId: string,
+	foldKey: string | null,
+	foldUntil: number,
+	held: boolean,
+	dueAt: number,
+	choices: readonly NoticeChoiceRecord[],
+	now: number,
+	firstBody: string | null = null,
+	firstCount: number | null = null,
+	outboundId: string | null = null,
+): NoticeGroupRecord => ({
+	groupId,
+	foldKey,
+	foldUntil,
+	held,
+	dueAt,
+	wanted: 1,
+	sent: 0,
+	choices,
+	choiceIndex: 0,
+	firstBody,
+	firstCount,
+	outboundId,
+	platformIds: [],
+	attempt: 0,
+	createdAt: now,
+});
+
+const advanceGroupChoice = (
+	row: NoticeGroupRecord,
+	choices: readonly NoticeChoiceRecord[] = row.choices,
+): NoticeGroupRecord => ({
+	...row,
+	choices,
+	choiceIndex: row.choiceIndex + 1,
+	outboundId: null,
+	platformIds: [],
+	firstBody: null,
+	firstCount: null,
+	sent: 0,
+	attempt: 0,
+});
+
+const prefsFields = (p: Omit<NotifyPrefsRecord, "rev">) => ({
+	timezone: p.timezone,
+	quietHours: p.quietHours,
+	order: [...p.order],
+	...(p.importantPerHour !== undefined ? { importantPerHour: p.importantPerHour } : {}),
+	...(p.urgentPerDay !== undefined ? { urgentPerDay: p.urgentPerDay } : {}),
+});
+
+function writeNoticeInState(
+	state: ChannelStateSnapshot,
+	input: Pick<
+		AgentNoticeInput,
+		"noticeId" | "at" | "markdown" | "foldKey" | "link" | "fromThreadId"
+	>,
+	now: number,
+	digest: string,
+	urgency: NoticeRecord["urgency"],
+	effectiveUrgency: NoticeRecord["effectiveUrgency"],
+	disposition: NoticeRecord["disposition"],
+	groupId: string | null,
+	limitCounted: boolean,
+	markdown = input.markdown,
+): void {
+	state.noticeSeq += 1;
+	state.notices.set(input.noticeId, {
+		noticeId: input.noticeId,
+		seq: state.noticeSeq,
+		at: input.at,
+		urgency,
+		effectiveUrgency,
+		markdown,
+		foldKey: input.foldKey ?? null,
+		link: input.link ?? null,
+		fromThreadId: input.fromThreadId,
+		disposition,
+		groupId,
+		bindingId: null,
+		receivedAt: now,
+		payloadDigest: digest,
+		limitCounted,
+	});
 }
 
 export interface ChannelNotificationsService {
@@ -207,18 +321,9 @@ export interface ChannelNotificationsService {
 		options?: {
 			readonly decide?: DecideEffect<E, R>;
 			readonly ownerPreferences?: readonly string[];
+			readonly resolveRelay?: (fromThreadId: string) => Effect.Effect<string | null, E, R>;
 		},
-	) => Effect.Effect<
-		{
-			readonly noticeId: string;
-			readonly disposition: NoticeRecord["disposition"];
-			readonly effectiveUrgency: NoticeRecord["effectiveUrgency"];
-			readonly groupId: string | null;
-			readonly dueAt: number | null;
-		},
-		ChannelError | E,
-		R
-	>;
+	) => Effect.Effect<RecordNoticeResult, ChannelError | E, R>;
 	readonly drainGroup: <E = never, R = never>(
 		groupId: string,
 		send: NoticeDispatcher<E, R>,
@@ -268,16 +373,7 @@ export function makeChannelNotifications(
 				Effect.gen(function* () {
 					const before = state.notifyPrefs;
 					if (input.rev <= before.rev) {
-						const encodedBefore = canonicalJson({
-							timezone: before.timezone,
-							quietHours: before.quietHours,
-							order: before.order,
-							...(before.importantPerHour !== undefined
-								? { importantPerHour: before.importantPerHour }
-								: {}),
-							...(before.urgentPerDay !== undefined ? { urgentPerDay: before.urgentPerDay } : {}),
-						});
-						if (input.rev === before.rev && encodedBefore !== encodedNew) {
+						if (input.rev === before.rev && canonicalJson(prefsFields(before)) !== encodedNew) {
 							return yield* Effect.fail(
 								new ChannelError({
 									code: "idempotency_conflict",
@@ -287,29 +383,12 @@ export function makeChannelNotifications(
 						}
 						return { applied: false, rescheduledGroups: [] as readonly string[] };
 					}
-
-					state.notifyPrefs = {
-						rev: input.rev,
-						timezone: input.prefs.timezone,
-						quietHours: input.prefs.quietHours,
-						order: [...input.prefs.order],
-						...(input.prefs.importantPerHour !== undefined
-							? { importantPerHour: input.prefs.importantPerHour }
-							: {}),
-						...(input.prefs.urgentPerDay !== undefined
-							? { urgentPerDay: input.prefs.urgentPerDay }
-							: {}),
-					};
-
+					state.notifyPrefs = { rev: input.rev, ...prefsFields(input.prefs) };
 					const due = quiet?.inside ? quiet.nextChangeAt : now;
 					const rescheduledGroups: string[] = [];
 					for (const [gid, group] of state.noticeGroups) {
 						if (group.held && group.sent === 0 && group.firstBody === null) {
-							state.noticeGroups.set(gid, {
-								...group,
-								dueAt: due,
-								foldUntil: due,
-							});
+							state.noticeGroups.set(gid, { ...group, dueAt: due, foldUntil: due });
 							rescheduledGroups.push(gid);
 						}
 					}
@@ -324,36 +403,30 @@ export function makeChannelNotifications(
 			const digest = hexEncode(sha256(canonicalBytes(input)));
 
 			const existing = yield* storage.read((state) =>
-				Effect.succeed(state.notices.get(input.noticeId)),
+				replayNoticeInState(state, input.noticeId, digest),
 			);
-			if (existing) {
-				if (existing.payloadDigest !== digest) {
-					return yield* Effect.fail(
-						new ChannelError({
-							code: "idempotency_conflict",
-							message: `Notice ID ${input.noticeId} reused with different content`,
-						}),
-					);
+			if (existing) return existing;
+
+			let relayedToThreadId: string | null = null;
+			let suppressedReason: string | null = null;
+			if (input.quietTick === true) {
+				suppressedReason = "quiet_tick";
+			} else if (!input.isDelegate && input.callerKind !== "user_typed") {
+				const resolved = options?.resolveRelay
+					? yield* options.resolveRelay(input.fromThreadId)
+					: (input.reportsToThreadId ?? input.parentThreadId ?? null);
+				if (resolved && resolved !== input.fromThreadId) {
+					relayedToThreadId = resolved;
+					suppressedReason = "relayed_to_supervisor";
 				}
-				const group = existing.groupId
-					? yield* storage.read((state) =>
-							Effect.succeed(state.noticeGroups.get(existing.groupId ?? "")),
-						)
-					: undefined;
-				return {
-					noticeId: existing.noticeId,
-					disposition: existing.disposition,
-					effectiveUrgency: existing.effectiveUrgency,
-					groupId: existing.groupId,
-					dueAt: group?.dueAt ?? null,
-				};
 			}
+			const serializedNeeds = relayedToThreadId ? formatRelayedNeeds(input) : null;
 
 			let noticeUrgency = input.urgency;
 			let allowQuietInterrupt = false;
 			const explicitNonDefault = input.urgency === "urgent" || input.urgency === "important";
 
-			if (options?.decide) {
+			if (suppressedReason === null && options?.decide) {
 				const snapshotPrefs = yield* currentPreferences();
 				const quietNow = snapshotPrefs.quietHours
 					? dailyHours(now, snapshotPrefs.timezone, snapshotPrefs.quietHours).inside
@@ -376,23 +449,21 @@ export function makeChannelNotifications(
 					.split("\n")
 					.map((line) => line.replace(/^#+\s*/u, "").trim())
 					.find((line) => line.length > 0);
-				const title = (firstLine ?? input.foldKey ?? "notification").slice(0, 140);
 				const calibrated = yield* calibrateNotificationTier(
 					options.decide,
 					{
-						title,
+						title: (firstLine ?? input.foldKey ?? "notification").slice(0, 140),
 						body: input.markdown,
 						source: input.fromThreadId,
 					},
 					derivedPrefs,
 					quietNow,
 				);
-				if (!calibrated.refused && !explicitNonDefault) {
+				if (!calibrated.refused && !explicitNonDefault)
 					noticeUrgency =
 						calibrated.tier === "silent" || calibrated.tier === "routine"
 							? "routine"
 							: calibrated.tier;
-				}
 				allowQuietInterrupt =
 					calibrated.interruptQuietHours ||
 					(explicitNonDefault && noticeUrgency === "urgent" && !quietNow);
@@ -400,71 +471,58 @@ export function makeChannelNotifications(
 
 			return yield* storage.transact((state) =>
 				Effect.gen(function* () {
-					const race = state.notices.get(input.noticeId);
-					if (race) {
-						if (race.payloadDigest !== digest) {
-							return yield* Effect.fail(
-								new ChannelError({
-									code: "idempotency_conflict",
-									message: `Notice ID ${input.noticeId} reused with different content`,
-								}),
-							);
-						}
-						const g = race.groupId ? state.noticeGroups.get(race.groupId) : undefined;
-						return {
-							noticeId: race.noticeId,
-							disposition: race.disposition,
-							effectiveUrgency: race.effectiveUrgency,
-							groupId: race.groupId,
-							dueAt: g?.dueAt ?? null,
-						};
-					}
-
+					const race = yield* replayNoticeInState(
+						state,
+						input.noticeId,
+						digest,
+						suppressedReason !== null
+							? { relayedToThreadId, suppressedReason, serializedNeeds }
+							: undefined,
+					);
+					if (race) return race;
 					const prefs = state.notifyPrefs;
 					const isStatusUpdate = input.foldKey?.startsWith("status_update/") === true;
-					const existingStatusGroup = isStatusUpdate
-						? [...state.noticeGroups.values()]
-								.filter((g) => g.foldKey === input.foldKey)
-								.sort((a, b) => b.createdAt - a.createdAt)[0]
-						: undefined;
+					const existingStatusGroup =
+						suppressedReason === null && isStatusUpdate
+							? [...state.noticeGroups.values()]
+									.filter((g) => g.foldKey === input.foldKey)
+									.sort((a, b) => b.createdAt - a.createdAt)[0]
+							: undefined;
 
-					let effective: "routine" | "important" | "urgent" = noticeUrgency;
+					let effective: "routine" | "important" | "urgent" =
+						suppressedReason !== null ? "routine" : noticeUrgency;
 					if (
+						suppressedReason === null &&
 						effective === "important" &&
 						prefs.importantPerHour !== undefined &&
 						!existingStatusGroup
 					) {
-						let counted = 0;
-						for (const n of state.notices.values()) {
-							if (
+						const counted = [...state.notices.values()].filter(
+							(n) =>
 								n.effectiveUrgency === "important" &&
 								n.limitCounted &&
-								n.receivedAt > now - NOTICE_IMPORTANT_HOUR_MS
-							) {
-								counted += 1;
-							}
-						}
-						if (counted >= prefs.importantPerHour) {
-							effective = "routine";
-						}
+								n.receivedAt > now - NOTICE_IMPORTANT_HOUR_MS,
+						).length;
+						if (counted >= prefs.importantPerHour) effective = "routine";
 					}
 
-					if (effective === "urgent" && prefs.urgentPerDay !== undefined) {
+					if (
+						suppressedReason === null &&
+						effective === "urgent" &&
+						prefs.urgentPerDay !== undefined
+					) {
 						// invariant(AD-32): urgent daily budget uses next-local-midnight bucket in owner's IANA timezone
 						const bucketKey = `urgent/${nextLocalMidnight(now, prefs.timezone)}`;
 						const used = state.notifySpend.get(bucketKey) ?? 0;
-						if (used >= prefs.urgentPerDay) {
-							effective = "important";
-						}
-					}
-
-					if (effective === "urgent" && prefs.urgentPerDay !== undefined) {
-						const bucketKey = `urgent/${nextLocalMidnight(now, prefs.timezone)}`;
-						state.notifySpend.set(bucketKey, (state.notifySpend.get(bucketKey) ?? 0) + 1);
+						if (used >= prefs.urgentPerDay) effective = "important";
+						else state.notifySpend.set(bucketKey, used + 1);
 					}
 
 					const quiet =
-						effective === "important" && prefs.quietHours && !allowQuietInterrupt
+						suppressedReason === null &&
+						effective === "important" &&
+						prefs.quietHours &&
+						!allowQuietInterrupt
 							? dailyHours(now, prefs.timezone, prefs.quietHours)
 							: null;
 					const held = quiet?.inside === true;
@@ -474,19 +532,16 @@ export function makeChannelNotifications(
 					let groupId: string | null = null;
 					let disposition: NoticeRecord["disposition"] = "logged";
 
-					if (effective !== "routine") {
-						let found: NoticeGroupRecord | undefined;
-						if (fold) {
-							if (isStatusUpdate && !held) {
-								found = [...state.noticeGroups.values()]
-									.filter((g) => g.foldKey === fold && !g.held)
-									.sort((a, b) => b.createdAt - a.createdAt)[0];
-							} else {
-								found = [...state.noticeGroups.values()]
-									.filter((g) => g.foldKey === fold && g.held === held && g.foldUntil > now)
-									.sort((a, b) => b.createdAt - a.createdAt)[0];
-							}
-						}
+					if (suppressedReason === null && effective !== "routine") {
+						const found = fold
+							? [...state.noticeGroups.values()]
+									.filter((g) =>
+										isStatusUpdate && !held
+											? g.foldKey === fold && !g.held
+											: g.foldKey === fold && g.held === held && g.foldUntil > now,
+									)
+									.sort((a, b) => b.createdAt - a.createdAt)[0]
+							: undefined;
 						groupId = found?.groupId ?? input.noticeId;
 						disposition = held ? "held" : found ? "folded" : "logged";
 
@@ -501,58 +556,48 @@ export function makeChannelNotifications(
 										: found.firstBody,
 							});
 						} else {
-							state.noticeGroups.set(groupId, {
+							state.noticeGroups.set(
 								groupId,
-								foldKey: fold,
-								foldUntil: held ? due : now + NOTICE_FOLD_WINDOW_MS,
-								held,
-								dueAt: due,
-								wanted: 1,
-								sent: 0,
-								choices: ownerDestinationsInState(state, prefs),
-								choiceIndex: 0,
-								firstBody: null,
-								firstCount: null,
-								outboundId: null,
-								platformIds: [],
-								attempt: 0,
-								createdAt: now,
-							});
+								newGroupRecord(
+									groupId,
+									fold,
+									held ? due : now + NOTICE_FOLD_WINDOW_MS,
+									held,
+									due,
+									ownerDestinationsInState(state, prefs),
+									now,
+								),
+							);
 						}
 					}
 
-					if (effective !== noticeUrgency) {
-						disposition = "demoted";
-					}
+					if (suppressedReason === null && effective !== noticeUrgency) disposition = "demoted";
 
-					state.noticeSeq += 1;
-					state.notices.set(input.noticeId, {
-						noticeId: input.noticeId,
-						seq: state.noticeSeq,
-						at: input.at,
-						urgency: noticeUrgency,
-						effectiveUrgency: effective,
-						markdown: input.markdown,
-						foldKey: input.foldKey ?? null,
-						link: input.link ?? null,
-						fromThreadId: input.fromThreadId,
+					writeNoticeInState(
+						state,
+						input,
+						now,
+						digest,
+						noticeUrgency,
+						effective,
 						disposition,
 						groupId,
-						bindingId: null,
-						receivedAt: now,
-						payloadDigest: digest,
-						limitCounted:
+						suppressedReason === null &&
 							effective === "important" &&
 							prefs.importantPerHour !== undefined &&
 							!existingStatusGroup,
-					});
+						serializedNeeds ?? input.markdown,
+					);
 
 					return {
 						noticeId: input.noticeId,
 						disposition,
 						effectiveUrgency: effective,
 						groupId,
-						dueAt: effective === "routine" ? null : due,
+						dueAt: suppressedReason !== null || effective === "routine" ? null : due,
+						...(suppressedReason !== null
+							? { relayedToThreadId, suppressedReason, serializedNeeds }
+							: {}),
 					};
 				}),
 			);
@@ -565,13 +610,11 @@ export function makeChannelNotifications(
 				const call = yield* storage.transact((state) =>
 					Effect.sync(() => {
 						const row = state.noticeGroups.get(groupId);
-						if (!row || row.dueAt === null || row.dueAt > now || row.wanted <= row.sent) {
+						if (!row || row.dueAt === null || row.dueAt > now || row.wanted <= row.sent)
 							return null;
-						}
 						let choices = row.choices;
-						if (row.held && row.firstBody === null) {
+						if (row.held && row.firstBody === null)
 							choices = ownerDestinationsInState(state, state.notifyPrefs);
-						}
 						const choice = choices[row.choiceIndex];
 						if (!choice) {
 							state.noticeGroups.set(groupId, { ...row, dueAt: null });
@@ -584,21 +627,10 @@ export function makeChannelNotifications(
 								identityKey(choice.bindingId, choice.recipient),
 							);
 							if (binding?.status !== "active" || ownerIdent?.principalKind !== "owner") {
-								state.noticeGroups.set(groupId, {
-									...row,
-									choices,
-									choiceIndex: row.choiceIndex + 1,
-									outboundId: null,
-									platformIds: [],
-									firstBody: null,
-									firstCount: null,
-									sent: 0,
-									attempt: 0,
-								});
+								state.noticeGroups.set(groupId, advanceGroupChoice(row, choices));
 								return { kind: "advance" as const };
 							}
 						}
-
 						// invariant(AD-32): freeze chosen destination, body, count, and outboundId before provider send
 						const body =
 							row.sent === 0 && row.firstBody !== null
@@ -648,9 +680,8 @@ export function makeChannelNotifications(
 							!row ||
 							row.outboundId !== call.request.outboundId ||
 							row.sent >= call.request.count
-						) {
+						)
 							return { done: true as const, delivered: false };
-						}
 						if (result.kind === "sent") {
 							const hasMore = row.wanted > call.request.count;
 							state.noticeGroups.set(groupId, {
@@ -669,9 +700,7 @@ export function makeChannelNotifications(
 									disposition: n.disposition === "logged" ? "sent" : n.disposition,
 								});
 							}
-							if (hasMore) {
-								return { done: false as const };
-							}
+							if (hasMore) return { done: false as const };
 							return {
 								done: true as const,
 								delivered: true,
@@ -681,16 +710,7 @@ export function makeChannelNotifications(
 							};
 						}
 						if (result.kind === "unavailable") {
-							state.noticeGroups.set(groupId, {
-								...row,
-								choiceIndex: row.choiceIndex + 1,
-								outboundId: null,
-								platformIds: [],
-								firstBody: null,
-								firstCount: null,
-								sent: 0,
-								attempt: 0,
-							});
+							state.noticeGroups.set(groupId, advanceGroupChoice(row));
 							return { done: false as const };
 						}
 						const delay =
@@ -699,25 +719,13 @@ export function makeChannelNotifications(
 								: (computeRetryDelayMs(NOTICE_RETRY_POLICY, { attempt: row.attempt + 1 }) ??
 									600_000);
 						const at = afterNow + delay;
-						state.noticeGroups.set(groupId, {
-							...row,
-							dueAt: at,
-							attempt: row.attempt + 1,
-						});
+						state.noticeGroups.set(groupId, { ...row, dueAt: at, attempt: row.attempt + 1 });
 						return { done: true as const, delivered: false, rescheduledAt: at };
 					}),
 				);
-
 				if (nextAction.done) {
-					return {
-						delivered: nextAction.delivered,
-						...(nextAction.choice ? { choice: nextAction.choice } : {}),
-						...(nextAction.markdown !== undefined ? { markdown: nextAction.markdown } : {}),
-						...(nextAction.platformIds ? { platformIds: nextAction.platformIds } : {}),
-						...(nextAction.rescheduledAt !== undefined
-							? { rescheduledAt: nextAction.rescheduledAt }
-							: {}),
-					};
+					const { done: _done, ...rest } = nextAction;
+					return rest;
 				}
 			}
 		});
@@ -728,96 +736,84 @@ export function makeChannelNotifications(
 	) =>
 		Effect.gen(function* () {
 			const now = yield* Clock.currentTimeMillis;
-			const existing = yield* storage.read((state) =>
-				Effect.succeed(state.briefingOccurrences.get(input.occurrenceKey)),
-			);
-			if (existing) {
-				const group = yield* storage.read((state) =>
-					Effect.succeed(state.noticeGroups.get(`briefing:${input.occurrenceKey}`)),
-				);
-				return {
-					occurrenceKey: input.occurrenceKey,
-					outboundId: existing.outboundId,
-					replayed: true,
-					deliveredTo: group?.choices[group.choiceIndex] ?? null,
-					platformIds: group?.platformIds ?? [],
-				};
-			}
-
-			const outboundId = `out_${encodeUlidAt(now)}`;
 			const groupId = `briefing:${input.occurrenceKey}`;
-			const choices = yield* storage.read((state) => {
-				const prefs = state.notifyPrefs;
-				const defaultChoices = ownerDestinationsInState(state, prefs);
-				if (input.chosenBindingId) {
-					const owners = pairedOwnersInState(state);
-					const chosen = owners.find((o) => o.bindingId === input.chosenBindingId);
-					if (chosen) {
-						return Effect.succeed<readonly NoticeChoiceRecord[]>([
-							chosen,
-							...defaultChoices.filter(
-								(c) => !("bindingId" in c && c.bindingId === chosen.bindingId),
-							),
-						]);
-					}
-				}
-				return Effect.succeed(defaultChoices);
-			});
-
-			yield* storage.transact((state) =>
+			const prep = yield* storage.read((state) =>
 				Effect.sync(() => {
-					if (!state.noticeGroups.has(groupId)) {
-						state.noticeGroups.set(groupId, {
-							groupId,
-							foldKey: null,
-							foldUntil: now,
-							held: false,
-							dueAt: now,
-							wanted: 1,
-							sent: 0,
-							choices,
-							choiceIndex: 0,
-							firstBody: input.markdown,
-							firstCount: 1,
-							outboundId,
-							platformIds: [],
-							attempt: 0,
-							createdAt: now,
-						});
-						state.noticeSeq += 1;
-						state.notices.set(groupId, {
-							noticeId: groupId,
-							seq: state.noticeSeq,
-							at: now,
-							urgency: input.urgency ?? "important",
-							effectiveUrgency: input.urgency ?? "important",
-							markdown: input.markdown,
-							foldKey: null,
-							link: null,
-							fromThreadId: input.fromThreadId,
-							disposition: "logged",
-							groupId,
-							bindingId: null,
-							receivedAt: now,
-							payloadDigest: hexEncode(sha256(canonicalBytes(input))),
-							limitCounted: false,
-						});
+					const existing = state.briefingOccurrences.get(input.occurrenceKey);
+					if (existing) {
+						const group = state.noticeGroups.get(groupId);
+						return {
+							replay: {
+								occurrenceKey: input.occurrenceKey,
+								outboundId: existing.outboundId,
+								replayed: true,
+								deliveredTo: group?.choices[group.choiceIndex] ?? null,
+								platformIds: group?.platformIds ?? [],
+							} satisfies MorningBriefingDispatchResult,
+						} as const;
 					}
+					const defaultChoices = ownerDestinationsInState(state, state.notifyPrefs);
+					const chosen = input.chosenBindingId
+						? pairedOwnersInState(state).find((o) => o.bindingId === input.chosenBindingId)
+						: undefined;
+					const choices = chosen
+						? [
+								chosen,
+								...defaultChoices.filter(
+									(c) => !("bindingId" in c && c.bindingId === chosen.bindingId),
+								),
+							]
+						: defaultChoices;
+					return { choices } as const;
 				}),
 			);
-
+			if ("replay" in prep) return prep.replay;
+			const outboundId = `out_${encodeUlidAt(now)}`;
+			yield* storage.transact((state) =>
+				Effect.sync(() => {
+					if (state.noticeGroups.has(groupId)) return;
+					const urgency = input.urgency ?? "important";
+					state.noticeGroups.set(
+						groupId,
+						newGroupRecord(
+							groupId,
+							null,
+							now,
+							false,
+							now,
+							prep.choices,
+							now,
+							input.markdown,
+							1,
+							outboundId,
+						),
+					);
+					writeNoticeInState(
+						state,
+						{
+							noticeId: groupId,
+							at: now,
+							markdown: input.markdown,
+							fromThreadId: input.fromThreadId,
+						},
+						now,
+						hexEncode(sha256(canonicalBytes(input))),
+						urgency,
+						urgency,
+						"logged",
+						groupId,
+						false,
+					);
+				}),
+			);
 			const drained = yield* drainGroup(groupId, send);
 			if (drained.delivered) {
 				yield* storage.transact((state) =>
 					Effect.sync(() => {
-						state.briefingOccurrences.set(input.occurrenceKey, {
-							outboundId,
-							dispatchedAt: now,
-						});
+						state.briefingOccurrences.set(input.occurrenceKey, { outboundId, dispatchedAt: now });
 					}),
 				);
 			}
-
 			return {
 				occurrenceKey: input.occurrenceKey,
 				outboundId,

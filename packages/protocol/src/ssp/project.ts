@@ -59,6 +59,7 @@ const StaffEffectParams = args({
 export const projectContracts = {
 	"account.op": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			op: NonEmptyText,
 			args: Schema.Record(Schema.String, Schema.Json),
@@ -70,6 +71,7 @@ export const projectContracts = {
 	},
 	"account.read": {
 		mutation: false,
+		replay: "safe",
 		params: args({
 			view: NonEmptyText,
 			version: Schema.optionalKey(IntAboveZero),
@@ -84,6 +86,7 @@ export const projectContracts = {
 	},
 	"project.staff.lifecycle.apply": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: StaffEffectParams,
 		result: stored({
 			state: Schema.Literals(["done", "absent", "unknown", "failed"]),
@@ -92,6 +95,7 @@ export const projectContracts = {
 	},
 	"project.staff.lifecycle.observe": {
 		mutation: false,
+		replay: "safe",
 		params: StaffEffectParams,
 		result: stored({
 			state: Schema.Literals(["done", "absent", "unknown", "failed"]),
@@ -100,6 +104,7 @@ export const projectContracts = {
 	},
 	"account.coverage.observe": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: stored({
 			account: AccountIdString,
 			host: HostIdString,
@@ -112,6 +117,7 @@ export const projectContracts = {
 	},
 	"project.hire.catalogue": {
 		mutation: false,
+		replay: "safe",
 		params: args({ hostId: HostIdString }),
 		result: stored({
 			hostId: HostIdString,
@@ -125,6 +131,7 @@ export const projectContracts = {
 	},
 	"project.op": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			projectId: HomeScopeId,
 			grantToken: Schema.optionalKey(NonEmptyText),
@@ -138,6 +145,7 @@ export const projectContracts = {
 	},
 	"project.read": {
 		mutation: false,
+		replay: "safe",
 		params: args({
 			projectId: HomeScopeId,
 			view: Schema.Literals([
@@ -172,6 +180,7 @@ export const projectContracts = {
 	},
 	"project.staff.activity": {
 		mutation: false,
+		replay: "safe",
 		params: args({
 			homeEpoch: Schema.optionalKey(IntAboveZero),
 			includeActivity: Schema.optionalKey(Schema.Boolean),
@@ -189,6 +198,7 @@ export const projectContracts = {
 	},
 	"project.staff.grant.renew": {
 		mutation: false,
+		replay: "safe",
 		params: args({
 			projectId: ProjectIdString,
 			threadId: ThreadIdString,
@@ -200,6 +210,7 @@ export const projectContracts = {
 	},
 	"project.staff.create": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			repository: Schema.optionalKey(
 				stored({
@@ -447,6 +458,7 @@ export const projectContracts = {
 	},
 	"project.staff.creation": {
 		mutation: false,
+		replay: "safe",
 		params: args({
 			requestId: UuidV7,
 			binding: stored({
@@ -465,21 +477,25 @@ export const projectContracts = {
 	},
 	"project.staff.grant.install": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ requestId: NonEmptyText, binding: StaffBinding }),
 		result: stored({ installed: Schema.Boolean }),
 	},
 	"project.staff.grant.observe": {
 		mutation: false,
+		replay: "safe",
 		params: args({ threadId: ThreadIdString, requestId: NonEmptyText }),
 		result: stored({ installed: Schema.Boolean }),
 	},
 	"project.list": {
 		mutation: false,
+		replay: "safe",
 		params: args({}),
 		result: stored({ projects: Schema.Array(HostProjectRecord) }),
 	},
 	"project.create": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			name: NonEmptyText,
 			projectId: Schema.optionalKey(ProjectIdString),
@@ -490,6 +506,7 @@ export const projectContracts = {
 	},
 	"project.get": {
 		mutation: false,
+		replay: "safe",
 		params: args({ projectId: ProjectIdString }),
 		result: stored({
 			project: HostProjectRecord,
@@ -498,6 +515,7 @@ export const projectContracts = {
 	},
 	"project.wake": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ projectId: ProjectIdString, payload: Schema.optionalKey(Schema.Json) }),
 		result: stored({
 			projectId: ProjectIdString,
@@ -507,6 +525,7 @@ export const projectContracts = {
 	},
 	"chief.status": {
 		mutation: false,
+		replay: "safe",
 		params: args({ accountId: Schema.optionalKey(AccountIdString) }),
 		result: stored({
 			hostId: HostIdString,
@@ -518,16 +537,19 @@ export const projectContracts = {
 	},
 	"chief.halt": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ reason: Schema.optionalKey(NonEmptyText) }),
 		result: stored({ halted: Schema.Literal(true), threadIds: Schema.Array(ThreadRefString) }),
 	},
 	"chief.resume": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({}),
 		result: stored({ halted: Schema.Literal(false), threadIds: Schema.Array(ThreadRefString) }),
 	},
 	"mission.network.configure": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		directLocalOnly: true,
 		params: args({
 			projectId: NonEmptyText,

@@ -42,6 +42,7 @@ import {
 	WEB_SHARE_SIGN_IN_ROUTE,
 } from "../worker/share-target.ts";
 import type { BuildWebAppResult } from "./build.ts";
+import { createOwnerRoomDeltaHandler } from "./owner-room-delta.ts";
 import { roomExport } from "./room-export.ts";
 import { roomHistoryText } from "./room-history-text.ts";
 import { isFinalRefusal, roomHops } from "./room-hops.ts";
@@ -533,6 +534,7 @@ export async function serveOwnerRoom(options: OwnerRoomOptions): Promise<{
 			return timingSafeEqual(expected, chunk);
 		};
 		const directoryFeed = roomThreads({ session, scope: sessionScope, hub: threadsWakeHub, call });
+		const delta = createOwnerRoomDeltaHandler({ session, threadId, sessionScope, headers, json });
 		const roomTerminals = new Set<string>();
 		const activeTerminalStreams = new Map<
 			string,
@@ -1767,13 +1769,10 @@ export async function serveOwnerRoom(options: OwnerRoomOptions): Promise<{
 					return json({}, 403);
 				const url = new URL(req.url);
 				const route = `${req.method} ${url.pathname}`;
-				if (route === "GET /room-worker.js")
-					return new Response(
-						`const HUDSON_OWNER_SHELL=${JSON.stringify(shellConfig)};\n${shellWorker}`,
-						{
-							headers: workerHeaders,
-						},
-					);
+				if (route === "GET /room-worker.js") {
+					const body = `const HUDSON_OWNER_SHELL=${JSON.stringify(shellConfig)};\n${shellWorker}`;
+					return new Response(body, { headers: workerHeaders });
+				}
 				if (url.searchParams.has("roomBinding") && url.searchParams.get("roomBinding") !== app.id)
 					return json({ error: "This link belongs to a different room." }, 403);
 				if (
@@ -1786,12 +1785,11 @@ export async function serveOwnerRoom(options: OwnerRoomOptions): Promise<{
 				if (isShareTargetRequest(req, url.origin)) {
 					const response = await receiveWebShareTarget(req, url.origin);
 					const location = response.headers.get("location");
-					if (response.status === 303 && location) {
-						const destination = new URL(location, url.origin);
-						if (destination.pathname === WEB_CHIEF_ROUTE && !routes.includes(WEB_CHIEF_ROUTE)) {
-							destination.pathname = routes[0] ?? path;
-							return Response.redirect(destination.href, 303);
-						}
+					const destination =
+						response.status === 303 && location ? new URL(location, url.origin) : null;
+					if (destination?.pathname === WEB_CHIEF_ROUTE && !routes.includes(WEB_CHIEF_ROUTE)) {
+						destination.pathname = routes[0] ?? path;
+						return Response.redirect(destination.href, 303);
 					}
 					return response;
 				}
@@ -1828,14 +1826,13 @@ export async function serveOwnerRoom(options: OwnerRoomOptions): Promise<{
 				const isPublic = req.headers.get("x-hudson-room-public") === "1";
 				if (route === "POST /room/submit") return submit(req);
 				if (route === "GET /room/events") return events(req, url, isPublic);
+				if (route === "GET /room/delta") return delta.handle(req, url);
 				if (route === "POST /room/mutate") return mutate(req);
 				if (route === "POST /room/query") return query(req);
-				if (route === "POST /room/secret") {
-					if (isPublic) {
-						return json({ error: "Tool secrets can only be saved from the host computer." }, 403);
-					}
-					return toolSecret(req);
-				}
+				if (route === "POST /room/secret")
+					return isPublic
+						? json({ error: "Tool secrets can only be saved from the host computer." }, 403)
+						: toolSecret(req);
 				if (route === "GET /room/project") return projectFeed(url);
 				if (route === "GET /room/push" || route === "POST /room/push") {
 					if (isPublic && !seat) {
@@ -1866,12 +1863,10 @@ export async function serveOwnerRoom(options: OwnerRoomOptions): Promise<{
 						return json({ error: "Push is unavailable." }, 503);
 					}
 				}
-				if (route === "POST /room/blob") {
-					if (isPublic && !seat) {
-						return json({ error: "Uploads are unavailable here." }, 403);
-					}
-					return blob(req, url);
-				}
+				if (route === "POST /room/blob")
+					return isPublic && !seat
+						? json({ error: "Uploads are unavailable here." }, 403)
+						: blob(req, url);
 				if (route === "GET /room/blob") return readBlob(url);
 				if (route === "GET /room/file") return readWorkspaceFile(req, url);
 				if (route === "GET /room/queue" || route === "POST /room/queue") return queueRoute(req);
@@ -1987,6 +1982,7 @@ export async function serveOwnerRoom(options: OwnerRoomOptions): Promise<{
 			bridgePort: Number(backend.url.port),
 			close: () => {
 				if (unregister) unregister();
+				delta.close();
 				hops.close();
 				previews.clear();
 				closeTerminalStreams();

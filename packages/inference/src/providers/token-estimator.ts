@@ -1,13 +1,52 @@
 import { sha256Hex } from "@hudson/protocol/canonical";
+import type { InferenceMessage } from "../types.ts";
 import { textEncoder } from "./common.ts";
 
 export const BYTES_PER_ESTIMATED_TOKEN = 4;
+
+const ENCRYPTED_REASONING_OVERHEAD_BYTES = 650;
+
+export const HIGH_DETAIL_IMAGE_ESTIMATED_TOKENS = 4_096;
 
 export const MIN_CALIBRATION_RATIO = 1.0;
 
 export const MAX_CALIBRATION_RATIO = 2.5;
 
 export const TOKEN_ESTIMATOR_GROUP_SIZE = 32;
+
+export function estimateEncryptedReasoningTokens(encodedLength: number): number {
+	if (!Number.isFinite(encodedLength) || encodedLength <= 0) return 0;
+	const decodedBytes = Math.floor((encodedLength * 3) / 4);
+	return Math.ceil(
+		Math.max(0, decodedBytes - ENCRYPTED_REASONING_OVERHEAD_BYTES) / BYTES_PER_ESTIMATED_TOKEN,
+	);
+}
+
+export function estimatePastEncryptedReasoningTokens(
+	messages: readonly InferenceMessage[],
+	options?: { readonly reasoningIncluded?: boolean },
+): number {
+	if (options?.reasoningIncluded) return 0;
+	let lastUserIndex = -1;
+	for (let i = messages.length - 1; i >= 0; i--) {
+		if (messages[i]?.role === "user") {
+			lastUserIndex = i;
+			break;
+		}
+	}
+	if (lastUserIndex <= 0) return 0;
+	let total = 0;
+	for (let i = 0; i < lastUserIndex; i++) {
+		const msg = messages[i];
+		if (!msg || typeof msg.content === "string") continue;
+		for (const part of msg.content) {
+			if (part.type === "reasoning" && part.encryptedContent !== undefined) {
+				total += estimateEncryptedReasoningTokens(part.encryptedContent.length);
+			}
+		}
+	}
+	return total;
+}
 
 export interface TokenEstimateFrame {
 	readonly model: string;

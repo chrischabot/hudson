@@ -2,8 +2,14 @@ import type { ToolPortHandler } from "@hudson/agent/tools";
 import { ToolExecutionError } from "@hudson/agent/types";
 import { makePolicyEffectService, type PolicyEffectService } from "@hudson/policy/effect";
 import type { GuardJudgeService } from "@hudson/policy/guard";
+import type { SandboxRuntimeSessionService } from "@hudson/policy/sandbox-apply";
 import type { PolicySnapshot } from "@hudson/policy/snapshot";
-import type { ActionDescriptor, GuardPattern, PolicySnapshotData } from "@hudson/policy/types";
+import type {
+	ActionDescriptor,
+	GuardPattern,
+	PolicySnapshotData,
+	ShellEnvironment,
+} from "@hudson/policy/types";
 import { canonicalJson } from "@hudson/protocol/canonical";
 import { resolutionApproves } from "@hudson/protocol/shapes";
 import type { CommandJournalServiceContract } from "@hudson/runner/commands";
@@ -36,6 +42,9 @@ interface RunnerPolicyInput {
 	readonly workspace: string;
 	readonly home: string;
 	readonly hudsonHome: string;
+	readonly temp?: string;
+	readonly caches?: readonly string[];
+	readonly sandboxSession?: SandboxRuntimeSessionService;
 	readonly connected: () => boolean;
 	readonly ask: (
 		method: string,
@@ -45,6 +54,8 @@ interface RunnerPolicyInput {
 	readonly runOf: (taskId: number) => Effect.Effect<number | undefined>;
 	readonly journal: ThreadJournalService;
 }
+
+const OS_PROBE_CACHE_MS = 30_000;
 
 interface PolicyNote {
 	readonly outcome: "done" | "never" | "held" | "denied_by_rule";
@@ -190,18 +201,62 @@ export const makeRunnerPolicy = (input: RunnerPolicyInput) => {
 		return judge;
 	});
 
-	const environment = (level: string) => ({
-		cwd: input.workspace,
-		workspace: input.workspace,
-		home: input.home,
-		hudsonHome: input.hudsonHome,
-		temp: input.workspace,
-		caches: [],
-		mounts: [],
-		systemDevices: [],
-		host: "owner" as const,
-		access: level as "workspace",
-	});
+	let cachedOsProbe:
+		| {
+				readonly atMs: number;
+				readonly mounts: readonly string[];
+				readonly devices: readonly string[];
+		  }
+		| undefined;
+
+	const environment = (level: string, command = ""): Effect.Effect<ShellEnvironment> =>
+		Effect.gen(function* () {
+			const tempDir = input.temp ?? input.workspace;
+			const nowMs = yield* Clock.currentTimeMillis;
+			const [[, , { probeOsMountsAndDevices, probeCommandRealPaths }], startedProcesses] =
+				yield* Effect.all([
+					modules,
+					input.journal
+						.read((tx) => {
+							const pids = new Set<string>();
+							for (const row of tx.all<{ readonly detail_json: string }>(
+								"SELECT e.detail_json FROM thread_events e JOIN thread_commands c ON json_extract(e.detail_json, '$.cmdId') = c.cmd_id WHERE e.kind = 'command_running' AND c.state IN ('admitted', 'running')",
+							)) {
+								try {
+									const p = (JSON.parse(row.detail_json) as { readonly pid?: unknown }).pid;
+									if (typeof p === "number" && Number.isSafeInteger(p)) pids.add(String(p));
+								} catch {}
+							}
+							return pids;
+						})
+						.pipe(Effect.orElseSucceed((): ReadonlySet<string> => new Set())),
+				]);
+			if (!cachedOsProbe || nowMs - cachedOsProbe.atMs >= OS_PROBE_CACHE_MS) {
+				cachedOsProbe = { atMs: nowMs, ...probeOsMountsAndDevices() };
+			}
+			const { realPaths, directories } = probeCommandRealPaths(
+				[input.workspace, tempDir, input.home, input.hudsonHome],
+				input.workspace,
+				input.home,
+				command,
+			);
+			return {
+				cwd: input.workspace,
+				workspace: input.workspace,
+				home: input.home,
+				hudsonHome: input.hudsonHome,
+				temp: tempDir,
+				caches: input.caches ?? [],
+				mounts: cachedOsProbe.mounts,
+				systemDevices: cachedOsProbe.devices,
+				host: "owner" as const,
+				access: level as ShellEnvironment["access"],
+				startedProcesses,
+				directories,
+				realPaths,
+				platform: process.platform,
+			};
+		});
 
 	const park = (
 		hook: HookBeforeToolInput,
@@ -265,13 +320,15 @@ export const makeRunnerPolicy = (input: RunnerPolicyInput) => {
 				return { action: "deny", reason: "The account is halted." };
 			const [{ evaluatePreflightFast }] = yield* modules;
 			const command = toolShellCommand(input.workspace, hook);
+			const shellEnv =
+				command !== undefined ? yield* environment(snap.access.setting.level, command) : undefined;
 			const target = evaluatePreflightFast(snap, {
 				tool: hook.toolName,
 				args: hook.args,
-				...(command !== undefined
+				...(command !== undefined && shellEnv !== undefined
 					? {
 							source: { kind: "shell" as const },
-							shell: { source: command, environment: environment(snap.access.setting.level) },
+							shell: { source: command, environment: shellEnv },
 						}
 					: { source: { kind: "tool" as const } }),
 			});
@@ -432,6 +489,11 @@ export const makeRunnerPolicy = (input: RunnerPolicyInput) => {
 				return yield* Effect.fail("The access policy could not be loaded from the host.");
 			const profile = loaded.value.sandbox;
 			if (profile === null) return undefined;
+			if (input.sandboxSession !== undefined) {
+				return yield* input.sandboxSession
+					.wrapCommand(profile, command, cwd)
+					.pipe(Effect.mapError((error) => error.message));
+			}
 			const [, , { sandboxCommandArgv }] = yield* modules;
 			return yield* sandboxCommandArgv(profile, command, cwd).pipe(
 				Effect.mapError((error) => error.message),

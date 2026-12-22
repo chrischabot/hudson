@@ -148,16 +148,19 @@ const AccessSettingView = stored({
 export const policyContracts = {
 	"policy.settings.get": {
 		mutation: false,
+		replay: "safe",
 		params: args({}),
 		result: stored({ settings: Schema.NullOr(AccountSettings) }),
 	},
 	"policy.settings.put": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ settings: AccountSettings }),
 		result: stored({ rev: NonNegInt }),
 	},
 	"rules.list": {
 		mutation: false,
+		replay: "safe",
 		params: args({ scope: Schema.optionalKey(RuleScope) }),
 		result: stored({
 			rules: Schema.Array(OwnerRule),
@@ -169,16 +172,19 @@ export const policyContracts = {
 	},
 	"rules.set": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ rule: OwnerRule }),
 		result: stored({ rev: NonNegInt }),
 	},
 	"rules.remove": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ id: OwnerRuleIdString }),
 		result: stored({ rev: NonNegInt }),
 	},
 	"preauth.list": {
 		mutation: false,
+		replay: "safe",
 		params: args({ scope: Schema.optionalKey(RuleScope) }),
 		result: stored({
 			preauths: Schema.Array(PreauthorisationEntry),
@@ -199,6 +205,7 @@ export const policyContracts = {
 	},
 	"preauth.set": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: Schema.Union([
 			args({ preauth: PreauthorisationEntry }),
 			args({
@@ -214,11 +221,13 @@ export const policyContracts = {
 	},
 	"preauth.remove": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ id: PreauthorisationIdString }),
 		result: stored({ rev: NonNegInt }),
 	},
 	"preauth.hireNotices": {
 		mutation: false,
+		replay: "safe",
 		params: args({}),
 		result: stored({
 			notices: Schema.Array(
@@ -235,6 +244,7 @@ export const policyContracts = {
 	},
 	"caps.list": {
 		mutation: false,
+		replay: "safe",
 		params: args({
 			scope: Schema.optionalKey(
 				stored({ kind: Schema.String, ref: Schema.optionalKey(Schema.String) }),
@@ -257,6 +267,7 @@ export const policyContracts = {
 	},
 	"caps.set": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: Schema.Union([
 			args({
 				id: StopBudgetIdString,
@@ -280,6 +291,7 @@ export const policyContracts = {
 	},
 	"access.get": {
 		mutation: false,
+		replay: "safe",
 		params: Schema.Union([ThreadParams, args({ scope: MemoryScope })]),
 		result: stored({
 			setting: AccessSettingView,
@@ -290,6 +302,7 @@ export const policyContracts = {
 	},
 	"access.set": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: Schema.Union([
 			args({
 				threadId: ThreadIdString,
@@ -325,6 +338,7 @@ export const policyContracts = {
 	},
 	"control.stop": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: ThreadParams,
 		result: stored({
 			applied: Schema.Boolean,
@@ -346,11 +360,13 @@ export const policyContracts = {
 	},
 	"control.undo": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ threadId: ThreadIdString, runId: NonEmptyText, recordId: NonEmptyText }),
 		result: stored({ applied: Schema.Boolean }),
 	},
 	"control.pause": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			scope: Schema.Literals(["thread", "staff", "agent", "project", "host", "account"]),
 			target: Schema.String,
@@ -360,6 +376,7 @@ export const policyContracts = {
 	},
 	"control.resume": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			scope: Schema.Union([
 				Schema.Literals(["thread", "staff", "agent", "project", "host", "account"]),
@@ -371,6 +388,7 @@ export const policyContracts = {
 	},
 	"control.halt": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ scope: Schema.Literals(["host", "account"]), set: Schema.Boolean }),
 		result: Schema.Union([
 			stored({ applied: Schema.Boolean }),
@@ -384,6 +402,7 @@ export const policyContracts = {
 	},
 	"guard.stats": {
 		mutation: false,
+		replay: "safe",
 		params: args({
 			from: Schema.optionalKey(IsoDateTime),
 			to: Schema.optionalKey(IsoDateTime),

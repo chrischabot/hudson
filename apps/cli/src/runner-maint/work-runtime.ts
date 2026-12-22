@@ -1,9 +1,10 @@
 import { channel } from "node:diagnostics_channel";
-import { chmodSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { assertNoAmbientApiKey } from "@hudson/inference/types";
+import { sha256Hex } from "@hudson/protocol/canonical";
 import { PromptSourceMask } from "@hudson/protocol/executive";
 import { defaultModelSlugForHarness } from "@hudson/protocol/harness-models";
 import { HostId, InferenceProfileId, ThreadId } from "@hudson/protocol/ids";
@@ -12,6 +13,7 @@ import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
+import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import { resolveCliVersion } from "../arguments.ts";
@@ -22,7 +24,13 @@ import { type CodeModeHost, codeModeSection, makeCodeModeExec } from "../runner-
 import { makeEventTools } from "../runner-events.ts";
 import { makeNotifyTool } from "../runner-notify.ts";
 import { reattachCommand, toolsRouteCommand } from "../runner-ports/commands.ts";
-import { helperCommandEnv } from "../runner-ports/helper.ts";
+import {
+	configureHelperMount,
+	createHelperBearerToken,
+	deriveCredentialHandleId,
+	ensureVerifiedPrivateDirSync,
+	helperCommandEnv,
+} from "../runner-ports/helper.ts";
 import { makeRunnerPolicy } from "../runner-ports/policy.ts";
 import { mountRunnerPorts } from "../runner-ports/registry.ts";
 import { settingsTools } from "../runner-ports/settings.ts";
@@ -62,6 +70,27 @@ import { turnAudience } from "./work-foreground.ts";
 import { runWorkEventLoop } from "./work-loop.ts";
 import { buildWorkProvider } from "./work-provider.ts";
 import { connectWorkDaemonSession } from "./work-session.ts";
+
+function createIsolatedThreadTmpdir(hudsonHome: string, threadId: string) {
+	const dir = join(
+		process.platform === "win32" ? tmpdir() : "/tmp",
+		`hudson-${sha256Hex(hudsonHome).slice(0, 8)}`,
+		sha256Hex(threadId).slice(0, 12),
+	);
+	const onUnsafe = (msg: string) => makeTaggedMaintError("incompatible", msg);
+	return Effect.acquireRelease(
+		Effect.try({
+			try: () => {
+				ensureVerifiedPrivateDirSync(join(dir, ".."), onUnsafe);
+				ensureVerifiedPrivateDirSync(dir, onUnsafe);
+				return dir;
+			},
+			catch: (e) =>
+				e instanceof Error && "code" in e ? e : onUnsafe("Thread temporary directory unavailable"),
+		}),
+		(tmpPath) => Effect.sync(() => rmSync(tmpPath, { recursive: true, force: true })),
+	);
+}
 
 export async function executeNativeWork(
 	threadId: ThreadId,
@@ -138,13 +167,14 @@ export async function executeNativeWork(
 					fields.profileId &&
 					meta.inference_profile_id &&
 					fields.profileId !== meta.inference_profile_id
-				)
+				) {
 					return yield* Effect.fail(
 						makeTaggedMaintError(
 							"incompatible",
 							"Runner inference profile does not match the journal binding",
 						),
 					);
+				}
 				const profileId =
 					fields.profileId ??
 					(Schema.is(InferenceProfileId)(meta.inference_profile_id)
@@ -218,31 +248,20 @@ export async function executeNativeWork(
 							route: replayPath ? "replay" : fields.inferenceBaseURL ? "loopback" : "siwc",
 						})
 					: undefined;
+				const hudsonHome = env.HUDSON_HOME ?? join(homedir(), ".hudson");
+				const threadTmpDir = yield* createIsolatedThreadTmpdir(hudsonHome, threadId);
 				const workspace = fields.agent?.scratch ?? join(record.threadDir, "workspace");
-				const policy = makeRunnerPolicy({
-					threadId,
-					workspace,
-					home: homedir(),
-					hudsonHome: env.HUDSON_HOME ?? join(homedir(), ".hudson"),
-					connected: () => state.session !== undefined,
-					ask,
-					notify: (method, params) =>
-						state.session ? state.session.notify(method, params).pipe(Effect.ignore) : Effect.void,
-					runOf: (taskId) =>
-						journal
-							.read((tx) => {
-								const task = tx.getTask(taskId);
-								return task?.owner_task_id ?? task?.id;
-							})
-							.pipe(Effect.orElseSucceed(() => undefined)),
-					journal,
-				});
 				const [
 					{ makeCommandJournalService },
 					{ makeBlobStore },
 					{ createRedactor, Redactor },
 					runnerTypes,
 					{ makeDiagnosticLog },
+					{ makeSandboxRuntimeSession },
+					{ buildLiveNativeWorkLoaderDeps },
+					{ SkillRevisionStore },
+					{ StandingMemoryCache },
+					{ openSqliteDatabase },
 				] = yield* Effect.promise(() =>
 					Promise.all([
 						import("@hudson/runner/commands"),
@@ -250,11 +269,48 @@ export async function executeNativeWork(
 						import("@hudson/telemetry/redact"),
 						import("@hudson/runner/types"),
 						import("@hudson/telemetry/log"),
+						import("@hudson/policy/sandbox-apply"),
+						import("@hudson/runner"),
+						import("@hudson/agent/skills"),
+						import("@hudson/host/policy-host"),
+						import("@hudson/store/sqlite"),
 					]),
 				);
+				const sandboxSession = yield* makeSandboxRuntimeSession;
+				const policy = makeRunnerPolicy({
+					threadId,
+					workspace,
+					home: homedir(),
+					hudsonHome,
+					temp: threadTmpDir,
+					sandboxSession,
+					connected: () => state.session !== undefined,
+					ask,
+					notify: (method, params) =>
+						state.session ? state.session.notify(method, params).pipe(Effect.ignore) : Effect.void,
+					runOf: (taskId) =>
+						journal
+							.read((tx) => tx.getTask(taskId)?.owner_task_id ?? tx.getTask(taskId)?.id)
+							.pipe(Effect.orElseSucceed(() => undefined)),
+					journal,
+				});
+				const runnerScope = yield* Effect.scope;
 				const redactor = createRedactor();
+				const helperToken = createHelperBearerToken();
+				configureHelperMount(runnerScope, { token: helperToken, redactor });
+				for (const [label, secret] of [
+					["spawn", spawnSecret],
+					["tools-route", fields.toolsRoute?.token],
+					["helper", helperToken],
+				] as const) {
+					if (secret) {
+						yield* redactor
+							.register(deriveCredentialHandleId(label, secret), Redacted.make(secret))
+							.pipe(Effect.ignore);
+					}
+				}
 				const runnerLog = yield* makeDiagnosticLog<RunnerLogMessage>({
-					home: env.HUDSON_HOME ?? join(homedir(), ".hudson"),
+					home: hudsonHome,
 					threadDirectory: record.threadDir,
 					host: Schema.decodeUnknownSync(HostId)(record.hostId),
 					source: { src: "runner", thread: Schema.decodeUnknownSync(ThreadId)(threadId) },
@@ -264,7 +320,7 @@ export async function executeNativeWork(
 					threadId,
 					journal,
 					session: () => state.session,
-					scope: yield* Effect.scope,
+					scope: runnerScope,
 					...(Option.isSome(runnerLog) ? { log: runnerLog.value } : {}),
 				});
 				if (Option.isSome(runnerLog)) {
@@ -283,11 +339,13 @@ export async function executeNativeWork(
 					spillThresholdBytes: 0,
 					redactor: {
 						thread: (text) => redactor.thread(text),
-						threadStream: redactor.threadByteStream,
+						threadStream: redactor.diagnosticByteStream,
+						snapshotSecrets: redactor.snapshotSecrets,
+						onSecretsChanged: redactor.onSecretsChanged,
 					},
-					spillBlob: ({ cmdId, bytes, mediaType }) =>
+					spillBlob: ({ cmdId, bytes, mediaType, sourcePath, source }) =>
 						blobs
-							.retainCommandOutput({ cmdId, source: bytes, mediaType })
+							.retainCommandOutput({ cmdId, source: sourcePath ?? source ?? bytes, mediaType })
 							.pipe(
 								Effect.mapError(
 									(error) =>
@@ -304,8 +362,10 @@ export async function executeNativeWork(
 				);
 				const commandEnv = {
 					...inheritedEnv,
-					...helperCommandEnv(socketPath, threadId, inheritedEnv),
+					...helperCommandEnv(socketPath, threadId, inheritedEnv, helperToken),
+					TMPDIR: threadTmpDir,
 				};
+				const runtimeEnv = { ...env, TMPDIR: threadTmpDir };
 				yield* Effect.tryPromise({
 					try: () => mkdir(workspace, { recursive: true, mode: 0o700 }),
 					catch: () => makeTaggedMaintError("incompatible", "Thread workspace unavailable"),
@@ -408,23 +468,18 @@ export async function executeNativeWork(
 								workspace,
 								model: fields.model,
 								...(fields.harnessProfileId ? { harnessProfileId: fields.harnessProfileId } : {}),
-								...(fields.agent
+								...(fields.agent ? { agent: fields.agent } : {}),
+								...(fields.agent?.scratch
 									? {
-											agent: fields.agent,
-											...(fields.agent.scratch
-												? {
-														mission: {
-															tools: missionWorkerTools({
-																reviewer: scopedRole === "reviewer",
-																journal,
-																returns: executive.executiveReadTools(readTool),
-																coordinate: applyCoordination,
-															}),
-															current: () =>
-																liveMount().pipe(Effect.map((mount) => !mount.turnHeld)),
-														},
-													}
-												: {}),
+											mission: {
+												tools: missionWorkerTools({
+													reviewer: scopedRole === "reviewer",
+													journal,
+													returns: executive.executiveReadTools(readTool),
+													coordinate: applyCoordination,
+												}),
+												current: () => liveMount().pipe(Effect.map((m) => !m.turnHeld)),
+											},
 										}
 									: {}),
 								inference: {
@@ -445,6 +500,48 @@ export async function executeNativeWork(
 						: undefined;
 				let codeModeHost: CodeModeHost | undefined;
 				const promptCodeMode = yield* codeModeSection();
+				const projectDbPath = meta.project_id
+					? join(hudsonHome, "projects", meta.project_id, "project.sqlite")
+					: undefined;
+				const standingMemoryConn =
+					projectDbPath && existsSync(projectDbPath)
+						? yield* openSqliteDatabase(projectDbPath, "service", { create: false }).pipe(
+								Effect.option,
+							)
+						: Option.none();
+				const liveLoaderDeps = yield* buildLiveNativeWorkLoaderDeps({
+					cwd: workspace,
+					userHome: homedir(),
+					hudsonHome,
+					skillStore: new SkillRevisionStore(join(hudsonHome, "skills")),
+					confineWorkspace: !fields.toolsRoute,
+					readOnly: false,
+					...(Option.isSome(standingMemoryConn) && meta.project_id
+						? {
+								standingMemory: {
+									cache: new StandingMemoryCache(),
+									connection: standingMemoryConn.value,
+									scope: meta.project_id,
+								},
+							}
+						: {}),
+				}).pipe(Effect.option);
+				const sessionCall = (method: string, params: Record<string, unknown>) =>
+					state.session
+						? state.session.call(method, params).pipe(Effect.map((reply) => reply.header.result))
+						: Effect.fail({ message: "The host is offline." });
+				const loaderPromptProps = Option.isSome(liveLoaderDeps)
+					? (() => {
+							const {
+								contextState: _cs,
+								instructionsFileText: _it,
+								scratchpadText: _st,
+								invalidSkills: _is,
+								...rest
+							} = liveLoaderDeps.value;
+							return { userHome: homedir(), ...rest };
+						})()
+					: {};
 				const boot = yield* dispatchRunnerBoot(
 					{
 						...fields,
@@ -481,12 +578,13 @@ export async function executeNativeWork(
 						model,
 					},
 					{
-						env,
+						env: runtimeEnv,
 						openJournal: () => Effect.succeed(journal),
 						...(external && externalOptions
 							? { loadExternalWork: external.supervisedExternalLoader(externalOptions) }
 							: {}),
 						loadNativeWork: createDefaultNativeWorkLoader({
+							...loaderPromptProps,
 							...(fields.companion ? { promptRole: { text: COMPANION_ROLE } } : {}),
 							principalRole: fields.companion
 								? "helper:companion"
@@ -531,51 +629,14 @@ export async function executeNativeWork(
 								...timers.tools,
 								makeNotifyTool({ threadId, journal, ask }),
 								makeProblemReportTool({ threadId, journal }),
-								makeSendFilesTool({
-									threadId,
-									journal,
-									blobs,
-									call: (method, params) =>
-										state.session
-											? state.session
-													.call(method, params)
-													.pipe(Effect.map((reply) => reply.header.result))
-											: Effect.fail({ message: "The host is offline." }),
-								}),
+								makeSendFilesTool({ threadId, journal, blobs, call: sessionCall }),
 								...makeSkillAuthoringTools(portContext),
-								...makeSpaceTools({
-									threadId,
-									journal,
-									call: (method, params) =>
-										state.session
-											? state.session
-													.call(method, params)
-													.pipe(Effect.map((reply) => reply.header.result))
-											: Effect.fail({ message: "The host is offline." }),
-								}),
+								...makeSpaceTools({ threadId, journal, call: sessionCall }),
 								...(fields.companion
-									? makeStudioTools({
-											threadId,
-											journal,
-											call: (method, params) =>
-												state.session
-													? state.session
-															.call(method, params)
-															.pipe(Effect.map((reply) => reply.header.result))
-													: Effect.fail({ message: "The host is offline." }),
-										})
+									? makeStudioTools({ threadId, journal, call: sessionCall })
 									: []),
 								...(meta.kind === "project" || meta.kind === "chief"
-									? makeEventTools({
-											threadId,
-											journal,
-											call: (method, params) =>
-												state.session
-													? state.session
-															.call(method, params)
-															.pipe(Effect.map((reply) => reply.header.result))
-													: Effect.fail({ message: "The host is offline." }),
-										})
+									? makeEventTools({ threadId, journal, call: sessionCall })
 									: []),
 								...(yield* settingsTools(toolPorts)),
 								...(fields.helperShape === "browser"
@@ -595,9 +656,9 @@ export async function executeNativeWork(
 											() => import("@hudson/agent/tools"),
 										)).createLocalHistoryReadTools(toolPorts)),
 							],
-							recoverKeyedEffect: ({ toolName, taskId, callId, args }) => {
-								if (toolName === "candidate_filter")
-									return Effect.gen(function* () {
+							recoverKeyedEffect: ({ toolName, taskId, callId, args }) =>
+								Effect.gen(function* () {
+									if (toolName === "candidate_filter") {
 										const mount = yield* liveMount();
 										if (mount.turnHeld || !mount.names.includes(toolName))
 											return "unknown" as const;
@@ -607,21 +668,19 @@ export async function executeNativeWork(
 											{ taskId, callId },
 										);
 										return { status: "settled" as const, result };
-									});
-								return KEYED_EFFECT_TOOLS.includes(toolName)
-									? applyCoordination(
+									}
+									if (KEYED_EFFECT_TOOLS.includes(toolName)) {
+										const result = yield* applyCoordination(
 											toolName,
 											toolName === "mission_artifact_publish" ? { recoverPublication: true } : args,
 											{ taskId, callId },
-										).pipe(
-											Effect.map((result) =>
-												result.structured.unsent === true
-													? ("unsent" as const)
-													: { status: "settled" as const, result },
-											),
-										)
-									: Effect.succeed("unknown" as const);
-							},
+										);
+										return result.structured.unsent === true
+											? ("unsent" as const)
+											: { status: "settled" as const, result };
+									}
+									return "unknown" as const;
+								}),
 							toolPorts,
 							reattachTool: (input) => reattachCommand(commands, input),
 							redact: (text) => redactor.thread(text),
@@ -631,15 +690,14 @@ export async function executeNativeWork(
 									Effect.mapError((error) => deny("result", error.message, "failed")),
 								),
 							provider: watchCacheBreaks(provider, journal),
-							env,
+							env: runtimeEnv,
 							release: version,
 							hooks: [
 								policy.hooks,
 								runnerTelemetry.hooks,
 								{
 									afterResponse: () => invalidateAssignedMount,
-									afterTool: (hookInput) =>
-										invalidateAssignedMount.pipe(Effect.as(hookInput.result)),
+									afterTool: (hi) => invalidateAssignedMount.pipe(Effect.as(hi.result)),
 									afterTools: () => invalidateAssignedMount.pipe(Effect.as({})),
 									afterRun: () => invalidateAssignedMount,
 								},
@@ -654,12 +712,7 @@ export async function executeNativeWork(
 									provider,
 								}),
 								...(phaseEvents.hasSubscribers
-									? [
-											{
-												onCrashCut: (stage: string) =>
-													Effect.sync(() => phaseEvents.publish(stage)),
-											},
-										]
+									? [{ onCrashCut: (s: string) => Effect.sync(() => phaseEvents.publish(s)) }]
 									: []),
 							],
 						}),

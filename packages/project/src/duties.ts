@@ -1,5 +1,11 @@
+import { canonicalJson } from "@hudson/protocol/canonical";
 import type { SqliteSyncTx } from "@hudson/store/sqlite";
 import { RefusalSignal } from "./refusals.ts";
+import {
+	evaluateWeeklyReviewLadder,
+	recordSeatWeeklyReviewSync,
+	type WeeklyReviewAction,
+} from "./staff.ts";
 
 const DUTY_DEFER_MS = 5 * 60_000;
 const DUTY_MAX_RUNG = 3;
@@ -259,4 +265,106 @@ export function completeDutyRunSync(
 	const updated = tx.get<DutyRunRow>("SELECT * FROM duty_runs WHERE id = ?", input.runId);
 	if (!updated) throw new Error(`Duty run ${input.runId} missing after update`);
 	return updated;
+}
+
+interface DueDutyAdvanceResult {
+	readonly runId: string;
+	readonly dutyId: string;
+	readonly seatId: string;
+	readonly action: DutyEscalationOutcome["action"];
+	readonly weeklyAction: WeeklyReviewAction | null;
+}
+
+export function advanceDueDutyRunsSync(
+	tx: SqliteSyncTx,
+	nowMs: number,
+	targetId = "project",
+): readonly DueDutyAdvanceResult[] {
+	const hasDutyRuns =
+		tx.get<{ readonly ok: number }>(
+			"SELECT 1 AS ok FROM sqlite_schema WHERE type = 'table' AND name = 'duty_runs'",
+		) !== undefined;
+	if (!hasDutyRuns) return [];
+	const dueRuns = tx.all<{ readonly id: string; readonly duty_id: string }>(
+		`SELECT id, duty_id FROM duty_runs
+		 WHERE state = 'open' AND deadline_at <= ? AND (deferred_until IS NULL OR deferred_until <= ?)
+		 ORDER BY deadline_at ASC, id ASC LIMIT 16`,
+		nowMs,
+		nowMs,
+	);
+	if (dueRuns.length === 0) return [];
+	const hasWakeItems =
+		tx.get<{ readonly ok: number }>(
+			"SELECT 1 AS ok FROM sqlite_schema WHERE type = 'table' AND name = 'wake_items'",
+		) !== undefined;
+	const results: DueDutyAdvanceResult[] = [];
+	for (const candidate of dueRuns) {
+		const outcome = advanceDutyRungSync(tx, candidate.id, nowMs);
+		if (outcome.action === "none" || outcome.action === "deferred") continue;
+		const duty = tx.get<DutyRow>("SELECT * FROM duties WHERE id = ?", candidate.duty_id);
+		if (!duty) continue;
+		let weeklyAction: WeeklyReviewAction | null = null;
+		if (outcome.action === "wake_manager_rung_3") {
+			const escalatedCount =
+				tx.get<{ readonly cnt: number }>(
+					`SELECT COUNT(*) AS cnt FROM duty_runs dr
+					 JOIN duties d ON d.id = dr.duty_id
+					 WHERE d.seat_id = ? AND dr.state = 'escalated'`,
+					duty.seat_id,
+				)?.cnt ?? 1;
+			const hasSeats =
+				tx.get<{ readonly ok: number }>(
+					"SELECT 1 AS ok FROM sqlite_schema WHERE type = 'table' AND name = 'staff_seats'",
+				) !== undefined;
+			const hasSeatRow =
+				hasSeats &&
+				tx.get<{ readonly ok: number }>(
+					"SELECT 1 AS ok FROM staff_seats WHERE id = ?",
+					duty.seat_id,
+				) !== undefined;
+			weeklyAction = hasSeatRow
+				? recordSeatWeeklyReviewSync(tx, {
+						seatId: duty.seat_id,
+						consecutivePoorWeeks: escalatedCount,
+						nowMs,
+					}).action
+				: evaluateWeeklyReviewLadder(escalatedCount);
+		}
+		if (hasWakeItems && outcome.action === "wake_manager_rung_3") {
+			const existingSeq = tx.get<{ readonly max_seq: number | null }>(
+				"SELECT MAX(seq) AS max_seq FROM wake_items",
+			)?.max_seq;
+			const nextSeq = (existingSeq ?? 0) + 1;
+			const payload = canonicalJson({
+				kind: "duty_failed",
+				runId: outcome.run.id,
+				dutyId: duty.id,
+				seatId: duty.seat_id,
+				rung: outcome.run.rung,
+				weeklyAction,
+			});
+			const already = tx.get<{ readonly ok: number }>(
+				"SELECT 1 AS ok FROM wake_items WHERE target_id = ? AND kind = 'duty_failed' AND payload_json = ?",
+				targetId,
+				payload,
+			);
+			if (!already) {
+				tx.run(
+					"INSERT INTO wake_items(seq, target_id, kind, urgency, state, batch_id, payload_json, created_at) VALUES(?, ?, 'duty_failed', 'expedite', 'held', NULL, ?, ?)",
+					nextSeq,
+					targetId,
+					payload,
+					nowMs,
+				);
+			}
+		}
+		results.push({
+			runId: outcome.run.id,
+			dutyId: duty.id,
+			seatId: duty.seat_id,
+			action: outcome.action,
+			weeklyAction,
+		});
+	}
+	return results;
 }

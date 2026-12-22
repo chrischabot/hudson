@@ -51,7 +51,7 @@ test("GAP-001: scripts/check.ts rejects Rule 4 comments, unlisted packages, ../v
 	try {
 		mkdirSync(join(tempRoot, "scripts"), { recursive: true });
 		mkdirSync(join(tempRoot, "packages/protocol/src"), { recursive: true });
-		for (const script of ["check.ts", "typecheck.ts"])
+		for (const script of ["check.ts", "check-rules.ts", "typecheck.ts"])
 			writeFileSync(
 				join(tempRoot, "scripts", script),
 				readFileSync(join(REPO_ROOT, "scripts", script), "utf8"),

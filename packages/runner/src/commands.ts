@@ -1,35 +1,23 @@
-import { type ChildProcess, spawn } from "node:child_process";
-import { closeSync, constants as fsConstants, lstatSync, readFileSync, readSync } from "node:fs";
-import { join } from "node:path";
+import type { ChildProcess } from "node:child_process";
+import { closeSync, readSync } from "node:fs";
 import { canonicalJson, sha256Hex } from "@hudson/protocol/canonical";
-import { createSha256, derivedKey, hexEncode } from "@hudson/protocol/crypto";
+import { createSha256, hexEncode } from "@hudson/protocol/crypto";
 import type { ConversationId, HostId } from "@hudson/protocol/ids";
-import { CROCKFORD_ULID } from "@hudson/shared/identity";
 import {
 	DEFAULT_TOOL_OUTPUT_MAX_BYTES,
 	OutputBuffer,
 	type OutputRetain,
 } from "@hudson/shared/output";
 import { awaitAbortSignal } from "@hudson/shared/timing";
-import {
-	FenceSupersededError,
-	type ProcessIdentity,
-	type StorageFailure,
-	StoreError,
-} from "@hudson/store/errors";
-import {
-	atomicPublishSync,
-	ensurePrivateDirectorySync,
-	openPrivateFileSync,
-	readProcessIdentitySync,
-} from "@hudson/store/fs";
+import type { ProcessIdentity } from "@hudson/store/errors";
+import { readProcessIdentitySync } from "@hudson/store/fs";
 import {
 	type CommandState,
 	type JournalOp,
 	ThreadJournal,
 	type ThreadJournalService,
 } from "@hudson/store/journal";
-import type { ByteRedactionStream } from "@hudson/telemetry/redact";
+import type { ByteRedactionStream } from "@hudson/telemetry/redact-stream";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -39,6 +27,38 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Scope from "effect/Scope";
+import {
+	awaitCommandTeeDone,
+	type CommandSpillWriter,
+	createCommandRedactorStream,
+	createCommandSpillWriter,
+	DEFAULT_SPILL_TAIL_BYTES,
+	defaultIsProcessAlive,
+	defaultSignalProcessGroup,
+	defaultVerifyProcessIdentity,
+	deriveCommandId,
+	mapStoreError,
+	openExistingCommandOutputReadFd,
+	parseJsonRecord,
+	readDiskExitReceipt,
+	writeDiskCommandMeta,
+} from "./command-spill.ts";
+
+export { deriveCommandId };
+
+import {
+	attachCommandOutputStreams,
+	awaitExternalPidGrace,
+	awaitReattachedPidExit,
+	inspectStderrWithholding,
+	killExternalGroupWithSigkill,
+	spawnCommandWithPolicy,
+} from "./command-lifecycle.ts";
+import {
+	type DetachedCommandTee,
+	startDetachedCommandTee,
+	type TeeSecretInput,
+} from "./command-tee.ts";
 import { RunnerError } from "./types.ts";
 
 export const DEFAULT_COMMAND_GRACE_MS = 5_000;
@@ -48,9 +68,7 @@ export const DEFAULT_MAX_TTL_MS = 86_400_000;
 export const DEFAULT_COMMAND_SHELL = "/bin/sh";
 export const DEFAULT_SPILL_THRESHOLD_BYTES = 32_768;
 
-const RFC32 = "abcdefghijklmnopqrstuvwxyz234567";
 const textEncoder = new TextEncoder();
-const textDecoder = new TextDecoder("utf-8", { ignoreBOM: true });
 
 export type CommandExecutionMode = "pipe" | "pty";
 
@@ -100,12 +118,16 @@ export interface CommandProcessMetadata {
 export interface CommandRedactor {
 	readonly thread: (text: string) => string;
 	readonly threadStream?: () => ByteRedactionStream;
+	readonly snapshotSecrets?: () => readonly TeeSecretInput[];
+	readonly onSecretsChanged?: (listener: () => void) => () => void;
 }
 
 export interface CommandBlobSpillInput {
 	readonly cmdId: string;
 	readonly bytes: Uint8Array<ArrayBuffer>;
 	readonly mediaType: string;
+	readonly sourcePath?: string;
+	readonly source?: AsyncIterable<Uint8Array>;
 }
 
 export interface CommandBlobSpillResult {
@@ -272,18 +294,19 @@ interface LiveCommandHandle {
 	readonly startedMs: number;
 	readonly deadlineMs: number | null;
 	readonly child?: ChildProcess;
+	readonly tee?: DetachedCommandTee;
 	readonly outputBuffer: OutputBuffer;
 	readonly hasher: ReturnType<typeof createSha256>;
-	readonly rawSpillChunks: Uint8Array[];
-	readonly spillCapBytes: number;
+	readonly spill: CommandSpillWriter;
 	readonly waiters: Set<Deferred.Deferred<void>>;
 	readonly exitDeferred: Deferred.Deferred<{
 		readonly exitCode: number | null;
 		readonly signal: NodeJS.Signals | null;
 	}>;
-	readonly redactorStream?: ByteRedactionStream;
+	readonly redactorStream: ByteRedactionStream;
 	readonly committedWriteKeys: Set<string>;
 	readonly persistedDeferred: Deferred.Deferred<void>;
+	unsubscribeSecrets?: (() => void) | undefined;
 	pid?: number;
 	pgid?: number;
 	processStart?: string;
@@ -296,8 +319,6 @@ interface LiveCommandHandle {
 	stopReason?: CommandStopReason;
 	lastSignal?: "SIGTERM" | "SIGKILL";
 	reconciliationReason?: CommandReconciliationReason;
-	capturedRedactedLog: Uint8Array[];
-	capturedRedactedBytes: number;
 	ttlFiber: Fiber.Fiber<void, never> | undefined;
 	stdinClosed: boolean;
 	finalized: boolean;
@@ -305,130 +326,9 @@ interface LiveCommandHandle {
 	outPosition: number;
 }
 
-export function deriveCommandId(threadId: string, requestId: string): string {
-	const seed = derivedKey("hudson.command.id.v1", threadId, requestId);
-	let out = "cmd_";
-	for (let i = 0; i < seed.length; i++) {
-		const idx = RFC32.indexOf(seed.charAt(i));
-		const mapped = idx < 0 ? 0 : i === 0 ? idx & 7 : idx;
-		out += CROCKFORD_ULID.charAt(mapped);
-	}
-	return out;
-}
-
-function mapStoreError(error: StorageFailure | unknown): RunnerError {
-	if (error instanceof RunnerError) return error;
-	if (error instanceof FenceSupersededError) {
-		return new RunnerError({ code: "fence_lost", message: error.message });
-	}
-	if (error instanceof StoreError) {
-		if (error.code === "aborted") {
-			return new RunnerError({ code: "aborted", message: error.message });
-		}
-		return new RunnerError({ code: "storage_failed", message: error.message });
-	}
-	return new RunnerError({
-		code: "storage_failed",
-		message: error instanceof Error ? error.message : String(error),
-	});
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-function parseJsonRecord(raw: string | null | undefined): Record<string, unknown> | undefined {
-	if (!raw) return undefined;
-	try {
-		const parsed: unknown = JSON.parse(raw);
-		return isPlainRecord(parsed) ? parsed : undefined;
-	} catch {
-		return undefined;
-	}
-}
-
-function isEsrchError(error: unknown): boolean {
-	return (
-		error !== null &&
-		typeof error === "object" &&
-		"code" in error &&
-		(error as { readonly code?: unknown }).code === "ESRCH"
-	);
-}
-
-function defaultVerifyProcessIdentity(pid: number): Effect.Effect<ProcessIdentity | undefined> {
-	return Effect.sync(() => {
-		try {
-			return readProcessIdentitySync(pid);
-		} catch {
-			return undefined;
-		}
-	});
-}
-
-function defaultIsProcessAlive(pid: number): Effect.Effect<boolean> {
-	return Effect.sync(() => {
-		if (!Number.isSafeInteger(pid) || pid <= 1) return false;
-		try {
-			process.kill(pid, 0);
-			return true;
-		} catch (error) {
-			if (isEsrchError(error)) return false;
-			return true;
-		}
-	});
-}
-
-function defaultSignalProcessGroup(
-	pgid: number,
-	signal: "SIGTERM" | "SIGKILL",
-): Effect.Effect<boolean> {
-	return Effect.sync(() => {
-		if (!Number.isSafeInteger(pgid) || pgid <= 1) return false;
-		try {
-			process.kill(-pgid, signal);
-			return true;
-		} catch (error) {
-			if (isEsrchError(error)) return false;
-			try {
-				process.kill(pgid, signal);
-				return true;
-			} catch {
-				return false;
-			}
-		}
-	});
-}
-
-function concatUint8Arrays(
-	chunks: readonly Uint8Array[],
-	totalLength: number,
-): Uint8Array<ArrayBuffer> {
-	const out = new Uint8Array(new ArrayBuffer(totalLength));
-	let offset = 0;
-	for (const chunk of chunks) {
-		out.set(chunk, offset);
-		offset += chunk.byteLength;
-	}
-	return out;
-}
-
-function sliceCapturedOutputFromCursor(
-	handle: LiveCommandHandle,
-	cursorBytes: number,
-): { readonly deltaOutput: string; readonly nextCursorBytes: number } {
-	const clamped = Math.max(0, Math.min(cursorBytes, handle.capturedRedactedBytes));
-	if (clamped >= handle.capturedRedactedBytes) {
-		return { deltaOutput: "", nextCursorBytes: handle.capturedRedactedBytes };
-	}
-	const full = concatUint8Arrays(handle.capturedRedactedLog, handle.capturedRedactedBytes);
-	const delta = textDecoder.decode(full.subarray(clamped));
-	return { deltaOutput: delta, nextCursorBytes: handle.capturedRedactedBytes };
-}
-
 function buildSnapshotFromHandle(handle: LiveCommandHandle, cursorBytes = 0): CommandSnapshot {
 	const snap = handle.outputBuffer.snapshot();
-	const { deltaOutput, nextCursorBytes } = sliceCapturedOutputFromCursor(handle, cursorBytes);
+	const { deltaOutput, nextCursorBytes } = handle.spill.readDelta(cursorBytes);
 	return {
 		cmdId: handle.cmdId,
 		conversationId: handle.conversationId,
@@ -507,72 +407,6 @@ function buildSnapshotFromRow(
 	};
 }
 
-function readDiskExitReceipt(threadDir: string | undefined, cmdId: string): number | undefined {
-	if (!threadDir) return undefined;
-	const exitPath = join(threadDir, "commands", cmdId, "exit");
-	const st = lstatSync(exitPath, { throwIfNoEntry: false });
-	if (!st?.isFile()) return undefined;
-	try {
-		const raw = readFileSync(exitPath, "utf8").trim();
-		if (!/^\d+$/u.test(raw)) return undefined;
-		const parsed = Number(raw);
-		return Number.isSafeInteger(parsed) && parsed >= 0 && parsed <= 255 ? parsed : undefined;
-	} catch {
-		return undefined;
-	}
-}
-
-function writeDiskCommandMeta(
-	threadDir: string | undefined,
-	cmdId: string,
-	data: Readonly<Record<string, unknown>>,
-): void {
-	if (!threadDir) return;
-	try {
-		const root = ensurePrivateDirectorySync(join(threadDir, "commands"), {
-			recursive: true,
-			stopAt: threadDir,
-		});
-		const cmdDir = ensurePrivateDirectorySync(join(root.canonicalPath, cmdId), {
-			stopAt: root.canonicalPath,
-		});
-		atomicPublishSync(
-			join(cmdDir.canonicalPath, "meta.json"),
-			`${canonicalJson({ schemaVersion: 1, ...data })}\n`,
-			cmdDir.canonicalPath,
-		);
-	} catch {
-		// invariant(commands): disk sidecar metadata is best-effort because thread_commands and thread_events in SQLite are authoritative.
-	}
-}
-
-function openCommandOutput(
-	threadDir: string,
-	cmdId: string,
-	create: boolean,
-): { readonly readFd: number; readonly writeFd: number; readonly exitPath: string } {
-	const root = ensurePrivateDirectorySync(join(threadDir, "commands"), {
-		recursive: true,
-		stopAt: threadDir,
-	});
-	const dir = ensurePrivateDirectorySync(join(root.canonicalPath, cmdId), {
-		stopAt: root.canonicalPath,
-	}).canonicalPath;
-	const outPath = join(dir, "out");
-	const writeFd = create
-		? openPrivateFileSync(
-				outPath,
-				fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_APPEND,
-				dir,
-			)
-		: -1;
-	return {
-		readFd: openPrivateFileSync(outPath, fsConstants.O_RDONLY, dir),
-		writeFd,
-		exitPath: join(dir, "exit"),
-	};
-}
-
 export function makeCommandJournalService(
 	options: MakeCommandJournalServiceOptions,
 ): Effect.Effect<CommandJournalServiceContract, RunnerError, Scope.Scope> {
@@ -611,25 +445,18 @@ export function makeCommandJournalService(
 			}
 		};
 
-		const appendChunk = (handle: LiveCommandHandle, chunk: Uint8Array): void => {
-			const rawBytes = new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
-			let redactedBytes: Uint8Array;
-			if (handle.redactorStream !== undefined) {
-				redactedBytes = handle.redactorStream.push(rawBytes);
-			} else if (options.redactor !== undefined) {
-				redactedBytes = textEncoder.encode(
-					options.redactor.thread(textDecoder.decode(rawBytes, { stream: true })),
-				);
-			} else {
-				redactedBytes = rawBytes.slice();
-			}
+		const recordRedactedBytes = (handle: LiveCommandHandle, redactedBytes: Uint8Array): void => {
 			if (redactedBytes.byteLength === 0) return;
 			handle.hasher.update(redactedBytes);
 			handle.outputBuffer.pushBytes(redactedBytes);
 			handle.outBytes += redactedBytes.byteLength;
-			handle.capturedRedactedLog.push(redactedBytes);
-			handle.capturedRedactedBytes += redactedBytes.byteLength;
+			handle.spill.append(redactedBytes);
 			wakeOutputWaiters(handle);
+		};
+
+		const appendChunk = (handle: LiveCommandHandle, chunk: Uint8Array): void => {
+			const rawBytes = new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+			recordRedactedBytes(handle, handle.redactorStream.push(rawBytes));
 		};
 
 		const drainOutputFile = (handle: LiveCommandHandle): void => {
@@ -725,6 +552,12 @@ export function makeCommandJournalService(
 			Effect.gen(function* () {
 				if (handle.finalized) return;
 				handle.finalized = true;
+				if (handle.unsubscribeSecrets !== undefined) {
+					const unsub = handle.unsubscribeSecrets;
+					handle.unsubscribeSecrets = undefined;
+					unsub();
+				}
+				handle.tee?.dispose();
 				yield* Effect.sync(() => drainOutputFile(handle)).pipe(Effect.ignore);
 				if (handle.outFd !== undefined) {
 					const fd = handle.outFd;
@@ -732,19 +565,11 @@ export function makeCommandJournalService(
 					yield* Effect.sync(() => closeSync(fd)).pipe(Effect.ignore);
 				}
 
-				if (handle.redactorStream !== undefined) {
-					const flushed = handle.redactorStream.flush();
-					if (flushed.byteLength > 0) {
-						handle.hasher.update(flushed);
-						handle.outputBuffer.pushBytes(flushed);
-						handle.outBytes += flushed.byteLength;
-						handle.capturedRedactedLog.push(flushed);
-						handle.capturedRedactedBytes += flushed.byteLength;
-						if (handle.rawSpillChunks.length > 0 || handle.outBytes > spillThresholdBytes) {
-							handle.rawSpillChunks.push(flushed);
-						}
-					}
+				const flushed = handle.redactorStream.flush();
+				if (flushed.byteLength > 0) {
+					recordRedactedBytes(handle, flushed);
 				}
+				handle.spill.close();
 
 				handle.outputBuffer.finish();
 				handle.state = finalState;
@@ -752,19 +577,17 @@ export function makeCommandJournalService(
 				handle.endedMs = endedMs;
 				handle.outSha256 = hexEncode(handle.hasher.digest());
 
-				if (
-					options.spillBlob !== undefined &&
-					handle.capturedRedactedBytes >= spillThresholdBytes
-				) {
-					const fullBytes = concatUint8Arrays(
-						handle.capturedRedactedLog,
-						handle.capturedRedactedBytes,
-					);
+				if (options.spillBlob !== undefined && handle.spill.totalBytes() >= spillThresholdBytes) {
+					const smallBytes = handle.spill.readSmallBytes(DEFAULT_SPILL_TAIL_BYTES);
+					const sourcePath = handle.spill.outPath();
+					const source = handle.spill.streamChunks();
 					const spilled = yield* options
 						.spillBlob({
 							cmdId: handle.cmdId,
-							bytes: fullBytes,
+							bytes: smallBytes ?? new Uint8Array(0),
 							mediaType: "text/plain; charset=utf-8",
+							...(sourcePath !== undefined ? { sourcePath } : {}),
+							...(source !== undefined ? { source } : {}),
 						})
 						.pipe(Effect.option);
 					if (spilled._tag === "Some") {
@@ -850,28 +673,55 @@ export function makeCommandJournalService(
 			waitMs: number,
 			signal?: AbortSignal,
 			waitForExitOnly = false,
+			coalesceBurst = false,
 		): Effect.Effect<void, RunnerError> =>
 			Effect.gen(function* () {
 				const aborted = () => new RunnerError({ code: "aborted", message: "Command wait aborted" });
 				if (signal?.aborted) return yield* Effect.fail(aborted());
 				if (waitMs <= 0 || handle.state !== "running") return;
-				if (!waitForExitOnly && handle.capturedRedactedBytes > cursorBytes) return;
-				const sleep = clock.sleep(Duration.millis(waitMs));
-				const waiter = waitForExitOnly ? undefined : yield* Deferred.make<void>();
-				if (waiter) handle.waiters.add(waiter);
-				const race = Effect.raceFirst(
-					waiter ? Deferred.await(waiter) : Deferred.await(handle.exitDeferred).pipe(Effect.asVoid),
-					sleep,
-				).pipe(
-					Effect.ensuring(
-						Effect.sync(() => {
-							if (waiter) handle.waiters.delete(waiter);
-						}),
-					),
-				);
-				yield* signal
-					? Effect.raceFirst(race, awaitAbortSignal(signal).pipe(Effect.mapError(aborted)))
-					: race;
+				const deadline = clock.currentTimeMillisUnsafe() + waitMs;
+				if (waitForExitOnly || handle.spill.totalBytes() <= cursorBytes) {
+					const sleep = clock.sleep(Duration.millis(waitMs));
+					const waiter = waitForExitOnly ? undefined : yield* Deferred.make<void>();
+					if (waiter) handle.waiters.add(waiter);
+					const race = Effect.raceFirst(
+						waiter
+							? Deferred.await(waiter)
+							: Deferred.await(handle.exitDeferred).pipe(Effect.asVoid),
+						sleep,
+					).pipe(
+						Effect.ensuring(
+							Effect.sync(() => {
+								if (waiter) handle.waiters.delete(waiter);
+							}),
+						),
+					);
+					yield* signal
+						? Effect.raceFirst(race, awaitAbortSignal(signal).pipe(Effect.mapError(aborted)))
+						: race;
+				}
+				if (coalesceBurst && !waitForExitOnly) {
+					while (handle.state === "running") {
+						const remaining = deadline - clock.currentTimeMillisUnsafe();
+						if (remaining <= 0) break;
+						const beforeBytes = handle.spill.totalBytes();
+						const settle = clock.sleep(Duration.millis(Math.min(15, remaining)));
+						yield* signal
+							? Effect.raceFirst(settle, awaitAbortSignal(signal).pipe(Effect.mapError(aborted)))
+							: settle;
+						if (handle.spill.totalBytes() === beforeBytes) break;
+					}
+				}
+				if (
+					handle.state === "running" &&
+					handle.child !== undefined &&
+					(handle.child.exitCode !== null || handle.child.signalCode !== null)
+				) {
+					yield* Effect.raceFirst(
+						Deferred.await(handle.persistedDeferred),
+						clock.sleep(Duration.millis(waitMs)),
+					);
+				}
 			});
 
 		const terminateCommand: CommandJournalServiceContract["terminateCommand"] = (
@@ -962,23 +812,18 @@ export function makeCommandJournalService(
 
 							const exitedInGrace = yield* Effect.gen(function* () {
 								if (live !== undefined && live.child !== undefined) {
-									const raced = yield* Effect.raceFirst(
+									return yield* Effect.raceFirst(
 										Deferred.await(live.exitDeferred).pipe(Effect.as(true)),
 										clock.sleep(Duration.millis(graceMs)).pipe(Effect.as(false)),
 									);
-									return raced;
 								}
-								const deadline = clock.currentTimeMillisUnsafe() + graceMs;
-								while (clock.currentTimeMillisUnsafe() < deadline) {
-									const alive = yield* isProcessAlive(targetPid);
-									if (!alive) return true;
-									const slice = Math.min(
-										50,
-										Math.max(1, deadline - clock.currentTimeMillisUnsafe()),
-									);
-									yield* clock.sleep(Duration.millis(slice));
-								}
-								return !(yield* isProcessAlive(targetPid));
+								return yield* awaitExternalPidGrace(
+									targetPid,
+									graceMs,
+									options.isProcessAlive,
+									() => clock.currentTimeMillisUnsafe(),
+									(d) => clock.sleep(d),
+								);
 							});
 
 							if (!exitedInGrace) {
@@ -988,7 +833,12 @@ export function makeCommandJournalService(
 									...(targetProcessStart !== undefined ? { processStart: targetProcessStart } : {}),
 								});
 								if (stillVerified) {
-									const sentKill = yield* signalProcessGroup(targetPgid, "SIGKILL");
+									const sentKill = yield* killExternalGroupWithSigkill(
+										targetPgid,
+										targetPid,
+										signalProcessGroup,
+										options.signalProcessGroup,
+									);
 									if (sentKill) {
 										lastSignal = "SIGKILL";
 										if (live !== undefined) {
@@ -1000,6 +850,12 @@ export function makeCommandJournalService(
 											Deferred.await(live.exitDeferred).pipe(Effect.asVoid),
 											clock.sleep(Duration.millis(500)),
 										);
+										if (live.tee !== undefined) {
+											yield* Effect.raceFirst(
+												Deferred.await(live.tee.doneDeferred),
+												clock.sleep(Duration.millis(500)),
+											);
+										}
 									}
 								}
 							}
@@ -1010,6 +866,9 @@ export function makeCommandJournalService(
 					let snapshot: CommandSnapshot;
 
 					if (live !== undefined) {
+						if (live.child === undefined && options.threadDir !== undefined) {
+							yield* awaitCommandTeeDone(options.threadDir, cmdId, isProcessAlive);
+						}
 						yield* finalizeHandleOutput(live, "interrupted", live.exitCode, live.endedMs ?? endMs);
 						snapshot = buildSnapshotFromHandle(live, 0);
 					} else if (row !== undefined) {
@@ -1167,38 +1026,84 @@ export function makeCommandJournalService(
 					readonly signal: NodeJS.Signals | null;
 				}>();
 				const persistedDeferred = yield* Deferred.make<void>();
-				const redactorStream = options.redactor?.threadStream?.();
-
+				const redactorStream = createCommandRedactorStream(options.redactor);
 				const threadDir = options.threadDir;
-				const outputFile = threadDir
-					? yield* Effect.try({
-							try: () => openCommandOutput(threadDir, cmdId, true),
-							catch: (error) =>
-								new RunnerError({
-									code: "storage_failed",
-									message: `Failed to open output for command "${cmdId}": ${error instanceof Error ? error.message : String(error)}`,
-								}),
-						})
-					: undefined;
-				const spawnArgv: readonly [string, ...string[]] = outputFile
-					? [
-							DEFAULT_COMMAND_SHELL,
-							"-c",
-							EXIT_RECEIPT_SCRIPT,
-							"hudson-command",
-							outputFile.exitPath,
-							...argv,
-						]
+				const useDetachedTee = threadDir !== undefined && process.platform !== "win32";
+				const spill = yield* Effect.try({
+					try: () =>
+						createCommandSpillWriter({
+							cmdId,
+							...(threadDir !== undefined ? { threadDir } : {}),
+							writeOutFile: !useDetachedTee,
+						}),
+					catch: (error) =>
+						new RunnerError({
+							code: "storage_failed",
+							message: `Failed to open output for command "${cmdId}": ${error instanceof Error ? error.message : String(error)}`,
+						}),
+				});
+				const exitPath = spill.exitPath();
+				const spawnArgv: readonly [string, ...string[]] = exitPath
+					? [DEFAULT_COMMAND_SHELL, "-c", EXIT_RECEIPT_SCRIPT, "hudson-command", exitPath, ...argv]
 					: argv;
+				const failAdmittedCommand = (dispose: () => void) =>
+					Effect.sync(dispose).pipe(
+						Effect.andThen(
+							persistCommandRecord({
+								_tag: "RecordCommand",
+								cmdId,
+								conversationId: request.conversationId,
+								taskId: request.taskId,
+								callId: request.callId,
+								mode,
+								background,
+								hostId: options.hostId,
+								bootId: localBootId,
+								startedMs,
+								deadlineMs,
+								state: "interrupted",
+								exitCode: null,
+								endedMs: clock.currentTimeMillisUnsafe(),
+								outBytes: 0,
+								outSha256: null,
+							}),
+						),
+						Effect.ignore,
+					);
+				const tee =
+					useDetachedTee && threadDir !== undefined
+						? yield* startDetachedCommandTee({
+								threadDir,
+								cmdId,
+								secrets: options.redactor?.snapshotSecrets?.() ?? [],
+							}).pipe(
+								Effect.mapError(
+									(error) =>
+										new RunnerError({
+											code: "storage_failed",
+											message: `Failed to start command tee "${cmdId}": ${error.message}`,
+										}),
+								),
+								Effect.onExit((exit) =>
+									Exit.isFailure(exit) ? failAdmittedCommand(() => spill.dispose()) : Effect.void,
+								),
+							)
+						: undefined;
+				const spawnEnv = request.env ? { ...request.env } : process.env;
+				const stderrPolicy = inspectStderrWithholding({
+					cwd: request.cwd,
+					env: spawnEnv,
+					...(request.command !== undefined ? { command: request.command } : {}),
+					argv,
+				});
 				const spawnedChild = yield* Effect.try({
 					try: () =>
-						spawn(spawnArgv[0], spawnArgv.slice(1), {
+						spawnCommandWithPolicy({
+							spawnArgv,
 							cwd: request.cwd,
-							env: request.env ? { ...request.env } : process.env,
-							detached: true,
-							stdio: outputFile
-								? ["pipe", outputFile.writeFd, outputFile.writeFd]
-								: ["pipe", "pipe", "pipe"],
+							env: spawnEnv,
+							tee,
+							withholdStderr: stderrPolicy.withhold,
 						}),
 					catch: (error) =>
 						new RunnerError({
@@ -1206,38 +1111,12 @@ export function makeCommandJournalService(
 							message: `Failed to spawn command "${cmdId}": ${error instanceof Error ? error.message : String(error)}`,
 						}),
 				}).pipe(
-					Effect.ensuring(
-						Effect.sync(() => {
-							if (outputFile) closeSync(outputFile.writeFd);
-						}),
-					),
 					Effect.onExit((exit) =>
 						Exit.isFailure(exit)
-							? Effect.sync(() => {
-									if (outputFile) closeSync(outputFile.readFd);
-								}).pipe(
-									Effect.andThen(
-										persistCommandRecord({
-											_tag: "RecordCommand",
-											cmdId,
-											conversationId: request.conversationId,
-											taskId: request.taskId,
-											callId: request.callId,
-											mode,
-											background,
-											hostId: options.hostId,
-											bootId: localBootId,
-											startedMs,
-											deadlineMs,
-											state: "interrupted",
-											exitCode: null,
-											endedMs: clock.currentTimeMillisUnsafe(),
-											outBytes: 0,
-											outSha256: null,
-										}),
-									),
-									Effect.ignore,
-								)
+							? failAdmittedCommand(() => {
+									tee?.abort();
+									spill.dispose();
+								})
 							: Effect.void,
 					),
 				);
@@ -1255,14 +1134,14 @@ export function makeCommandJournalService(
 					startedMs,
 					deadlineMs,
 					child: spawnedChild,
+					...(tee !== undefined ? { tee } : {}),
 					outputBuffer,
 					hasher: createSha256(),
-					rawSpillChunks: [],
-					spillCapBytes: spillThresholdBytes,
+					spill,
 					waiters: new Set(),
 					exitDeferred,
 					persistedDeferred,
-					...(redactorStream !== undefined ? { redactorStream } : {}),
+					redactorStream,
 					committedWriteKeys: new Set(),
 					...(childPid !== undefined ? { pid: childPid, pgid: childPid } : {}),
 					state: "running",
@@ -1270,21 +1149,28 @@ export function makeCommandJournalService(
 					endedMs: null,
 					outBytes: 0,
 					outSha256: null,
-					capturedRedactedLog: [],
-					capturedRedactedBytes: 0,
 					ttlFiber: undefined,
 					stdinClosed: false,
 					finalized: false,
-					...(outputFile ? { outFd: outputFile.readFd } : {}),
 					outPosition: 0,
 				};
 
-				if (outputFile) {
-					yield* tailOutputFile(handle);
-				} else {
-					spawnedChild.stdout?.on("data", (chunk: Buffer) => appendChunk(handle, chunk));
-					spawnedChild.stderr?.on("data", (chunk: Buffer) => appendChunk(handle, chunk));
-				}
+				handle.unsubscribeSecrets = attachCommandOutputStreams({
+					child: spawnedChild,
+					tee,
+					stderrPolicy,
+					spawnEnv,
+					teeAlreadyRedacts:
+						options.redactor === undefined || options.redactor.snapshotSecrets !== undefined,
+					onChunk: (chunk) => appendChunk(handle, chunk),
+					onRedactedBytes: (chunk) => recordRedactedBytes(handle, chunk),
+					...(options.redactor?.onSecretsChanged
+						? { subscribeSecrets: options.redactor.onSecretsChanged }
+						: {}),
+					...(options.redactor?.snapshotSecrets
+						? { snapshotSecrets: options.redactor.snapshotSecrets }
+						: {}),
+				});
 				spawnedChild.stdin?.on("close", () => {
 					handle.stdinClosed = true;
 				});
@@ -1294,13 +1180,13 @@ export function makeCommandJournalService(
 				spawnedChild.once("error", () => {
 					handle.stdinClosed = true;
 					Deferred.doneUnsafe(exitDeferred, Effect.succeed({ exitCode: null, signal: null }));
-					wakeOutputWaiters(handle);
+					if (tee === undefined) wakeOutputWaiters(handle);
 				});
 				spawnedChild.once("close", (code, sig) => {
 					handle.stdinClosed = true;
 					drainOutputFile(handle);
 					Deferred.doneUnsafe(exitDeferred, Effect.succeed({ exitCode: code, signal: sig }));
-					wakeOutputWaiters(handle);
+					if (tee === undefined) wakeOutputWaiters(handle);
 				});
 
 				liveCommands.set(cmdId, handle);
@@ -1360,6 +1246,9 @@ export function makeCommandJournalService(
 
 				const exitWatcher = Effect.gen(function* () {
 					const exitInfo = yield* Deferred.await(exitDeferred);
+					if (tee !== undefined) {
+						yield* Deferred.await(tee.doneDeferred);
+					}
 					const endedMs = clock.currentTimeMillisUnsafe();
 					const nextState: CommandState =
 						handle.stopReason !== undefined || exitInfo.signal !== null ? "interrupted" : "exited";
@@ -1430,6 +1319,10 @@ export function makeCommandJournalService(
 				const cursorBytes = request.cursorBytes ?? 0;
 				const yieldTimeMs = request.yieldTimeMs ?? 0;
 				const live = liveCommands.get(request.cmdId);
+				const waitBaselineBytes =
+					live !== undefined && request.chars !== undefined && request.chars.length > 0
+						? live.spill.totalBytes()
+						: cursorBytes;
 
 				if (request.chars !== undefined && request.chars.length > 0) {
 					const writeReqKey =
@@ -1558,10 +1451,11 @@ export function makeCommandJournalService(
 					if (yieldTimeMs > 0) {
 						yield* waitForOutputOrExit(
 							live,
-							cursorBytes,
+							waitBaselineBytes,
 							yieldTimeMs,
 							request.signal,
 							!request.chars,
+							true,
 						);
 					}
 					return buildSnapshotFromHandle(live, cursorBytes);
@@ -1624,6 +1518,9 @@ export function makeCommandJournalService(
 						if (live.child === undefined && live.pid !== undefined) {
 							const alive = yield* isProcessAlive(live.pid);
 							if (!alive) {
+								if (options.threadDir !== undefined) {
+									yield* awaitCommandTeeDone(options.threadDir, cmdId, isProcessAlive);
+								}
 								const diskExit = readDiskExitReceipt(options.threadDir, cmdId);
 								const endedMs = clock.currentTimeMillisUnsafe();
 								yield* finalizeHandleOutput(
@@ -1894,6 +1791,11 @@ export function makeCommandJournalService(
 							readonly signal: NodeJS.Signals | null;
 						}>();
 						const persistedDeferred = yield* Deferred.make<void>();
+						const spill = createCommandSpillWriter({
+							cmdId: row.cmd_id,
+							...(options.threadDir !== undefined ? { threadDir: options.threadDir } : {}),
+							writeOutFile: false,
+						});
 						const handle: LiveCommandHandle = {
 							cmdId: row.cmd_id,
 							conversationId: row.conversation_id as ConversationId,
@@ -1910,8 +1812,8 @@ export function makeCommandJournalService(
 								retain: "tail",
 							}),
 							hasher: createSha256(),
-							rawSpillChunks: [],
-							spillCapBytes: spillThresholdBytes,
+							spill,
+							redactorStream: createCommandRedactorStream(options.redactor),
 							waiters: new Set(),
 							exitDeferred,
 							persistedDeferred,
@@ -1925,32 +1827,36 @@ export function makeCommandJournalService(
 							outBytes: 0,
 							outSha256: null,
 							reconciliationReason: reason,
-							capturedRedactedLog: [],
-							capturedRedactedBytes: 0,
 							ttlFiber: undefined,
 							stdinClosed: true,
 							finalized: false,
 							outPosition: 0,
 						};
-						const redactorStream = options.redactor?.threadStream?.();
 						const threadDir = options.threadDir;
 						const outFd = threadDir
-							? yield* Effect.sync(() => openCommandOutput(threadDir, row.cmd_id, false)).pipe(
+							? yield* Effect.sync(() =>
+									openExistingCommandOutputReadFd(threadDir, row.cmd_id),
+								).pipe(
 									Effect.map((output) => output.readFd),
 									Effect.option,
 								)
 							: undefined;
 						const reattached: LiveCommandHandle = {
 							...handle,
-							...(redactorStream !== undefined ? { redactorStream } : {}),
 							...(outFd?._tag === "Some" ? { outFd: outFd.value } : {}),
 						};
 						liveCommands.set(row.cmd_id, reattached);
 						yield* tailOutputFile(reattached);
 						yield* Effect.forkIn(
 							Effect.gen(function* () {
-								while (reason === "reattached" && (yield* isProcessAlive(identity.pid))) {
-									yield* clock.sleep(Duration.millis(50));
+								yield* awaitReattachedPidExit(
+									identity.pid,
+									options.isProcessAlive,
+									() => reason === "reattached",
+									(d) => clock.sleep(d),
+								);
+								if (options.threadDir !== undefined) {
+									yield* awaitCommandTeeDone(options.threadDir, row.cmd_id, isProcessAlive);
 								}
 								const diskExit = readDiskExitReceipt(options.threadDir, row.cmd_id);
 								yield* finalizeHandleOutput(
@@ -1988,6 +1894,13 @@ export function makeCommandJournalService(
 							stopReason: "stop",
 						}).pipe(Effect.ignore);
 					}
+					if (handle.unsubscribeSecrets !== undefined) {
+						const unsub = handle.unsubscribeSecrets;
+						handle.unsubscribeSecrets = undefined;
+						unsub();
+					}
+					handle.tee?.dispose();
+					handle.spill.dispose();
 				}
 			}),
 		);

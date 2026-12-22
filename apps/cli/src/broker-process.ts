@@ -8,9 +8,10 @@ import {
 	type CapabilitiesOptions,
 	type McpCoverageObservation,
 	makeBrokerRuntime,
+	makeMacOsComputerHelper,
 	startUnixBrowseSidecarOnUse,
 } from "@hudson/broker";
-import { brokerAuthoritySql } from "@hudson/host/broker-authority";
+import { brokerAuthoritySql, isBrokerTicketPrincipal } from "@hudson/host/broker-authority";
 import { readUplinkConfig } from "@hudson/host/enrollment";
 import { resolveHostLayout } from "@hudson/host/layout";
 import { BpMcpServerEntry } from "@hudson/protocol/bp";
@@ -224,6 +225,7 @@ export async function runSupervisedBroker(signal: AbortSignal, io: BrokerProcess
 	signal.addEventListener("abort", forward, { once: true });
 	let status: number = processExitCodes.clean;
 	let key: Uint8Array<ArrayBuffer> | undefined;
+	let computerKey: Uint8Array<ArrayBuffer> | undefined;
 	let db: Database | undefined;
 	let control: Promise<void> | undefined;
 	try {
@@ -263,6 +265,29 @@ export async function runSupervisedBroker(signal: AbortSignal, io: BrokerProcess
 				: undefined;
 		const onCoverage = makeHostCoverageReporter(home, hostDb, io);
 		const parent = process.ppid;
+		const computerHost = io.env.HUDSON_HOST_ID?.trim() || "local";
+		const computerSession = io.env.HUDSON_LOGIN_SESSION?.trim() || `gui-${process.pid}`;
+		const computerSecretHex = io.env.HUDSON_COMPUTER_SECRET_KEY?.trim();
+		computerKey =
+			computerSecretHex && /^[0-9a-f]{64}$/i.test(computerSecretHex)
+				? Uint8Array.from(Buffer.from(computerSecretHex, "hex"))
+				: randomBytes(32);
+		delete io.env.HUDSON_COMPUTER_SECRET_KEY;
+		const computerConfig =
+			process.platform === "darwin" && io.env.HUDSON_COMPUTER_DISABLE !== "1"
+				? {
+						helper: makeMacOsComputerHelper({
+							host: computerHost,
+							loginSession: computerSession,
+							epoch,
+							secretKey: computerKey,
+						}),
+						secretKey: computerKey,
+						expectedHostId: computerHost,
+						expectedLoginSession: computerSession,
+						expectedEpoch: epoch,
+					}
+				: undefined;
 		await Effect.runPromise(
 			Effect.scoped(
 				Effect.gen(function* () {
@@ -274,6 +299,7 @@ export async function runSupervisedBroker(signal: AbortSignal, io: BrokerProcess
 								...(io.env.HUDSON_BROWSE_EXTENSION_PORT?.trim() ? {} : { extensionPort: "auto" }),
 							}),
 						},
+						...(computerConfig ? { computer: computerConfig } : {}),
 						dataDir: dir,
 						masterKey,
 						mcp: {
@@ -293,6 +319,9 @@ export async function runSupervisedBroker(signal: AbortSignal, io: BrokerProcess
 								Effect.sync(() => {
 									if (parent !== process.ppid) return false;
 									if (peer.threadId === "host" && peer.principal === "host") return true;
+									if (peer.principal !== undefined && !isBrokerTicketPrincipal(peer.principal)) {
+										return false;
+									}
 									return !!hostDb
 										.query(brokerAuthoritySql(peer.principal))
 										.get(peer.threadId, peer.runnerInstanceId, peer.placementEpoch ?? 0);
@@ -344,6 +373,7 @@ export async function runSupervisedBroker(signal: AbortSignal, io: BrokerProcess
 		stop.abort();
 		await control;
 		key?.fill(0);
+		computerKey?.fill(0);
 		db?.close();
 		restoreConsole();
 	}

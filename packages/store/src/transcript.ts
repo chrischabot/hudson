@@ -8,6 +8,11 @@ import {
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import {
+	hasArchivedSegmentsSync,
+	readArchivedEntryByIdSync,
+	readArchivedWindowEntriesSync,
+} from "./entry-archive.ts";
 import { type StorageFailure, StoreError } from "./errors.ts";
 import {
 	type EntryKind,
@@ -17,6 +22,14 @@ import {
 } from "./journal.ts";
 import { SEARCH_TEXT_MAX_UTF8_BYTES, truncateSearchTextUtf8 } from "./schema-v1.ts";
 import type { SqliteConnection, SqliteReadSyncTx } from "./sqlite.ts";
+import {
+	compileTranscriptFtsQuery,
+	executeTranscriptSearchSync,
+	type TranscriptSearchHit,
+	type TranscriptSearchParams,
+	type TranscriptSearchResult,
+	type TranscriptSearchScope,
+} from "./transcript-fts-query.ts";
 import { previewMessage, previewText } from "./transcript-preview.ts";
 
 const SSP_DEFAULT_PAGE_ENTRIES = 50;
@@ -24,8 +37,14 @@ const SSP_MAX_PAGE_ENTRIES = 200;
 const SSP_MAX_PAGE_BYTES = 256 * 1024;
 const RP_MAX_PAGE_ENTRIES = 200;
 const RP_MAX_PAGE_BYTES = 1024 * 1024;
-const MAX_SEARCH_RESULTS = 50;
 export const SEARCH_SNIPPET_TOKENS = 24;
+
+export type {
+	TranscriptSearchHit,
+	TranscriptSearchParams,
+	TranscriptSearchResult,
+	TranscriptSearchScope,
+};
 
 const THREAD_FTS_CREATE_SQL = `CREATE VIRTUAL TABLE thread_fts USING fts5(
   search_text,
@@ -36,7 +55,6 @@ const THREAD_FTS_CREATE_SQL = `CREATE VIRTUAL TABLE thread_fts USING fts5(
 
 export type TranscriptSurface = "ssp" | "rp";
 export type TranscriptViewMode = "light" | "full";
-export type TranscriptSearchScope = "ancestry" | "conversation_only" | "all";
 
 export interface ConversationSegment {
 	readonly conversationId: number;
@@ -128,28 +146,6 @@ export type ReadPageResult =
 			readonly restored: TranscriptPageRestored | undefined;
 	  };
 
-export interface TranscriptSearchParams {
-	readonly query: string;
-	readonly conversationId?: number;
-	readonly scope?: TranscriptSearchScope;
-	readonly before?: number;
-	readonly limit?: number;
-}
-
-export interface TranscriptSearchHit {
-	readonly entryId: number;
-	readonly conversationId: number;
-	readonly kind: EntryKind;
-	readonly snippet: string;
-	readonly rank: number;
-}
-
-export interface TranscriptSearchResult {
-	readonly hits: readonly TranscriptSearchHit[];
-	readonly hasMore: boolean;
-	readonly escapedQuery: string;
-}
-
 export interface TranscriptStoreService {
 	readonly resolveAncestry: (
 		conversationId: number,
@@ -179,9 +175,7 @@ function isObjectRecord(value: unknown): value is Record<string, unknown> {
 }
 
 export function escapeFts5Query(rawQuery: string): string {
-	const cleaned = rawQuery.replaceAll("\0", "").trim();
-	if (cleaned.length === 0) return "";
-	return `"${cleaned.replaceAll('"', '""')}"`;
+	return compileTranscriptFtsQuery(rawQuery).escapedQuery;
 }
 
 function parseEntryPayload(row: ThreadEntryRow): Record<string, unknown> {
@@ -271,44 +265,37 @@ export function resolveConversationAncestrySync(
 	conversationId: number,
 	initialUpper: number = Number.MAX_SAFE_INTEGER,
 ): readonly ConversationSegment[] {
-	if (!Number.isSafeInteger(conversationId) || conversationId < 1) {
+	if (!Number.isSafeInteger(conversationId) || conversationId < 1)
 		throw new StoreError({
 			code: "invalid_conversation_id",
 			message: `Invalid conversationId: ${String(conversationId)}`,
 		});
-	}
 	const ancestry: ConversationSegment[] = [];
 	const visited = new Set<number>();
 	let current: number | null = conversationId;
 	let upper = initialUpper;
-
 	while (current !== null) {
-		if (visited.has(current)) {
+		if (visited.has(current))
 			throw new StoreError({
 				code: "conversation_cycle",
 				message: `Thread conversation ancestry contains a cycle at conversation ${current}`,
 			});
-		}
 		visited.add(current);
 		const row: ThreadConversationRow | undefined = tx.get<ThreadConversationRow>(
 			"SELECT * FROM thread_conversations WHERE id = ?",
 			current,
 		);
-		if (!row) {
+		if (!row)
 			throw new StoreError({
 				code: "missing_conversation",
 				message: `Missing conversation ${current} in thread ancestry`,
 			});
-		}
 		ancestry.push({ conversationId: row.id, upperEntryId: upper });
 		// invariant(03-hudson-durable-engine-effect-v4-architecture §3): stop ancestry traversal when parent_entry_id is NULL so child conversations without an explicit branch point never expose unbounded parent history.
-		if (row.parent_conversation_id === null || row.parent_entry_id === null) {
-			break;
-		}
+		if (row.parent_conversation_id === null || row.parent_entry_id === null) break;
 		upper = Math.min(upper, row.parent_entry_id);
 		current = row.parent_conversation_id;
 	}
-
 	return ancestry;
 }
 
@@ -318,14 +305,14 @@ export function isEntryVisibleInAncestrySync(
 	targetEntryId: number,
 ): boolean {
 	if (!Number.isSafeInteger(targetEntryId) || targetEntryId < 1) return false;
-	const target = tx.get<{ readonly id: number; readonly conversation_id: number }>(
-		"SELECT id, conversation_id FROM thread_entries WHERE id = ?",
-		targetEntryId,
-	);
+	const target =
+		tx.get<{ readonly id: number; readonly conversation_id: number }>(
+			"SELECT id, conversation_id FROM thread_entries WHERE id = ?",
+			targetEntryId,
+		) ?? readArchivedEntryByIdSync(tx, targetEntryId);
 	if (!target) return false;
 	return ancestry.some(
-		(segment) =>
-			segment.conversationId === target.conversation_id && target.id <= segment.upperEntryId,
+		(s) => s.conversationId === target.conversation_id && target.id <= s.upperEntryId,
 	);
 }
 
@@ -420,82 +407,90 @@ function readWindowInTxSync(tx: SqliteReadSyncTx, request: ReadWindowRequest): R
 	let oversizedEntryId: number | undefined;
 
 	for (const segment of orderedSegments) {
-		if (segment.upperEntryId <= (after ?? 0)) {
-			continue;
-		}
+		if (segment.upperEntryId <= (after ?? 0)) continue;
 		const remaining = limit - items.length + 1;
+		const desc = after === undefined;
 		// invariant(01-effect-v4-core-layers-protocol-store §TranscriptLive): measure payload byte lengths before materializing ordered qualifying entry rows so oversized pages never allocate unbounded JSON strings.
-		const candidates = tx.all<{ readonly id: number; readonly bytes: number }>(
-			`SELECT id, length(CAST(payload_json AS BLOB)) AS bytes
-			 FROM thread_entries
-			 WHERE conversation_id = ? AND id <= ? AND id > ?
-			 ORDER BY id ${after === undefined ? "DESC" : "ASC"}
-			 LIMIT ?`,
+		const hot = tx.all<{ readonly id: number; readonly bytes: number }>(
+			`SELECT id, length(CAST(payload_json AS BLOB)) AS bytes FROM thread_entries WHERE conversation_id = ? AND id <= ? AND id > ? ORDER BY id ${desc ? "DESC" : "ASC"} LIMIT ?`,
 			segment.conversationId,
 			segment.upperEntryId,
 			after ?? 0,
 			remaining,
 		);
+		const archived =
+			(!desc || hot.length < remaining) && hasArchivedSegmentsSync(tx, segment.conversationId)
+				? readArchivedWindowEntriesSync(tx, {
+						conversationId: segment.conversationId,
+						upperEntryId: segment.upperEntryId,
+						after: after ?? 0,
+						direction: desc ? "before" : "after",
+						limit: remaining,
+					})
+				: [];
+		const archivedById = new Map<number, ThreadEntryRow>(archived.map((r) => [r.id, r]));
+		const merged = new Map<
+			number,
+			{ readonly id: number; readonly bytes: number; readonly row?: ThreadEntryRow }
+		>();
+		for (const row of archived)
+			merged.set(row.id, { id: row.id, bytes: Buffer.byteLength(row.payload_json, "utf8"), row });
+		for (const row of hot) merged.set(row.id, row);
+		const candidates = [...merged.values()]
+			.sort((a, b) => (desc ? b.id - a.id : a.id - b.id))
+			.slice(0, remaining);
 
 		if (view === "full") {
 			const qualifyingIds: number[] = [];
 			for (const row of candidates) {
 				if (items.length + qualifyingIds.length >= limit || usedBytes + row.bytes > maxBytes) {
 					hasMore = true;
-					if (items.length === 0 && qualifyingIds.length === 0) {
-						oversizedEntryId = row.id;
-					}
+					if (items.length === 0 && qualifyingIds.length === 0) oversizedEntryId = row.id;
 					break;
 				}
 				qualifyingIds.push(row.id);
 				usedBytes += row.bytes;
 			}
-
-			if (qualifyingIds.length > 0) {
-				const materializedRows = tx.all<ThreadEntryRow>(
-					`SELECT e.*
-					 FROM json_each(?) AS ids
-					 JOIN thread_entries AS e ON e.id = ids.value
-					 ORDER BY ids.key`,
-					JSON.stringify(qualifyingIds),
-				);
-				if (materializedRows.length !== qualifyingIds.length) {
+			const hotIds = qualifyingIds.filter((id) => !archivedById.has(id));
+			const hotById = new Map<number, ThreadEntryRow>();
+			if (hotIds.length > 0) {
+				for (const entryRow of tx.all<ThreadEntryRow>(
+					"SELECT e.* FROM json_each(?) AS ids JOIN thread_entries AS e ON e.id = ids.value ORDER BY ids.key",
+					JSON.stringify(hotIds),
+				))
+					hotById.set(entryRow.id, entryRow);
+			}
+			for (const id of qualifyingIds) {
+				const entryRow = hotById.get(id) ?? archivedById.get(id);
+				if (!entryRow)
 					throw new StoreError({
 						code: "missing_entry",
 						message: "Qualifying transcript entry disappeared during materialization",
 					});
-				}
-				for (const entryRow of materializedRows) {
-					items.push(materializeEntryRow(entryRow, "full"));
-				}
+				items.push(materializeEntryRow(entryRow, "full"));
 			}
 		} else {
 			// invariant(01-effect-v4-core-layers-protocol-store §TranscriptLive): stream light-view rows one by one so at most one raw payload_json is materialized in RAM at any instant while budgeting against serialized light bytes.
 			for (const candidate of candidates) {
-				const entryRow = tx.get<ThreadEntryRow>(
-					"SELECT * FROM thread_entries WHERE id = ?",
-					candidate.id,
-				);
-				if (!entryRow) {
+				const entryRow =
+					candidate.row ??
+					tx.get<ThreadEntryRow>("SELECT * FROM thread_entries WHERE id = ?", candidate.id);
+				if (!entryRow)
 					throw new StoreError({
 						code: "missing_entry",
 						message: "Qualifying transcript entry disappeared during light materialization",
 					});
-				}
 				const lightEntry = materializeEntryRow(entryRow, "light", request.previewChars);
 				const lightBytes = Buffer.byteLength(JSON.stringify(lightEntry), "utf8");
 				if (items.length >= limit || usedBytes + lightBytes > maxBytes) {
 					hasMore = true;
-					if (items.length === 0) {
-						oversizedEntryId = entryRow.id;
-					}
+					if (items.length === 0) oversizedEntryId = entryRow.id;
 					break;
 				}
 				items.push(lightEntry);
 				usedBytes += lightBytes;
 			}
 		}
-
 		if (hasMore) break;
 	}
 
@@ -564,39 +559,35 @@ function collectPendingToolCalls(
 }
 
 function checkFts5ModuleSync(tx: SqliteReadSyncTx): void {
-	const hasFts5 = tx.get<{ readonly name: string }>(
-		"SELECT name FROM pragma_module_list WHERE name = 'fts5'",
-	);
-	if (!hasFts5) {
+	if (!tx.get<{ readonly name: string }>("SELECT name FROM pragma_module_list WHERE name = 'fts5'"))
 		throw new StoreError({
 			code: "fts5_unavailable",
 			message: "SQLite build does not have the FTS5 module enabled",
 		});
-	}
 }
 
 function checkFts5AvailableSync(tx: SqliteReadSyncTx): void {
 	checkFts5ModuleSync(tx);
-	const hasTable = tx.get<{ readonly name: string }>(
-		"SELECT name FROM main.sqlite_schema WHERE type = 'table' AND name = 'thread_fts'",
-	);
-	if (!hasTable) {
+	if (
+		!tx.get<{ readonly name: string }>(
+			"SELECT name FROM main.sqlite_schema WHERE type = 'table' AND name = 'thread_fts'",
+		)
+	)
 		throw new StoreError({
 			code: "fts_missing",
 			message: "Thread FTS5 index table thread_fts is missing",
 		});
-	}
 }
 
 function isExpectedThreadFtsDdl(sql: string | null | undefined): boolean {
 	if (!sql) return false;
-	const normalized = sql.replace(/\s+/gu, " ").trim().toLowerCase();
+	const n = sql.replace(/\s+/gu, " ").trim().toLowerCase();
 	return (
-		normalized.startsWith("create virtual table thread_fts using fts5(") &&
-		normalized.includes("search_text") &&
-		normalized.includes("content='thread_entries'") &&
-		normalized.includes("content_rowid='id'") &&
-		normalized.includes("unicode61")
+		n.startsWith("create virtual table thread_fts using fts5(") &&
+		n.includes("search_text") &&
+		n.includes("content='thread_entries'") &&
+		n.includes("content_rowid='id'") &&
+		n.includes("unicode61")
 	);
 }
 
@@ -617,7 +608,9 @@ export function makeTranscriptStore(connection: SqliteConnection): TranscriptSto
 					message: `Invalid entryId: ${String(entryId)}`,
 				});
 			}
-			const row = tx.get<ThreadEntryRow>("SELECT * FROM thread_entries WHERE id = ?", entryId);
+			const row =
+				tx.get<ThreadEntryRow>("SELECT * FROM thread_entries WHERE id = ?", entryId) ??
+				readArchivedEntryByIdSync(tx, entryId);
 			return row ? materializeEntryRow(row, view) : undefined;
 		});
 
@@ -796,101 +789,13 @@ export function makeTranscriptStore(connection: SqliteConnection): TranscriptSto
 		});
 
 	const search: TranscriptStoreService["search"] = (params) =>
-		connection.readQueryOnly((tx) => {
-			const limit = params.limit ?? MAX_SEARCH_RESULTS;
-			const scope: TranscriptSearchScope = params.scope ?? "ancestry";
-
-			if (
-				!Number.isSafeInteger(limit) ||
-				limit < 1 ||
-				limit > MAX_SEARCH_RESULTS ||
-				(params.conversationId !== undefined &&
-					(!Number.isSafeInteger(params.conversationId) || params.conversationId < 1)) ||
-				(params.before !== undefined && (!Number.isSafeInteger(params.before) || params.before < 1))
-			) {
-				throw new StoreError({
-					code: "invalid_search_params",
-					message: "Invalid transcript search parameters",
-				});
-			}
-
-			const escapedQuery = escapeFts5Query(params.query);
-			if (escapedQuery.length === 0 || params.before === 1) {
-				return { hits: [], hasMore: false, escapedQuery };
-			}
-
-			checkFts5AvailableSync(tx);
-			const upper = params.before === undefined ? Number.MAX_SAFE_INTEGER : params.before - 1;
-
-			let targetConvId: number | undefined;
-			if (scope !== "all") {
-				targetConvId =
-					params.conversationId ??
-					tx.get<{ readonly active_conversation_id: number }>(
-						"SELECT active_conversation_id FROM thread_meta WHERE singleton = 1",
-					)?.active_conversation_id;
-				if (targetConvId === undefined) {
-					throw new StoreError({
-						code: "missing_thread_meta",
-						message: "thread_meta singleton row is missing",
-					});
-				}
-				if (scope === "ancestry") {
-					resolveConversationAncestrySync(tx, targetConvId, upper);
-				} else if (!tx.get("SELECT id FROM thread_conversations WHERE id = ?", targetConvId)) {
-					throw new StoreError({
-						code: "missing_conversation",
-						message: `Missing conversation ${targetConvId}`,
-					});
-				}
-			}
-			const branchCte = `WITH RECURSIVE branch(conversation_id, through, visited) AS (
-					SELECT c.id, ?, ',' || c.id || ','
-					FROM thread_conversations AS c
-					WHERE c.id = ?
-					UNION ALL
-					SELECT
-						parent.id,
-						CASE
-							WHEN child.parent_entry_id < branch.through
-							THEN child.parent_entry_id
-							ELSE branch.through
-						END,
-						branch.visited || parent.id || ','
-					FROM branch
-					JOIN thread_conversations AS child ON child.id = branch.conversation_id
-					JOIN thread_conversations AS parent ON parent.id = child.parent_conversation_id
-					WHERE child.parent_entry_id IS NOT NULL
-					  AND instr(branch.visited, ',' || parent.id || ',') = 0
-				)`;
-			const rows = tx.all<TranscriptSearchHit>(
-				`${scope === "ancestry" ? branchCte : ""}
-				SELECT
-					e.id AS entryId,
-					e.conversation_id AS conversationId,
-					e.kind AS kind,
-					snippet(thread_fts, 0, '', '', ' … ', ${SEARCH_SNIPPET_TOKENS}) AS snippet,
-					bm25(thread_fts) AS rank
-				FROM thread_fts
-				JOIN thread_entries AS e ON e.id = thread_fts.rowid
-				${scope === "ancestry" ? "JOIN branch ON e.conversation_id = branch.conversation_id AND e.id <= branch.through" : ""}
-				WHERE thread_fts MATCH ? AND thread_fts.rowid <= ?
-				${scope === "conversation_only" ? "AND e.conversation_id = ?" : ""}
-				ORDER BY thread_fts.rowid DESC
-				LIMIT ?`,
-				...(scope === "ancestry" ? [upper, targetConvId as number] : []),
-				escapedQuery,
-				upper,
-				...(scope === "conversation_only" ? [targetConvId as number] : []),
-				limit + 1,
-			);
-
-			return {
-				hits: rows.slice(0, limit),
-				hasMore: rows.length > limit,
-				escapedQuery,
-			};
-		});
+		connection.readQueryOnly((tx) =>
+			executeTranscriptSearchSync(tx, params, {
+				snippetTokens: SEARCH_SNIPPET_TOKENS,
+				resolveAncestry: resolveConversationAncestrySync,
+				checkFts5Available: checkFts5AvailableSync,
+			}),
+		);
 
 	const checkAndRepairThreadFts: TranscriptStoreService["checkAndRepairThreadFts"] = () =>
 		connection.writeImmediate((tx) => {
@@ -940,30 +845,21 @@ export function makeTranscriptStore(connection: SqliteConnection): TranscriptSto
 			}
 			// invariant(03-hudson-durable-engine-effect-v4-architecture §CR4 B1): rebuild applies the same 8,192-byte tool output truncation as append, batch and copy.
 			const oversized = tx.all<{ readonly id: number; readonly search_text: string }>(
-				`SELECT id, search_text FROM thread_entries
-				 WHERE kind = 'tool_result' AND length(CAST(search_text AS BLOB)) > ?`,
+				"SELECT id, search_text FROM thread_entries WHERE kind = 'tool_result' AND length(CAST(search_text AS BLOB)) > ?",
 				SEARCH_TEXT_MAX_UTF8_BYTES,
 			);
-			for (const row of oversized) {
+			for (const row of oversized)
 				tx.run(
 					"UPDATE thread_entries SET search_text = ? WHERE id = ?",
 					truncateSearchTextUtf8(row.search_text, SEARCH_TEXT_MAX_UTF8_BYTES),
 					row.id,
 				);
-			}
 			tx.run("INSERT INTO thread_fts(thread_fts) VALUES ('rebuild')");
 			tx.run("INSERT INTO thread_fts(thread_fts, rank) VALUES ('integrity-check', 1)");
 			return { status: "rebuilt" as const, indexedCount: entryCount };
 		});
 
-	return {
-		resolveAncestry,
-		getEntry,
-		readWindow,
-		readPage,
-		search,
-		checkAndRepairThreadFts,
-	};
+	return { resolveAncestry, getEntry, readWindow, readPage, search, checkAndRepairThreadFts };
 }
 
 export const TranscriptStoreLive: Layer.Layer<TranscriptStore, never, ThreadJournal> = Layer.effect(

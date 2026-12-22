@@ -18,6 +18,32 @@ import { basename, dirname, join, parse, resolve, sep } from "node:path";
 import { hexEncode, randomBytes, sha256 } from "@hudson/protocol/crypto";
 import { PrivatePathError, type ProcessIdentity } from "./errors.ts";
 
+function auditWin32PathDaclSync(path: string): void {
+	const mod = require("./fs-win32.ts") as typeof import("./fs-win32.ts");
+	mod.auditWin32DaclSync(path);
+}
+
+type FsConfinedModule = typeof import("./fs-confined.ts");
+
+const loadConfined = (): FsConfinedModule => require("./fs-confined.ts") as FsConfinedModule;
+
+export const checkForbiddenRepoSegment: FsConfinedModule["checkForbiddenRepoSegment"] = (...args) =>
+	loadConfined().checkForbiddenRepoSegment(...args);
+
+export const isWithinCanonicalRoot: FsConfinedModule["isWithinCanonicalRoot"] = (...args) =>
+	loadConfined().isWithinCanonicalRoot(...args);
+
+export const openWorkspaceFileNoFollowFd: FsConfinedModule["openWorkspaceFileNoFollowFd"] = (
+	...args
+) => loadConfined().openWorkspaceFileNoFollowFd(...args);
+
+export const readConfinedRegularFileSync: FsConfinedModule["readConfinedRegularFileSync"] = (
+	...args
+) => loadConfined().readConfinedRegularFileSync(...args);
+
+export const resolveConfinedWorkspacePathSync: FsConfinedModule["resolveConfinedWorkspacePathSync"] =
+	(...args) => loadConfined().resolveConfinedWorkspacePathSync(...args);
+
 export interface FileIdentity {
 	readonly dev: bigint;
 	readonly ino: bigint;
@@ -81,6 +107,10 @@ function checkOwnerAndMode(
 	mode: number | bigint,
 	expectedMode: number,
 ): void {
+	if (process.platform === "win32") {
+		auditWin32PathDaclSync(path);
+		return;
+	}
 	const expectedUid = currentUid();
 	if (Number(uid) !== expectedUid) {
 		throw new PrivatePathError({
@@ -96,6 +126,28 @@ function checkOwnerAndMode(
 			code: "bad_mode",
 			message: `Unexpected mode 0${actualMode.toString(8)} on ${path}; expected 0${expectedMode.toString(8)}`,
 		});
+	}
+}
+
+export function isTrustedPathPermissionsSync(
+	path: string,
+	options?: { readonly allowRootOwner?: boolean },
+): boolean {
+	try {
+		const linkStat = lstatSync(path);
+		if (linkStat.isSymbolicLink()) return false;
+		if (process.platform === "win32") {
+			auditWin32PathDaclSync(path);
+			return true;
+		}
+		if ((linkStat.mode & 0o002) !== 0) return false;
+		const uid = process.getuid?.();
+		if (uid !== undefined && linkStat.uid !== uid) {
+			if (!(options?.allowRootOwner && linkStat.uid === 0)) return false;
+		}
+		return true;
+	} catch {
+		return false;
 	}
 }
 
@@ -317,12 +369,15 @@ export function readFileIdentitySync(path: string, stopAt?: string): FileIdentit
 			message: `Expected a regular file at ${path}`,
 		});
 	}
-	if (Number(stat.uid) !== currentUid()) {
+	if (process.platform !== "win32" && Number(stat.uid) !== currentUid()) {
 		throw new PrivatePathError({
 			path,
 			code: "bad_owner",
 			message: `Unexpected owner uid ${String(stat.uid)} on ${path}`,
 		});
+	}
+	if (process.platform === "win32") {
+		auditWin32PathDaclSync(canonicalPath);
 	}
 	return {
 		dev: stat.dev,

@@ -531,7 +531,7 @@ test("J06 the scheduled Vision editor requires a newer authenticated pivot, pres
 		hits: [{ text: "Deployment completed." }],
 	});
 	await ownerRoom.page.getByRole("button", { name: /specialists? active/ }).click();
-	const drawer = ownerRoom.page.getByRole("complementary", { name: "Backstage Drawer" });
+	const drawer = ownerRoom.page.getByRole("complementary", { name: "Team & Plan Drawer" });
 	await drawer.locator("summary").filter({ hasText: "Growth strategy" }).click();
 	await drawer.locator('[data-room-action="wiki"][data-room-value="growth"]').click();
 	await drawer.locator("pre").filter({ hasText: prior }).waitFor();

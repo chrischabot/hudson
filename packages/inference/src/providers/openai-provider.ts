@@ -8,6 +8,13 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import type OpenAI from "openai";
 import type { CatalogueServiceApi } from "../catalogue.ts";
+import {
+	InferenceDialectRegistry,
+	InferenceDialectRegistryLive,
+	resolveDefaultDialect,
+} from "../dialect-registry.ts";
+import { guardReasoningBurst, guardRepetition } from "../guards.ts";
+import { type LeftOutMemo, recordLeftOutMemo } from "../prompt-cache.ts";
 import { parseSseStream, type SseFrame } from "../sse.ts";
 import {
 	createHudsonGuardedFetch,
@@ -49,6 +56,7 @@ import { collectCompleteFromStream, isPlainRecord } from "./common.ts";
 import { classifyProviderFailure } from "./failures.ts";
 import {
 	type HostedSearchBinding,
+	type InferenceSearchSource,
 	prepareHostedSearch,
 	withHostedSearch,
 } from "./hosted-search.ts";
@@ -60,6 +68,166 @@ const requestFrame = ({
 	sectionDigests,
 	itemDigests,
 }: InferenceRequestFrame): InferenceRequestFrame => ({ byteLength, sectionDigests, itemDigests });
+
+const OPENAI_PUA_RE = /[\uE200-\uE202]/gu;
+const OPENAI_PUA_START = "\uE200";
+const OPENAI_PUA_END = "\uE201";
+const OPENAI_PUA_SEP = "\uE202";
+const MAX_PUA_SPAN_CHARS = 8_192;
+
+function createOpenAIPuaFilter() {
+	let spanBuffer = "";
+	let inSpan = false;
+
+	const finalizeUnclosed = (buf: string): string => buf.replace(OPENAI_PUA_RE, "");
+
+	const push = (chunk: string): string => {
+		let out = "";
+		for (let i = 0; i < chunk.length; i++) {
+			const ch = chunk[i] ?? "";
+			if (!inSpan) {
+				if (ch === OPENAI_PUA_START) {
+					inSpan = true;
+					spanBuffer = ch;
+				} else if (ch !== OPENAI_PUA_END && ch !== OPENAI_PUA_SEP) {
+					out += ch;
+				}
+				continue;
+			}
+			spanBuffer += ch;
+			if (ch === OPENAI_PUA_END) {
+				if (!spanBuffer.includes(OPENAI_PUA_SEP)) {
+					out += finalizeUnclosed(spanBuffer);
+				}
+				spanBuffer = "";
+				inSpan = false;
+			} else if (ch === OPENAI_PUA_START) {
+				out += finalizeUnclosed(spanBuffer.slice(0, -1));
+				spanBuffer = ch;
+			} else if (spanBuffer.length > MAX_PUA_SPAN_CHARS) {
+				out += finalizeUnclosed(spanBuffer);
+				spanBuffer = "";
+				inSpan = false;
+			}
+		}
+		return out;
+	};
+
+	const flush = (): string => {
+		if (!inSpan) return "";
+		const remaining = spanBuffer.includes(OPENAI_PUA_SEP) ? "" : finalizeUnclosed(spanBuffer);
+		spanBuffer = "";
+		inSpan = false;
+		return remaining;
+	};
+
+	return { push, flush };
+}
+
+function stripOpenAIPuaComplete(text: string): string {
+	const filter = createOpenAIPuaFilter();
+	return filter.push(text) + filter.flush();
+}
+
+function collectSourcesFromAnnotation(raw: unknown, out: Map<string, InferenceSearchSource>): void {
+	if (!isPlainRecord(raw)) return;
+	if (raw.type === "url_citation" && typeof raw.url === "string" && raw.url.length > 0) {
+		out.set(raw.url, {
+			url: raw.url,
+			...(typeof raw.title === "string" ? { title: raw.title } : {}),
+			...(typeof raw.start_index === "number" ? { startIndex: raw.start_index } : {}),
+			...(typeof raw.end_index === "number" ? { endIndex: raw.end_index } : {}),
+		});
+	}
+}
+
+function collectSourcesFromItem(item: unknown, out: Map<string, InferenceSearchSource>): void {
+	if (!isPlainRecord(item)) return;
+	if (
+		item.type === "web_search_call" &&
+		isPlainRecord(item.action) &&
+		Array.isArray(item.action.sources)
+	) {
+		for (const src of item.action.sources) {
+			if (!isPlainRecord(src) || typeof src.url !== "string" || src.url.length === 0) continue;
+			out.set(src.url, {
+				url: src.url,
+				...(typeof src.title === "string" ? { title: src.title } : {}),
+				...(typeof src.snippet === "string" ? { snippet: src.snippet } : {}),
+			});
+		}
+	}
+	if (Array.isArray(item.content)) {
+		for (const part of item.content) {
+			if (isPlainRecord(part) && Array.isArray(part.annotations)) {
+				for (const ann of part.annotations) collectSourcesFromAnnotation(ann, out);
+			}
+		}
+	}
+}
+
+function observeOpenAISourcesAndWrap(
+	frames: Stream.Stream<SseFrame, InferenceProviderError>,
+	observeFn: (
+		frames: Stream.Stream<SseFrame, InferenceProviderError>,
+	) => Stream.Stream<InferenceStreamEvent, InferenceProviderError>,
+	appliedLeftOut: LeftOutMemo | undefined,
+): Stream.Stream<InferenceStreamEvent, InferenceProviderError> {
+	const sources = new Map<string, InferenceSearchSource>();
+	const inspected = frames.pipe(
+		Stream.tap((frame) =>
+			Effect.sync(() => {
+				try {
+					const parsed: unknown = JSON.parse(frame.data);
+					if (!isPlainRecord(parsed)) return;
+					if (parsed.type === "response.output_text.annotation.added") {
+						collectSourcesFromAnnotation(parsed.annotation, sources);
+					} else if (
+						parsed.type === "response.output_item.added" ||
+						parsed.type === "response.output_item.done"
+					) {
+						collectSourcesFromItem(parsed.item, sources);
+					} else if (
+						(parsed.type === "response.completed" || parsed.type === "response.incomplete") &&
+						isPlainRecord(parsed.response) &&
+						Array.isArray(parsed.response.output)
+					) {
+						for (const item of parsed.response.output) collectSourcesFromItem(item, sources);
+					}
+				} catch {}
+			}),
+		),
+	);
+	const puaFilter = createOpenAIPuaFilter();
+	return observeFn(inspected).pipe(
+		Stream.flatMap((event) => {
+			if (event._tag === "TextDelta") {
+				const cleaned = puaFilter.push(event.delta);
+				if (cleaned.length === 0) return Stream.empty;
+				return Stream.succeed<InferenceStreamEvent>({ ...event, delta: cleaned });
+			}
+			if (event._tag === "ResponseCompleted") {
+				const tail = puaFilter.flush();
+				const out: InferenceStreamEvent[] = [];
+				if (tail.length > 0) {
+					out.push({ _tag: "TextDelta", delta: tail, outputIndex: 0 });
+				}
+				const collected = sources.size > 0 ? [...sources.values()] : undefined;
+				out.push({
+					...event,
+					response: {
+						...event.response,
+						text: stripOpenAIPuaComplete(event.response.text),
+						...(collected ? { sources: collected } : {}),
+						...(appliedLeftOut ? { leftOut: appliedLeftOut } : {}),
+					},
+				});
+				return Stream.fromIterable(out);
+			}
+			return Stream.succeed(event);
+		}),
+	);
+}
 
 export interface OpenAIResponsesProviderConfig {
 	readonly catalogue?: Pick<CatalogueServiceApi, "capabilitiesForModel">;
@@ -190,8 +358,6 @@ export function createResponsesProvider(
 						code: "invalid_grant",
 						message: "Invalid subscription access token.",
 					});
-				const OpenAICtor = yield* loadOpenAISdk();
-
 				const baseURL = (config.baseURL ?? OPENAI_API_RESOURCE).replace(/\/+$/u, "");
 				const qualified = config.catalogue
 					? yield* config.catalogue.capabilitiesForModel(request.model, grant.profileId).pipe(
@@ -222,6 +388,10 @@ export function createResponsesProvider(
 						)
 					: undefined;
 				const outgoing = search ? withHostedSearch(request) : request;
+				const registryOpt = yield* Effect.serviceOption(InferenceDialectRegistry);
+				const resolvedDialect = Option.isSome(registryOpt)
+					? yield* registryOpt.value.get(outgoing.dialect ?? "openai", baseURL)
+					: resolveDefaultDialect(outgoing.dialect ?? "openai", baseURL);
 				const socketTransport = config.webSocket;
 				const socketFrames =
 					socketTransport && caps.webSocket === "yes"
@@ -229,6 +399,7 @@ export function createResponsesProvider(
 								const viaSocket = yield* finalizeOpenAIResponsesRequest(outgoing, {
 									transport: "websocket",
 									capabilities: caps,
+									dialect: resolvedDialect,
 								});
 								const session = yield* socketSession(
 									grant.accessToken,
@@ -276,21 +447,24 @@ export function createResponsesProvider(
 							)
 						: Option.none();
 				if (Option.isSome(socketFrames))
-					return observeOpenAIResponsesStream(socketFrames.value.frames, {
-						requestFrame: socketFrames.value.requestFrame,
-						...(search ? { search } : {}),
-						ttl12h: false,
-						model: request.model,
-						provider: "openai",
-						profileId: grant.profileId,
-						nowMs,
-					});
+					return observeOpenAISourcesAndWrap(
+						socketFrames.value.frames,
+						(frames) =>
+							observeOpenAIResponsesStream(frames, {
+								requestFrame: socketFrames.value.requestFrame,
+								...(search ? { search } : {}),
+								ttl12h: false,
+								model: request.model,
+								provider: "openai",
+								profileId: grant.profileId,
+								nowMs,
+							}),
+						outgoing.leftOut,
+					).pipe(guardRepetition(), guardReasoningBurst({ clock }));
 
-				const finalized = yield* finalizeOpenAIResponsesRequest(outgoing, {
-					transport: "http",
-					capabilities: caps,
-				});
-
+				const hasImages = outgoing.messages.some(
+					(m) => Array.isArray(m.content) && m.content.some((p) => p.type === "image"),
+				);
 				const guardedConfig: HudsonGuardedFetchConfig = {
 					...(config.baseFetch ? { baseFetch: config.baseFetch } : {}),
 					allowedOrigins: [new URL(baseURL).origin],
@@ -298,65 +472,126 @@ export function createResponsesProvider(
 					...(config.defaultHeaders ? { defaultHeaders: config.defaultHeaders } : {}),
 					headerTimeoutMs: config.headerTimeoutMs ?? HEADER_TIMEOUT_MS,
 					eventIdleTimeoutMs: config.eventIdleTimeoutMs ?? EVENT_IDLE_TIMEOUT_MS,
+					...(hasImages ? { meteredUpload: true } : {}),
 					clock,
 				};
 				const guardedFetch = createHudsonGuardedFetch(guardedConfig);
 
-				const sdkClient = new OpenAICtor({
-					apiKey: Redacted.value(grant.accessToken),
-					baseURL,
-					fetch: guardedFetch,
-					...(config.defaultHeaders ? { defaultHeaders: config.defaultHeaders } : {}),
-					maxRetries: 0,
-				});
-				config.onSdkClientCreated?.(sdkClient);
+				if (config.onSdkClientCreated) {
+					const OpenAICtor = yield* loadOpenAISdk();
+					const sdkClient = new OpenAICtor({
+						apiKey: Redacted.value(grant.accessToken),
+						baseURL,
+						fetch: guardedFetch,
+						...(config.defaultHeaders ? { defaultHeaders: config.defaultHeaders } : {}),
+						maxRetries: 0,
+					});
+					config.onSdkClientCreated(sdkClient);
+				}
 
 				const endpoint = `${baseURL}${OPENAI_RESPONSES_PATH}`;
-				const headers = new Headers({
-					authorization: `Bearer ${Redacted.value(grant.accessToken)}`,
-					"content-type": "application/json",
-					accept: "text/event-stream",
-					"x-client-request-id": request.requestId,
-					...(request.sessionId ? { session_id: request.sessionId } : {}),
-				});
+				const threadIdHeader = request.sessionId
+					? request.sessionId.split(":")[0] || request.sessionId
+					: undefined;
 
-				const response = yield* Effect.mapError(
-					guardedFetch.send(endpoint, {
-						method: "POST",
-						headers,
-						body: finalized.serializedBytes,
-						...(request.signal ? { signal: request.signal } : {}),
-					}),
-					(err) =>
-						classifyProviderFailure({
-							error: err,
-							nowMs,
-							profileId: grant.profileId,
-							partialDiscarded: false,
-						}),
+				const sendOpenAIWithLeftOut = (
+					activeRequest: InferenceRequest,
+					leftOutRetried: boolean,
+				): Effect.Effect<
+					{
+						readonly response: Response;
+						readonly finalized: Awaited<
+							ReturnType<typeof finalizeOpenAIResponsesRequest>
+						> extends Effect.Effect<infer A, infer _E>
+							? A
+							: never;
+						readonly ttl12h: boolean;
+						readonly appliedLeftOut: LeftOutMemo | undefined;
+					},
+					InferenceProviderError
+				> =>
+					Effect.gen(function* () {
+						const finalized = yield* finalizeOpenAIResponsesRequest(activeRequest, {
+							transport: "http",
+							capabilities: caps,
+							dialect: resolvedDialect,
+						});
+						const headers = new Headers({
+							authorization: `Bearer ${Redacted.value(grant.accessToken)}`,
+							"content-type": "application/json",
+							accept: "text/event-stream",
+							"x-client-request-id": activeRequest.requestId,
+							...(activeRequest.sessionId ? { "session-id": activeRequest.sessionId } : {}),
+							...(threadIdHeader ? { "thread-id": threadIdHeader } : {}),
+						});
+						const sendResult = yield* guardedFetch
+							.send(endpoint, {
+								method: "POST",
+								headers,
+								body: finalized.serializedBytes,
+								...(activeRequest.signal ? { signal: activeRequest.signal } : {}),
+							})
+							.pipe(Effect.result);
+
+						if (sendResult._tag === "Failure") {
+							const err = sendResult.failure;
+							if (!leftOutRetried && hasImages && err.uploadUnfinished) {
+								const memo = recordLeftOutMemo(activeRequest.messages, "image_upload_stalled");
+								if (memo) {
+									return yield* sendOpenAIWithLeftOut({ ...activeRequest, leftOut: memo }, true);
+								}
+							}
+							return yield* Effect.fail(
+								classifyProviderFailure({
+									error: err,
+									nowMs,
+									profileId: grant.profileId,
+									partialDiscarded: false,
+								}),
+							);
+						}
+
+						const response = sendResult.success;
+						const nestedRetention = finalized.payload.prompt_cache_options;
+						const ttl12h =
+							finalized.payload.prompt_cache_retention === "12h" ||
+							(isPlainRecord(nestedRetention) && nestedRetention.ttl === "12h");
+
+						if (!response.ok) {
+							const retryAfterMs = parseRetryAfterMs(response.headers.get("retry-after"), nowMs);
+							const errorText = yield* Effect.promise(() =>
+								response.text().catch(() => `HTTP ${String(response.status)}`),
+							);
+							if (
+								!leftOutRetried &&
+								hasImages &&
+								(response.status === 400 || response.status === 413 || response.status === 422) &&
+								/(?:image|vision|too\s+many\s+images|invalid_image)/iu.test(errorText)
+							) {
+								const memo = recordLeftOutMemo(activeRequest.messages, "image_exceeded");
+								if (memo) {
+									return yield* sendOpenAIWithLeftOut({ ...activeRequest, leftOut: memo }, true);
+								}
+							}
+							return yield* Effect.fail(
+								classifyProviderFailure({
+									status: response.status,
+									ttl12h,
+									body: errorText,
+									...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+									nowMs,
+									profileId: grant.profileId,
+									partialDiscarded: false,
+								}),
+							);
+						}
+						return { response, finalized, ttl12h, appliedLeftOut: activeRequest.leftOut };
+					});
+
+				const { response, finalized, ttl12h, appliedLeftOut } = yield* sendOpenAIWithLeftOut(
+					outgoing,
+					false,
 				);
-
-				const nestedRetention = finalized.payload.prompt_cache_options;
-				const ttl12h =
-					finalized.payload.prompt_cache_retention === "12h" ||
-					(isPlainRecord(nestedRetention) && nestedRetention.ttl === "12h");
-				if (!response.ok) {
-					const retryAfterMs = parseRetryAfterMs(response.headers.get("retry-after"), nowMs);
-					const errorText = yield* Effect.promise(() =>
-						response.text().catch(() => `HTTP ${String(response.status)}`),
-					);
-					return yield* Effect.fail(
-						classifyProviderFailure({
-							status: response.status,
-							ttl12h,
-							body: errorText,
-							...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
-							nowMs,
-							profileId: grant.profileId,
-							partialDiscarded: false,
-						}),
-					);
-				}
 
 				if (!response.body) {
 					return yield* Effect.fail(
@@ -375,15 +610,20 @@ export function createResponsesProvider(
 					...(request.signal ? { signal: request.signal } : {}),
 				});
 
-				return observeOpenAIResponsesStream(sseFrames, {
-					requestFrame: requestFrame(finalized),
-					...(search ? { search } : {}),
-					ttl12h,
-					model: request.model,
-					provider: "openai",
-					profileId: grant.profileId,
-					nowMs,
-				});
+				return observeOpenAISourcesAndWrap(
+					sseFrames,
+					(frames) =>
+						observeOpenAIResponsesStream(frames, {
+							requestFrame: requestFrame(finalized),
+							...(search ? { search } : {}),
+							ttl12h,
+							model: request.model,
+							provider: "openai",
+							profileId: grant.profileId,
+							nowMs,
+						}),
+					appliedLeftOut,
+				).pipe(guardRepetition(), guardReasoningBurst({ clock }));
 			}),
 		);
 
@@ -405,5 +645,5 @@ export function OpenAIResponsesLive(
 				clock: config.clock ?? clock,
 			}),
 		),
-	);
+	).pipe(Layer.provide(InferenceDialectRegistryLive));
 }

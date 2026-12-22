@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { endianness } from "node:os";
 import * as Effect from "effect/Effect";
 
 interface TcpEndpoint {
@@ -12,17 +13,46 @@ const isLoopbackAddress = (address: string): boolean => LOOPBACK_ADDRESSES.has(a
 
 const hexPort = (endpoint: string): number => Number.parseInt(endpoint.split(":")[1] ?? "", 16);
 
-// external(proc-net-tcp): in /proc/net/tcp the whitespace columns are sl, local_address, rem_address, st, queues, timer, retransmits, uid; ports are big-endian hex after the colon.
+const isLittleEndian = endianness() === "LE";
+
+const isLoopbackHexIp = (endpoint: string, isV6: boolean): boolean => {
+	const hexIp = endpoint.split(":")[0]?.toUpperCase() ?? "";
+	if (!isV6) {
+		if (!/^[0-9A-F]{8}$/u.test(hexIp)) return false;
+		const firstOctet = isLittleEndian ? hexIp.slice(6, 8) : hexIp.slice(0, 2);
+		return firstOctet === "7F";
+	}
+	if (!/^[0-9A-F]{32}$/u.test(hexIp)) return false;
+	const v6Loopback = isLittleEndian
+		? "00000000000000000000000001000000"
+		: "00000000000000000000000000000001";
+	const v4MappedLoopback = isLittleEndian ? "0000000000000000FFFF0000" : "00000000000000000000FFFF";
+	if (hexIp === v6Loopback) return true;
+	if (hexIp.startsWith(v4MappedLoopback)) {
+		const tail = hexIp.slice(24);
+		return (isLittleEndian ? tail.slice(6, 8) : tail.slice(0, 2)) === "7F";
+	}
+	return false;
+};
+
+// external(proc-net-tcp): in /proc/net/tcp the whitespace columns are sl, local_address, rem_address, st, queues, timer, retransmits, uid; st=01 is TCP_ESTABLISHED and ports/IPs are hex.
 const procPeerUid = (client: TcpEndpoint, server: TcpEndpoint) =>
 	Effect.promise(async () => {
-		for (const table of ["/proc/net/tcp", "/proc/net/tcp6"]) {
+		for (const [table, isV6] of [
+			["/proc/net/tcp", false],
+			["/proc/net/tcp6", true],
+		] as const) {
 			const text = await readFile(table, "utf8").catch(() => "");
 			for (const line of text.split("\n").slice(1)) {
 				const columns = line.trim().split(/\s+/u);
-				const [, local, remote, , , , , uid] = columns;
-				if (local === undefined || remote === undefined || uid === undefined) continue;
-				if (hexPort(local) === client.port && hexPort(remote) === server.port)
-					return Number.parseInt(uid, 10);
+				const [, local, remote, state, , , , uid] = columns;
+				if (local === undefined || remote === undefined || state !== "01" || uid === undefined)
+					continue;
+				if (!isLoopbackHexIp(local, isV6) || !isLoopbackHexIp(remote, isV6)) continue;
+				if (hexPort(local) === client.port && hexPort(remote) === server.port) {
+					const parsed = Number.parseInt(uid, 10);
+					return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : undefined;
+				}
 			}
 		}
 		return undefined;

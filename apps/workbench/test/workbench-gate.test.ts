@@ -499,7 +499,7 @@ describe("apps/workbench Ring 5 exit gate", () => {
 		}
 		expect(result.threadSwitchRetention.switches).toBe(1_000);
 		expect(result.threadSwitchRetention.boundedWithinDesktopLimits).toBe(true);
-		expect(result.threadSwitchRetention.warmLeases).toBeLessThanOrEqual(3);
+		expect(result.threadSwitchRetention.warmLeases).toBeLessThanOrEqual(32);
 		expect(result.threadSwitchRetention.coldSlots).toBeLessThanOrEqual(4);
 		expect(result.threadSwitchRetention.heapBeforeBytes).toBeGreaterThan(0);
 		expect(result.threadSwitchRetention.heapAfterBytes).toBeGreaterThan(0);

@@ -85,6 +85,7 @@ const InferenceRegistration = stored({
 export const inferenceContracts = {
 	"usage.forward": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			rows: Schema.Array(
 				args({
@@ -230,6 +231,7 @@ export const inferenceContracts = {
 	},
 	"inference.profiles.list": {
 		mutation: false,
+		replay: "safe",
 		params: args({ attemptId: Schema.optionalKey(SignInAttemptIdString) }),
 		result: stored({
 			profiles: Schema.Array(
@@ -315,6 +317,7 @@ export const inferenceContracts = {
 	},
 	"inference.profile.borrow": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			profileId: InferenceProfileIdString,
 			authorityHostId: HostIdString,
@@ -328,11 +331,13 @@ export const inferenceContracts = {
 	},
 	"inference.profile.registration": {
 		mutation: false,
+		replay: "safe",
 		params: args({ profileId: InferenceProfileIdString }),
 		result: InferenceRegistration,
 	},
 	"inference.profile.update": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			profileId: InferenceProfileIdString,
 			label: Schema.optionalKey(TrimmedLabel),
@@ -347,12 +352,14 @@ export const inferenceContracts = {
 	},
 	"inference.evaluation.start": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		directLocalOnly: true,
 		params: args(PaidProbeBudget),
 		result: stored({ run: NonEmptyText }),
 	},
 	"inference.evaluation.step": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		directLocalOnly: true,
 		params: args({
 			run: NonEmptyText,
@@ -364,6 +371,7 @@ export const inferenceContracts = {
 	},
 	"inference.qualification.start": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		directLocalOnly: true,
 		params: args({
 			...PaidProbeBudget,
@@ -374,12 +382,14 @@ export const inferenceContracts = {
 	},
 	"inference.qualification.cancel": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		directLocalOnly: true,
 		params: args({ probeId: NonEmptyText }),
 		result: stored({ cancelled: Schema.Literal(true) }),
 	},
 	"inference.qualification.step": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		directLocalOnly: true,
 		params: args({ probeId: NonEmptyText, sequence: Schema.Int }),
 		result: stored({
@@ -392,6 +402,7 @@ export const inferenceContracts = {
 	},
 	"inference.qualification.run": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		directLocalOnly: true,
 		params: args({
 			profileId: InferenceProfileIdString,
@@ -415,6 +426,7 @@ export const inferenceContracts = {
 	},
 	"inference.profile.tombstone": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			accountId: AccountIdString,
 			tombstone: stored({
@@ -430,16 +442,19 @@ export const inferenceContracts = {
 	},
 	"inference.consent.grant": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ profileId: InferenceProfileIdString, textVersion: IntAboveZero }),
 		result: stored({}),
 	},
 	"inference.notice.ack": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ profileId: InferenceProfileIdString }),
 		result: stored({}),
 	},
 	"inference.signout": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			profileId: InferenceProfileIdString,
 			scope: Schema.Literals(["host", "account"]),
@@ -451,6 +466,7 @@ export const inferenceContracts = {
 	},
 	"inference.models.list": {
 		mutation: false,
+		replay: "safe",
 		params: args({ profileId: InferenceProfileIdString }),
 		result: stored({
 			catalogueRev: NonNegInt,
@@ -473,11 +489,13 @@ export const inferenceContracts = {
 	},
 	"inference.limit.probe": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ profileId: InferenceProfileIdString }),
 		result: stored({}),
 	},
 	"inference.usage.query": {
 		mutation: false,
+		replay: "safe",
 		params: args({
 			scope: Schema.Union([
 				args({ kind: Schema.Literal("host") }),
@@ -522,6 +540,7 @@ export const inferenceContracts = {
 	},
 	"inference.preflight": {
 		mutation: false,
+		replay: "safe",
 		params: args({
 			profileId: InferenceProfileIdString,
 			model: NonEmptyText,
@@ -566,6 +585,7 @@ export const inferenceContracts = {
 	},
 	"inference.signin.start": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			mode: Schema.Literals(["first", "returning", "reconsent"]),
 			listen: Schema.Literals(["host", "client"]),
@@ -584,16 +604,19 @@ export const inferenceContracts = {
 	},
 	"inference.signin.complete": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ attemptId: SignInAttemptIdString, callbackUrl: NonEmptyText }),
 		result: stored({}),
 	},
 	"inference.signin.cancel": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ attemptId: SignInAttemptIdString }),
 		result: stored({}),
 	},
 	"inference.transfer.start": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			destination: HostIdString,
 			mode: Schema.Literals(["first", "returning"]),
@@ -621,6 +644,7 @@ export const inferenceContracts = {
 	},
 	"inference.transfer.seal": {
 		mutation: false,
+		replay: "safe",
 		params: args({ attemptId: SignInAttemptIdString }),
 		result: Schema.Union([
 			stored({ state: Schema.Literal("pending") }),
@@ -637,6 +661,7 @@ export const inferenceContracts = {
 	},
 	"inference.transfer.acknowledge": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			attemptId: SignInAttemptIdString,
 			acknowledgement: stored({
@@ -649,6 +674,7 @@ export const inferenceContracts = {
 	},
 	"credential.lease.install": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			custodianHostId: HostIdString,
 			grant: Schema.Record(Schema.String, Schema.Unknown),
@@ -665,6 +691,7 @@ export const inferenceContracts = {
 	},
 	"credential.lease.revoke": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			custodianHostId: HostIdString,
 			notice: Schema.Record(Schema.String, Schema.Unknown),
@@ -673,6 +700,7 @@ export const inferenceContracts = {
 	},
 	"credential.lease.list": {
 		mutation: false,
+		replay: "safe",
 		params: args({}),
 		result: stored({
 			leases: Schema.Array(
@@ -690,6 +718,7 @@ export const inferenceContracts = {
 	},
 	"credential.lease.acquire": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			lease: CredentialLeaseIdString,
 			profileId: InferenceProfileIdString,
@@ -737,6 +766,7 @@ export const inferenceContracts = {
 	},
 	"inference.session.import": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			enc: Base64UrlString.pipe(Schema.check(Schema.isMinLength(87), Schema.isMaxLength(87))),
 			sealed: Base64UrlString.pipe(Schema.check(Schema.isMinLength(1))),

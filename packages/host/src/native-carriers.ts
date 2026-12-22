@@ -15,6 +15,11 @@ import * as FiberSet from "effect/FiberSet";
 import * as Queue from "effect/Queue";
 import * as Scope from "effect/Scope";
 import type { RTCDataChannel, RTCPeerConnection } from "werift";
+import {
+	type CarrierAdmissionPermit,
+	type CarrierAdmissionService,
+	makeCarrierAdmission,
+} from "./carrier-admission.ts";
 import { HostCallError } from "./errors.ts";
 import {
 	isLiveDevice,
@@ -62,6 +67,7 @@ export interface NativeCarriers {
 interface NativeCarriersOptions {
 	readonly host: NoiseBridgeHost;
 	readonly trust: NativeNoiseTrust;
+	readonly admission?: CarrierAdmissionService;
 	readonly lanBind?: string;
 	readonly iceServers?: readonly { readonly urls: string }[];
 }
@@ -70,6 +76,7 @@ interface NativeLanOptions {
 	readonly bind: string;
 	readonly host: NoiseBridgeHost;
 	readonly trust: NativeNoiseTrust;
+	readonly admission?: CarrierAdmissionService;
 }
 
 export function nativeNoiseTrust(
@@ -92,23 +99,53 @@ export function nativeNoiseTrust(
 	};
 }
 
-function makeAttach(options: Pick<NativeCarriersOptions, "host" | "trust">) {
+function makeAttach(options: Pick<NativeCarriersOptions, "host" | "trust" | "admission">) {
 	return Effect.gen(function* () {
 		const parent = yield* Scope.Scope;
 		const runFork = yield* FiberSet.makeRuntime<never, void, never>();
-		const attach = (wire: CarrierWire) =>
+		const admission = options.admission ?? (yield* makeCarrierAdmission());
+		const attach = (wire: CarrierWire, sourceAddress?: string) =>
 			Effect.gen(function* () {
 				const scope = yield* Scope.fork(parent);
+				let permit: CarrierAdmissionPermit | undefined = yield* admission.acquireAdmission(
+					sourceAddress,
+					"stranger",
+				);
+				if (!permit) {
+					wire.close();
+					yield* Scope.close(scope, Exit.void);
+					return { push: () => {}, close: () => {} } satisfies CarrierInput;
+				}
 				const inbox = yield* Queue.unbounded<Uint8Array>();
 				let bridge: NoiseBridge | undefined;
+				let bound = false;
+				let struck = false;
 				let pending = 0;
 				let ended = false;
+				const strikeOnce = () => {
+					if (struck) return Effect.void;
+					struck = true;
+					return admission.recordStrike(sourceAddress).pipe(Effect.asVoid);
+				};
 				const close = () => {
 					if (ended) return;
 					ended = true;
 					wire.close();
 					runFork(Scope.close(scope, Exit.void));
 				};
+				const deadlineFiber = yield* Effect.forkIn(
+					Effect.sleep(Duration.millis(admission.handshakeDeadlineMs)).pipe(
+						Effect.andThen(
+							Effect.gen(function* () {
+								if (!bound && !ended) {
+									yield* strikeOnce();
+									close();
+								}
+							}),
+						),
+					),
+					scope,
+				);
 				const handle = (bytes: Uint8Array) =>
 					Effect.gen(function* () {
 						if (bridge) return yield* bridge.receive(bytes);
@@ -117,7 +154,16 @@ function makeAttach(options: Pick<NativeCarriersOptions, "host" | "trust">) {
 							claim && claim.account === options.host.accountId
 								? yield* options.trust.principal(claim.principal)
 								: undefined;
-						if (!principal) return close();
+						if (!principal) {
+							yield* strikeOnce();
+							return close();
+						}
+						const tier = principal.record.kind === "host" ? "team" : "paired";
+						const upgraded = permit ? yield* admission.upgradePermit(permit, tier) : undefined;
+						if (!upgraded) {
+							return close();
+						}
+						permit = upgraded;
 						bridge = makeNoiseBridge(options.host, {
 							principal,
 							plaintextLimit: () => NOISE_CARRIER_PLAINTEXT_BYTES,
@@ -130,8 +176,16 @@ function makeAttach(options: Pick<NativeCarriersOptions, "host" | "trust">) {
 										close();
 									}
 								}),
-							closed: () => Effect.sync(close),
-							...(wire.onBound ? { onBound: wire.onBound } : {}),
+							closed: (reason) =>
+								(!bound || reason !== noiseRouteClose.normal ? strikeOnce() : Effect.void).pipe(
+									Effect.ensuring(Effect.sync(close)),
+								),
+							onBound: () => {
+								bound = true;
+								deadlineFiber.interruptUnsafe();
+								runFork(admission.clearStrikes(sourceAddress));
+								wire.onBound?.();
+							},
 							runFork: (effect) => {
 								runFork(effect);
 							},
@@ -146,20 +200,39 @@ function makeAttach(options: Pick<NativeCarriersOptions, "host" | "trust">) {
 				yield* Effect.forkIn(Effect.forever(Queue.take(inbox).pipe(Effect.flatMap(handle))), scope);
 				yield* Scope.addFinalizer(
 					scope,
-					Effect.suspend(() => bridge?.close(noiseRouteClose.normal, false) ?? Effect.void),
+					Effect.gen(function* () {
+						deadlineFiber.interruptUnsafe();
+						if (bridge) yield* bridge.close(noiseRouteClose.normal, false);
+						if (permit) {
+							const held = permit;
+							permit = undefined;
+							yield* held.release;
+						}
+					}),
 				);
 				return {
 					push: (bytes) => {
 						if (ended) return;
 						pending += bytes.byteLength;
-						if (bytes.byteLength > NOISE_CARRIER_RECORD_BYTES || pending > MAX_PENDING_BYTES)
+						if (bytes.byteLength > NOISE_CARRIER_RECORD_BYTES || pending > MAX_PENDING_BYTES) {
+							if (!bound) {
+								runFork(strikeOnce().pipe(Effect.ensuring(Effect.sync(close))));
+								return;
+							}
 							return close();
+						}
 						Queue.offerUnsafe(inbox, bytes);
 					},
-					close,
+					close: () => {
+						if (!bound && !ended && bridge !== undefined) {
+							runFork(strikeOnce().pipe(Effect.ensuring(Effect.sync(close))));
+							return;
+						}
+						close();
+					},
 				} satisfies CarrierInput;
 			});
-		return { attach, runFork };
+		return { attach, runFork, admission };
 	});
 }
 
@@ -167,7 +240,7 @@ type Attach = Effect.Success<ReturnType<typeof makeAttach>>;
 
 function listenNativeLanWithAttach(
 	bind: string,
-	{ attach }: Attach,
+	{ attach, admission }: Attach,
 ): Effect.Effect<readonly string[], HostCallError, Scope.Scope> {
 	return Effect.gen(function* () {
 		const locator = URL.parse(`ws://${bind}`);
@@ -187,7 +260,7 @@ function listenNativeLanWithAttach(
 		const server = yield* Effect.acquireRelease(
 			Effect.try({
 				try: () =>
-					Bun.serve<{ input?: CarrierInput }, never>({
+					Bun.serve<{ input?: CarrierInput; peerAddress?: string }, never>({
 						hostname,
 						port: locator.port ? Number(locator.port) : 0,
 						fetch(request, server) {
@@ -199,7 +272,10 @@ function listenNativeLanWithAttach(
 								new URL(request.url).pathname !== "/ssp"
 							)
 								return new Response(null, { status: 403 });
-							return server.upgrade(request, { data: {} })
+							if (Effect.runSync(admission.isBlocked(peer.address))) {
+								return new Response(null, { status: 429 });
+							}
+							return server.upgrade(request, { data: { peerAddress: peer.address } })
 								? undefined
 								: new Response(null, { status: 426 });
 						},
@@ -210,12 +286,15 @@ function listenNativeLanWithAttach(
 							closeOnBackpressureLimit: true,
 							open(ws) {
 								ws.data.input = Effect.runSync(
-									attach({
-										send: (bytes) => {
-											ws.sendBinary(bytes);
+									attach(
+										{
+											send: (bytes) => {
+												ws.sendBinary(bytes);
+											},
+											close: () => ws.close(),
 										},
-										close: () => ws.close(),
-									}),
+										ws.data.peerAddress,
+									),
 								);
 							},
 							message(ws, message) {
@@ -244,7 +323,11 @@ export function listenNativeLan(
 	options: NativeLanOptions,
 ): Effect.Effect<readonly string[], HostCallError, Scope.Scope> {
 	return Effect.gen(function* () {
-		const carriers = yield* makeAttach({ host: options.host, trust: options.trust });
+		const carriers = yield* makeAttach({
+			host: options.host,
+			trust: options.trust,
+			...(options.admission !== undefined ? { admission: options.admission } : {}),
+		});
 		return yield* listenNativeLanWithAttach(options.bind, carriers);
 	});
 }
@@ -262,7 +345,7 @@ interface IceProtocol {
 const rtcFailure = (message: string) => new HostCallError({ code: "unavailable", message });
 
 function makeNativeRtcResponder(
-	{ attach, runFork }: Attach,
+	{ attach, runFork, admission }: Attach,
 	iceServers: readonly { readonly urls: string }[],
 ): Effect.Effect<NativeRtcResponder, never, Scope.Scope> {
 	return Effect.gen(function* () {
@@ -274,6 +357,7 @@ function makeNativeRtcResponder(
 		);
 
 		const accept = (
+			id: string,
 			attempt: Attempt,
 			channel: RTCDataChannel,
 			inputs: CarrierInput[],
@@ -288,13 +372,16 @@ function makeNativeRtcResponder(
 			)
 				return attempt.close();
 			const input = Effect.runSync(
-				attach({
-					send: (bytes) => {
-						if (channel.readyState === "open") channel.send(Buffer.from(bytes));
+				attach(
+					{
+						send: (bytes) => {
+							if (channel.readyState === "open") channel.send(Buffer.from(bytes));
+						},
+						close: attempt.close,
+						onBound,
 					},
-					close: attempt.close,
-					onBound,
-				}),
+					`rtc:${id}`,
+				),
 			);
 			inputs.push(input);
 			channel.onmessage = ({ data }) => {
@@ -307,6 +394,13 @@ function makeNativeRtcResponder(
 
 		const offer: NativeRtcResponder["offer"] = ({ attempt: id, sdp }) =>
 			Effect.gen(function* () {
+				if (yield* admission.isBlocked(`rtc:${id}`)) {
+					return yield* new HostCallError({
+						code: "busy",
+						message: "Too many failed RTC handshake attempts",
+						retryAfterMs: admission.handshakeDeadlineMs,
+					});
+				}
 				if (attempts.has(id))
 					return yield* new HostCallError({
 						code: "conflict",
@@ -359,7 +453,7 @@ function makeNativeRtcResponder(
 					if (["failed", "closed", "disconnected"].includes(peer.connectionState)) attempt.close();
 				};
 				peer.ondatachannel = ({ channel }) =>
-					accept(attempt, channel, inputs, () => {
+					accept(id, attempt, channel, inputs, () => {
 						attempt.bound = true;
 						deadlineFiber?.interruptUnsafe();
 						deadlineFiber = undefined;

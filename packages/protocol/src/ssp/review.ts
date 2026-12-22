@@ -99,16 +99,19 @@ const Subject = { source: Source, digest: Hex64 };
 export const reviewContracts = {
 	"artifact.list": {
 		mutation: false,
+		replay: "safe",
 		params: args({ source: ThreadIdString }),
 		result: stored({ artifacts: Schema.Array(ArtifactRef) }),
 	},
 	"artifact.open": {
 		mutation: false,
+		replay: "safe",
 		params: args(Subject),
 		result: stored({ artifact: Artifact, data: Schema.NullOr(Base64UrlString) }),
 	},
 	"review.get": {
 		mutation: false,
+		replay: "safe",
 		params: args(Subject),
 		result: stored({
 			artifact: Artifact,
@@ -121,6 +124,7 @@ export const reviewContracts = {
 	},
 	"review.note": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			...Subject,
 			noteId: NoteId,
@@ -133,6 +137,7 @@ export const reviewContracts = {
 	},
 	"review.apply": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			...Subject,
 			notes: Schema.Array(args({ noteId: NoteId, revision: IntAboveZero })).check(
@@ -144,6 +149,7 @@ export const reviewContracts = {
 	},
 	"review.resolve": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			source: Source,
 			jobId: NonEmptyText,

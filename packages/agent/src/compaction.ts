@@ -51,7 +51,7 @@ export const COMPACTION_RESET_MESSAGES = 12;
 export const COMPACTION_RESET_MESSAGE_CHARS = 1_000;
 export const COMPACTION_TRANSCRIPT_RESULT_MAX_CHARS = 2_000;
 export const COMPACTION_TAIL_HINT_CODE_POINTS = 80;
-export const DEFAULT_IMAGE_ESTIMATED_TOKENS = 1_600;
+export const DEFAULT_IMAGE_ESTIMATED_TOKENS = 4_096;
 
 const RESERVED_TAG_RE =
 	/<(?=\/?(?:hudson_|(?:source|skill_content|skills_reloaded|capabilities_update|capabilities)(?=[\s/>]|$)))/giu;
@@ -606,7 +606,6 @@ export function selectBalancedCut(
 
 			const candidates = collectBalancedCutCandidates(entries, start);
 			if (candidates.length === 0) return undefined;
-
 			let keptTokens = 0;
 			let cut: number | undefined;
 			for (let index = entries.length - 1; index >= start; index--) {
@@ -617,16 +616,11 @@ export function selectBalancedCut(
 				cut = candidates.find((candidate) => candidate >= index) ?? candidates.at(-1);
 				break;
 			}
-
 			if (cut === undefined || cut <= start) return undefined;
-
 			const droppedSlice = entries.slice(0, cut);
 			const keptSlice = entries.slice(cut);
-			if (droppedSlice.length === 0 || keptSlice.length === 0) return undefined;
-
 			const firstKept = entries[cut];
-			if (!firstKept) return undefined;
-
+			if (droppedSlice.length === 0 || keptSlice.length === 0 || !firstKept) return undefined;
 			const droppedMessages = droppedSlice.map((entry) => entry.message);
 			const keptMessages = keptSlice.map((entry) => entry.message);
 

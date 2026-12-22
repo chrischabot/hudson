@@ -1069,6 +1069,11 @@ export interface DefaultNativeWorkLoaderOptions
 		| readonly import("@hudson/agent/catalogues").SkillCatalogueItem[];
 	readonly promptMemory?: { readonly text: string };
 	readonly promptContext?: import("@hudson/agent/prompts").ContextSnapshots;
+	readonly repositoryInstructions?: string;
+	readonly repositorySkills?: string;
+	readonly instructionsFile?: string;
+	readonly scratchpad?: string;
+	readonly userHome?: string;
 	readonly promptCodeMode?: string;
 	readonly codemodeEnabled?: boolean;
 	readonly enabledOverlays?: Readonly<Partial<Record<"utility" | "vision" | "reasoning", boolean>>>;
@@ -1098,7 +1103,7 @@ export function createDefaultNativeWorkLoader(
 	return (ctx) =>
 		Effect.gen(function* () {
 			// invariant(ADR-E06): dynamically import work-mode engine, tools, context, and compaction only when native work boot actually executes, keeping S1-S3 free of heavy runtime modules.
-			const [engineMod, toolsMod, compactionMod, contextMod, promptsMod, executive] =
+			const [engineMod, toolsMod, compactionMod, contextMod, promptsMod, executive, bootPromptMod] =
 				yield* Effect.tryPromise({
 					try: () =>
 						Promise.all([
@@ -1108,6 +1113,7 @@ export function createDefaultNativeWorkLoader(
 							import("@hudson/agent/context"),
 							import("@hudson/agent/prompts"),
 							import("@hudson/agent/executive-tools"),
+							import("./boot-prompt-loader.ts"),
 						]),
 					catch: (error) =>
 						new RunnerError({
@@ -1185,6 +1191,21 @@ export function createDefaultNativeWorkLoader(
 					}
 				});
 			const liveMount = options.liveMount;
+			const resolvedPromptContext = yield* bootPromptMod.prepareBootPromptContext(ctx.journal, {
+				cwd: effectiveCwd,
+				...(options.userHome !== undefined ? { userHome: options.userHome } : {}),
+				...(options.instructionsFile !== undefined
+					? { instructionsFile: options.instructionsFile }
+					: {}),
+				...(options.scratchpad !== undefined ? { scratchpad: options.scratchpad } : {}),
+				...(options.repositoryInstructions !== undefined
+					? { repositoryInstructions: options.repositoryInstructions }
+					: {}),
+				...(options.repositorySkills !== undefined
+					? { repositorySkills: options.repositorySkills }
+					: {}),
+				...(options.promptContext !== undefined ? { promptContext: options.promptContext } : {}),
+			});
 			const engine = yield* engineMod.makeThreadEngine({
 				journal: ctx.journal,
 				provider: options.provider,
@@ -1215,8 +1236,8 @@ export function createDefaultNativeWorkLoader(
 				...(liveMount
 					? { forgetWatermark: () => liveMount().pipe(Effect.map((m) => m.watermark)) }
 					: {}),
-				...(options.promptContext ? { promptContext: options.promptContext } : {}),
-				...(options.promptContext?.environment ? {} : { renderEnvironment }),
+				...(resolvedPromptContext ? { promptContext: resolvedPromptContext } : {}),
+				...(resolvedPromptContext?.environment ? {} : { renderEnvironment }),
 				...(options.promptCodeMode !== undefined ? { promptCodeMode: options.promptCodeMode } : {}),
 				...(options.codemodeEnabled !== undefined
 					? { codemodeEnabled: options.codemodeEnabled }
@@ -1422,19 +1443,9 @@ export function dispatchRunnerBoot<TNative = unknown, TExternal = unknown>(
 				if (ports.view?.onReady) {
 					yield* ports.view.onReady(snapshot, journal);
 				}
-				if (ports.onHelloReady) {
-					yield* ports.onHelloReady(hello);
-				}
+				if (ports.onHelloReady) yield* ports.onHelloReady(hello);
 				const metrics = yield* finalizeMetrics();
-				return {
-					mode: "view",
-					record,
-					journal,
-					mounts,
-					snapshot,
-					hello,
-					metrics,
-				};
+				return { mode: "view", record, journal, mounts, snapshot, hello, metrics };
 			}
 
 			case "maintenance": {
@@ -1442,19 +1453,9 @@ export function dispatchRunnerBoot<TNative = unknown, TExternal = unknown>(
 				const maintenance = yield* executeMaintenanceOperation(record, journal, op, () => {
 					dynamicLoads += 1;
 				});
-				if (ports.onHelloReady) {
-					yield* ports.onHelloReady(hello);
-				}
+				if (ports.onHelloReady) yield* ports.onHelloReady(hello);
 				const metrics = yield* finalizeMetrics();
-				return {
-					mode: "maintenance",
-					record,
-					journal,
-					mounts,
-					maintenance,
-					hello,
-					metrics,
-				};
+				return { mode: "maintenance", record, journal, mounts, maintenance, hello, metrics };
 			}
 
 			case "work": {
@@ -1469,9 +1470,7 @@ export function dispatchRunnerBoot<TNative = unknown, TExternal = unknown>(
 					}
 					dynamicLoads += 1;
 					const runtime = yield* ports.loadNativeWork({ record, journal, mounts });
-					if (ports.onHelloReady) {
-						yield* ports.onHelloReady(hello);
-					}
+					if (ports.onHelloReady) yield* ports.onHelloReady(hello);
 					const metrics = yield* finalizeMetrics();
 					return {
 						mode: "work",
@@ -1506,9 +1505,7 @@ export function dispatchRunnerBoot<TNative = unknown, TExternal = unknown>(
 					mounts,
 					externalHarness: record.harness,
 				});
-				if (ports.onHelloReady) {
-					yield* ports.onHelloReady(hello);
-				}
+				if (ports.onHelloReady) yield* ports.onHelloReady(hello);
 				const metrics = yield* finalizeMetrics();
 				return {
 					mode: "work",

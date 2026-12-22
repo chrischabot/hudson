@@ -244,6 +244,7 @@ export interface ThreadContextRow {
 	readonly compactions: number;
 	readonly last_compaction_ms: number | null;
 	readonly last_compaction_method: string | null;
+	readonly last_compacted_head_tokens?: number;
 }
 
 export interface ThreadUsageAttemptRow {
@@ -550,6 +551,7 @@ export type JournalOp =
 			readonly incrementCompactions?: boolean;
 			readonly lastCompactionMs?: number | null;
 			readonly lastCompactionMethod?: string | null;
+			readonly lastCompactedHeadTokens?: number | null;
 	  }
 	| {
 			readonly _tag: "UpdateMeta";

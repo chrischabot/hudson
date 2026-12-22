@@ -1,3 +1,4 @@
+import { sha256 } from "@hudson/protocol/crypto";
 import { NonNegativeInt, PositiveInt, ScheduleId } from "@hudson/protocol/ids";
 import { args, stored } from "@hudson/protocol/schema";
 import type { Temporal } from "@js-temporal/polyfill";
@@ -59,6 +60,7 @@ interface ScheduleOptions {
 	readonly zone?: string;
 	readonly createdAt?: number;
 	readonly id?: string;
+	readonly hostId?: string;
 	readonly exact?: boolean;
 	readonly briefing?: boolean;
 }
@@ -212,16 +214,21 @@ function durationMs(minutes: number): number {
 	return ms;
 }
 
-export function scheduleJitter(id: string, maximum = MAX_SCHEDULE_JITTER_MS): number {
-	if (!Number.isSafeInteger(maximum) || maximum < 0) {
+export function scheduleJitter(
+	id: string,
+	maximum = MAX_SCHEDULE_JITTER_MS,
+	hostId?: string,
+): number {
+	if (!Number.isSafeInteger(maximum) || maximum < 0)
 		throw new CodedScheduleRangeError("invalid_jitter", "Invalid jitter range");
-	}
-	// invariant(AD-31 R9): 32-bit FNV-1a over UTF-8 schedule ID bytes mod (maximum + 1) yields deterministic 0..300_000 ms jitter
-	let hash = 2166136261;
-	for (const b of utf8.encode(id)) {
-		hash = Math.imul(hash ^ b, 16777619) >>> 0;
-	}
-	return hash % (maximum + 1);
+	// invariant(AD-31 R9): SHA-256 over (hostId, scheduleId) mod (maximum + 1) yields deterministic 0..300_000 ms phase jitter.
+	const digest = sha256(
+		utf8.encode(hostId !== undefined && hostId.length > 0 ? `${hostId}\0${id}` : id),
+	);
+	return (
+		new DataView(digest.buffer, digest.byteOffset, digest.byteLength).getUint32(0, false) %
+		(maximum + 1)
+	);
 }
 
 interface Pattern {
@@ -311,13 +318,13 @@ function calendarRule(spec: string, anchor: number, zone: string): Pattern {
 }
 
 function canonicalSpecKeyCount(spec: ScheduleSpec): number {
-	let count = 0;
-	if ("in" in spec && spec.in !== undefined) count += 1;
-	if ("at" in spec && spec.at !== undefined) count += 1;
-	if ("every" in spec && spec.every !== undefined) count += 1;
-	if ("cron" in spec && spec.cron !== undefined) count += 1;
-	if ("rrule" in spec && spec.rrule !== undefined) count += 1;
-	return count;
+	return (
+		Number("in" in spec && spec.in !== undefined) +
+		Number("at" in spec && spec.at !== undefined) +
+		Number("every" in spec && spec.every !== undefined) +
+		Number("cron" in spec && spec.cron !== undefined) +
+		Number("rrule" in spec && spec.rrule !== undefined)
+	);
 }
 
 function compilePattern(spec: ScheduleSpec, anchor: number, zone: string): Pattern {
@@ -373,7 +380,9 @@ function nextFire(p: Pattern, after: number, zone: string, jitter: number): Sche
 }
 
 function jitterFor(p: Pattern, options: ScheduleOptions): number {
-	return !p.oneShot && options.id && !options.exact ? scheduleJitter(options.id) : 0;
+	return !p.oneShot && options.id && !options.exact
+		? scheduleJitter(options.id, MAX_SCHEDULE_JITTER_MS, options.hostId)
+		: 0;
 }
 
 export function nextFireSlot(
@@ -474,17 +483,14 @@ function createScheduleState(
 	input: CreateScheduleStateInput,
 	nowMs: number,
 ): PersistedScheduleState {
-	if (!Number.isSafeInteger(nowMs) || nowMs < 0) {
+	if (!Number.isSafeInteger(nowMs) || nowMs < 0)
 		throw new CodedScheduleRangeError("invalid_schedule", "Invalid creation timestamp");
-	}
 	const endsAtMs = input.endsAtMs ?? null;
-	if (endsAtMs !== null && (!Number.isSafeInteger(endsAtMs) || endsAtMs < 0)) {
+	if (endsAtMs !== null && (!Number.isSafeInteger(endsAtMs) || endsAtMs < 0))
 		throw new CodedScheduleRangeError("invalid_schedule", "Invalid schedule end timestamp");
-	}
 	const maxRuns = input.maxRuns ?? null;
-	if (maxRuns !== null && (!Number.isSafeInteger(maxRuns) || maxRuns < 1)) {
+	if (maxRuns !== null && (!Number.isSafeInteger(maxRuns) || maxRuns < 1))
 		throw new CodedScheduleRangeError("invalid_schedule", "Invalid schedule run limit");
-	}
 	const canonicalZone = validateZoneOrThrow(input.timezone);
 	const exact = input.exact ?? false;
 	const briefing = input.briefing ?? false;
@@ -519,16 +525,9 @@ function createScheduleState(
 }
 
 function pauseScheduleState(current: PersistedScheduleState): ScheduleTransitionResult {
-	if (current.state !== "active") {
-		return { state: current, changed: false };
-	}
+	if (current.state !== "active") return { state: current, changed: false };
 	return {
-		state: {
-			...current,
-			state: "paused",
-			pendingSlotMs: null,
-			nextDeadlineMs: null,
-		},
+		state: { ...current, state: "paused", pendingSlotMs: null, nextDeadlineMs: null },
 		changed: true,
 	};
 }
@@ -795,6 +794,7 @@ interface ScheduleEngineService {
 	readonly jitter: (
 		scheduleId: string,
 		maxJitterMs?: number,
+		hostId?: string,
 	) => Effect.Effect<number, ScheduleError>;
 	readonly occurrenceKey: (
 		scheduleId: ScheduleId,
@@ -872,9 +872,9 @@ function makeScheduleEngine(clock: Clock.Clock): ScheduleEngineService {
 					}),
 				),
 			),
-		jitter: (scheduleId, maxJitterMs) =>
+		jitter: (scheduleId, maxJitterMs, hostId) =>
 			Effect.try({
-				try: () => scheduleJitter(scheduleId, maxJitterMs),
+				try: () => scheduleJitter(scheduleId, maxJitterMs, hostId),
 				catch: (error) => mapScheduleError(error, scheduleId),
 			}),
 		occurrenceKey: (scheduleId, slotMs) =>

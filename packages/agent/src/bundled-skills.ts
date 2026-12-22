@@ -21,6 +21,7 @@ import shoppingAndCompare from "@hudson/agent/skills/shopping-and-compare/SKILL.
 	type: "text",
 };
 import skillCreator from "@hudson/agent/skills/skill-creator/SKILL.md" with { type: "text" };
+import teamComposition from "@hudson/agent/skills/team-composition/SKILL.md" with { type: "text" };
 import wideResearch from "@hudson/agent/skills/wide-research/SKILL.md" with { type: "text" };
 import type { BundledSkillName } from "./types.ts";
 
@@ -36,5 +37,6 @@ export const bundledSkillText = {
 	"self-awareness": selfAwareness,
 	"shopping-and-compare": shoppingAndCompare,
 	"skill-creator": skillCreator,
+	"team-composition": teamComposition,
 	"wide-research": wideResearch,
 } satisfies Record<BundledSkillName, string>;

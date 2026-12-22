@@ -408,12 +408,12 @@ describe("Unified host-neutral layout engine", () => {
 });
 
 describe("Typed Route Tree & HostHistoryAdapter", () => {
-	test("parses all Hudson routes, all 15 settings children, /events normalization, legacy at, c without /, i>e priority", () => {
+	test("parses all Hudson routes, all 16 settings children, /events normalization, legacy at, c without /, i>e priority", () => {
 		for (const slug of SETTINGS_CHILD_ROUTES) {
 			const parsed = parseHudsonUrl(`/settings/${slug}`);
 			expect(parsed.notFound).toBe(false);
 		}
-		expect(SETTINGS_CHILD_ROUTES.length).toBe(15);
+		expect(SETTINGS_CHILD_ROUTES.length).toBe(16);
 
 		const threadJump = parseHudsonUrl(
 			"/t/thr-1?c=main&at=42&i=int-9&panel=diff&item=a.ts&raw=keep",
@@ -1315,9 +1315,9 @@ describe("M20 & M21 Screen Controllers", () => {
 		);
 	});
 
-	test("All 15 Settings screens, Validation.make, Schema.Redacted, minor-unit currency, and host-switch probe invalidation", async () => {
-		expect(SETTINGS_SCREEN_IDS.length).toBe(15);
-		expect(Object.keys(SETTINGS_SCREEN_REGISTRY).length).toBe(15);
+	test("All 16 Settings screens, Validation.make, Schema.Redacted, minor-unit currency, and host-switch probe invalidation", async () => {
+		expect(SETTINGS_SCREEN_IDS.length).toBe(16);
+		expect(Object.keys(SETTINGS_SCREEN_REGISTRY).length).toBe(16);
 
 		const genState = GeneralSettingsValidation.change(
 			GeneralSettingsValidation.init({ hubUrl: "", notificationFoldThreshold: "1" }),

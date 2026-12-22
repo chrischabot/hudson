@@ -5,6 +5,7 @@ import { type Morning, PROJECTS } from "./morning.ts";
 
 type Reply = NonNullable<Parameters<typeof startResponses>[0]>;
 interface Item {
+	readonly role?: string;
 	readonly call_id?: string;
 	readonly output?: string;
 }
@@ -62,7 +63,7 @@ export const desk =
 		if (role.includes("to think something through with you"))
 			return parts.companion?.(turn, request) || "I see.";
 		if (role.includes("Execute the assigned mission")) {
-			const first = JSON.stringify(input[0]);
+			const first = JSON.stringify(input.find((item) => item.role === "user") ?? input[0]);
 			const name = Object.keys(parts.missions).find((brief) => first.includes(brief));
 			return (name && parts.missions[name]?.(turn)) || "Nothing to do.";
 		}

@@ -28,8 +28,19 @@ import {
 	type TurnYieldCheckpoint,
 } from "../types.ts";
 import { retireOpenLiveDocument } from "./live-partial.ts";
-import { makeUsageSettlementKey, mapJournalError, parseArgumentsObject } from "./parsing.ts";
-import { buildAssistantEntryPayload, buildUserSubmissionEntryPayload } from "./payloads.ts";
+import {
+	makeUsageSettlementKey,
+	mapJournalError,
+	parseArgumentsObject,
+	parseJsonObject,
+} from "./parsing.ts";
+import {
+	buildAssistantEntryPayload,
+	buildUserSubmissionEntryPayload,
+	computeSplitRetryPlan,
+	guardedReasoningBurstDeferred,
+	guardedRepetitionFailure,
+} from "./payloads.ts";
 import {
 	type PrefixTool,
 	type PromptProvenance,
@@ -227,12 +238,18 @@ export function commitModelResponse(
 		readonly response: InferenceResponse;
 		readonly opsReceiptsOnly: boolean;
 		readonly promptProvenance?: PromptProvenance;
+		readonly prefixEpoch?: number;
 		readonly memo: TurnRunMemo;
 	},
 ): Effect.Effect<{ readonly checkpoint: TurnCheckpoint; readonly memo: TurnRunMemo }, RunnerError> {
 	return Effect.gen(function* () {
 		const { journal, tools, threadId } = deps;
 		const nowMs = yield* Clock.currentTimeMillis;
+		const resolvedPrefixEpoch =
+			input.prefixEpoch ??
+			(yield* journal
+				.read((tx) => tx.getContext(input.conversationId)?.prefix_epoch)
+				.pipe(Effect.catch(() => Effect.succeed(undefined))));
 		const { stopReason } = input.response;
 		const incomplete =
 			stopReason === "length" || stopReason === "content_filter" || stopReason === "incomplete";
@@ -241,6 +258,7 @@ export function commitModelResponse(
 			terminal ? { ...input.response, toolCalls: [] } : input.response,
 			input.opsReceiptsOnly,
 			input.promptProvenance,
+			resolvedPrefixEpoch,
 		);
 		const nextTurnsExecuted = input.memo.turnsExecuted + 1;
 		const settlementKey = makeUsageSettlementKey(
@@ -601,9 +619,8 @@ export function deferProviderRetry(
 	},
 ): Effect.Effect<boolean, RunnerError> {
 	return Effect.gen(function* () {
-		const { deps, defaultMaxRetries, emitLive } = ctx;
+		const { deps, emitLive } = ctx;
 		const { conversationId, taskId, effectiveAttempt, error, compaction = false } = input;
-		if (error !== "mission_hold" && effectiveAttempt >= defaultMaxRetries) return false;
 		const now = yield* Clock.currentTimeMillis;
 		let retryError = error;
 		if (
@@ -615,22 +632,73 @@ export function deferProviderRetry(
 			);
 			retryError = classifyProviderFailure({ error, nowMs: now });
 		}
-		let untilMs: number | undefined;
-		if (retryError === "mission_hold") untilMs = now + 5000;
-		else if (retryError === "checkpoint_length") untilMs = now;
-		else if (retryError._tag === "InferenceRetryDeferred")
-			untilMs = now + Math.max(0, retryError.retryAfterMs);
-		else if (retryError._tag === "InferenceSuspend")
-			untilMs =
-				retryError.retryAtMs ??
-				(retryError.retryOwner !== "owner" || compaction ? now + 30000 : undefined);
-		else if (
-			retryError._tag === "CredentialError" &&
-			["expired", "generation_stale", "frozen", "transient", "rate_limited"].includes(
-				retryError.code,
-			)
-		)
-			untilMs = retryError.retryAtMs ?? now + 30000;
+
+		if (guardedRepetitionFailure(retryError)) {
+			yield* retireOpenLiveDocument(deps, conversationId);
+			return false;
+		}
+
+		const burst = guardedReasoningBurstDeferred(retryError);
+		const taskRow = yield* deps.journal
+			.read((tx) => tx.getTask(taskId))
+			.pipe(Effect.catch(() => Effect.succeed(undefined)));
+		const memoObj = parseJsonObject(taskRow?.memo_json);
+		const turnsExecuted = typeof memoObj.turnsExecuted === "number" ? memoObj.turnsExecuted : 0;
+
+		if (burst.matched) {
+			if (burst.partialDiscarded || memoObj.reasoningBurstRetriedTurn === turnsExecuted) {
+				return false;
+			}
+			const nextMemo = { ...memoObj, reasoningBurstRetriedTurn: turnsExecuted };
+			const retry: TurnRetryCheckpoint = {
+				phase: "retry",
+				attempt: effectiveAttempt,
+				untilMs: now,
+			};
+			yield* deps.journal
+				.commitBatch(
+					[
+						{
+							_tag: "TransitionTask",
+							taskId,
+							status: "sleeping",
+							phase: "retry",
+							wakeAtMs: now,
+							wakeKey: null,
+							checkpointJson: JSON.stringify(retry),
+							memoJson: JSON.stringify(nextMemo),
+							updatedMs: now,
+						},
+					],
+					() => undefined,
+				)
+				.pipe(Effect.mapError(mapJournalError));
+			yield* emitLive({
+				conversationId,
+				taskId,
+				streaming: false,
+				retrying: true,
+				compacting: false,
+				activeToolCount: 0,
+				partialText: "",
+				partialThinking: "",
+			});
+			return true;
+		}
+
+		const { untilMs, nextMemoObj } = computeSplitRetryPlan({
+			threadId: deps.threadId,
+			taskId,
+			effectiveAttempt,
+			now,
+			turnsExecuted,
+			memoObj,
+			rawError: error,
+			retryError,
+			compaction,
+			...(deps.maxRetries !== undefined ? { maxRetries: deps.maxRetries } : {}),
+		});
+
 		if (untilMs === undefined) return false;
 		if (
 			typeof error !== "string" &&
@@ -673,6 +741,7 @@ export function deferProviderRetry(
 						wakeAtMs: retry.untilMs,
 						wakeKey: null,
 						checkpointJson: JSON.stringify(retry),
+						...(nextMemoObj !== undefined ? { memoJson: JSON.stringify(nextMemoObj) } : {}),
 						updatedMs: now,
 					},
 				],

@@ -41,6 +41,7 @@ const SpaceResult = stored({
 export const spacesContracts = {
 	"spaces.list": {
 		mutation: false,
+		replay: "safe",
 		params: args({ pinnedOnly: Schema.optionalKey(Schema.Boolean) }),
 		result: stored({
 			spaces: Schema.Array(
@@ -60,9 +61,15 @@ export const spacesContracts = {
 			),
 		}),
 	},
-	"spaces.get": { mutation: false, params: args({ slug: SpaceSlug }), result: SpaceResult },
+	"spaces.get": {
+		mutation: false,
+		replay: "safe",
+		params: args({ slug: SpaceSlug }),
+		result: SpaceResult,
+	},
 	"spaces.create": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			slug: SpaceSlug,
 			title: TrimmedTitle,
@@ -95,6 +102,7 @@ export const spacesContracts = {
 	},
 	"spaces.update": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			slug: SpaceSlug,
 			title: Schema.optionalKey(TrimmedTitle),
@@ -125,6 +133,7 @@ export const spacesContracts = {
 	},
 	"spaces.query": {
 		mutation: false,
+		replay: "safe",
 		params: args({
 			slug: SpaceSlug,
 			sql: Schema.String.pipe(
@@ -155,6 +164,7 @@ export const spacesContracts = {
 	},
 	"spaces.mutate": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			slug: SpaceSlug,
 			sql: Schema.String.pipe(
@@ -175,6 +185,7 @@ export const spacesContracts = {
 	},
 	"spaces.delete": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ slug: SpaceSlug }),
 		result: stored({ slug: SpaceSlug, deleted: Schema.Boolean }),
 	},

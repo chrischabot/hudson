@@ -69,7 +69,6 @@ import {
 	type ViewportPlatform,
 	type WebServiceWorkerPlatform,
 } from "@hudson/platform";
-import { canonicalJson } from "@hudson/protocol/canonical";
 import type { TranscriptRow } from "@hudson/shared/conversation";
 import { mintUuidv7 } from "@hudson/shared/identity";
 import {
@@ -118,6 +117,7 @@ import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
+import { createProjectionReconcileState, reconcileTranscriptRows } from "./runtime-reconcile.ts";
 
 interface ClientBootGateState {
 	readonly ssrMode: boolean;
@@ -439,28 +439,7 @@ export interface LiveThreadProjection {
 	readonly rewindTo: (headEntryId: number) => Effect.Effect<LiveThreadProjectionSnapshot>;
 }
 
-export function reconcileTranscriptRows(
-	prevRows: readonly TranscriptRow[],
-	nextRows: readonly TranscriptRow[],
-): {
-	readonly rows: readonly TranscriptRow[];
-	readonly changedKeys: readonly string[];
-} {
-	const prevByKey = new Map<string, TranscriptRow>();
-	for (const row of prevRows) {
-		prevByKey.set(row.key, row);
-	}
-	const changedKeys: string[] = [];
-	const rows = nextRows.map((nextRow) => {
-		const prevRow = prevByKey.get(nextRow.key);
-		if (prevRow !== undefined && canonicalJson(prevRow) === canonicalJson(nextRow)) {
-			return prevRow;
-		}
-		changedKeys.push(nextRow.key);
-		return nextRow;
-	});
-	return { rows, changedKeys };
-}
+export { reconcileTranscriptRows };
 
 function createLiveThreadProjectionCore(config: {
 	readonly accountId: string;
@@ -487,7 +466,7 @@ function createLiveThreadProjectionCore(config: {
 			loadEntries,
 			lastVisitedAt,
 		} = config;
-		const utf8Encoder = new TextEncoder();
+		const reconciler = createProjectionReconcileState();
 		let activeHoles: MissingHistoryHole[] = config.holes
 			? config.holes.map((hole) => ({ ...hole }))
 			: [];
@@ -576,13 +555,14 @@ function createLiveThreadProjectionCore(config: {
 				nextTranscript.merge(entries);
 			}
 			transcript = nextTranscript;
-			residentPayloadBytes = utf8Encoder.encode(JSON.stringify(entries)).byteLength;
+			residentPayloadBytes = reconciler.updateResidentWindow(entries);
 		};
 
 		const computeSnapshot = (
 			prevRows: readonly TranscriptRow[],
 			impactedKeys: readonly string[],
 			incomingEntries: readonly TranscriptEntry[] = [],
+			fullReconcile = false,
 		): LiveThreadProjectionSnapshot => {
 			const candidates =
 				incomingEntries.length > 0
@@ -597,33 +577,38 @@ function createLiveThreadProjectionCore(config: {
 			});
 			const hasEarlier = knownFirstEntryId !== null && startId > knownFirstEntryId;
 			const hasLater = knownLastEntryId !== null && endId < knownLastEntryId;
-			const { rows } = reconcileTranscriptRows(prevRows, [
-				...(hasEarlier
-					? [
-							{
-								kind: "earlier" as const,
-								key: "history:earlier",
-								turn: null,
-								at: 0,
-								loading: false,
-								hasMore: true,
-							},
-						]
-					: []),
-				...builtRows,
-				...(hasLater
-					? [
-							{
-								kind: "later" as const,
-								key: "history:later",
-								turn: null,
-								at: 0,
-								loading: false,
-								hasMore: true,
-							},
-						]
-					: []),
-			]);
+			const rows = reconciler.reconcileWindowRows(
+				prevRows,
+				[
+					...(hasEarlier
+						? [
+								{
+									kind: "earlier" as const,
+									key: "history:earlier",
+									turn: null,
+									at: 0,
+									loading: false,
+									hasMore: true,
+								},
+							]
+						: []),
+					...builtRows,
+					...(hasLater
+						? [
+								{
+									kind: "later" as const,
+									key: "history:later",
+									turn: null,
+									at: 0,
+									loading: false,
+									hasMore: true,
+								},
+							]
+						: []),
+				],
+				windowEntries,
+				{ fullReconcile, incomingEntries, impactedKeys },
+			);
 			revision += 1;
 			return {
 				accountId,
@@ -732,7 +717,7 @@ function createLiveThreadProjectionCore(config: {
 							}
 						}
 					}
-					const next = computeSnapshot(latestSnapshot.rows, [], loadedEntries);
+					const next = computeSnapshot(latestSnapshot.rows, [], loadedEntries, true);
 					latestSnapshot = next;
 					yield* SubscriptionRef.set(snapshotRef, next);
 					emitSnapshot(next);
@@ -753,7 +738,7 @@ function createLiveThreadProjectionCore(config: {
 					if (windowEnd !== null && windowEnd > headEntryId) {
 						windowEnd = headEntryId;
 					}
-					const next = computeSnapshot([], []);
+					const next = computeSnapshot([], [], [], true);
 					latestSnapshot = next;
 					yield* SubscriptionRef.set(snapshotRef, next);
 					emitSnapshot(next);

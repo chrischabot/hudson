@@ -129,9 +129,9 @@ function hasRealBrowserRaf(win: Window | null | undefined): boolean {
 	}
 }
 
-async function flushMicrotasks(): Promise<void> {
-	await Promise.resolve();
-	await Promise.resolve();
+async function flushMicrotasks(mounted?: { readonly refresh: () => void }): Promise<void> {
+	mounted?.refresh();
+	await Promise.resolve().then(() => undefined);
 }
 
 function awaitRealRaf(win: Window): Promise<number> {
@@ -324,7 +324,7 @@ export async function runW2StreamingBenchmark(
 				: targetRow;
 
 		mounted.controller.invalidateSettledRow(threadId, targetRow.key, updatedTargetRow);
-		await flushMicrotasks();
+		await flushMicrotasks(mounted);
 
 		const targetRowViewsAfterInvalidation = instrumentation.getRowViewCount(targetRow.key);
 		let otherSettledRowMaxViewsAfterInvalidation = 0;

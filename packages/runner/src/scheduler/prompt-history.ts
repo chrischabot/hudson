@@ -203,6 +203,7 @@ export function readPromptHistory(
 				: [row];
 		});
 	});
+	const foldedEntries = foldSilentTickTail(entries);
 	return {
 		meta,
 		ctxRow,
@@ -212,9 +213,55 @@ export function readPromptHistory(
 		prefix,
 		checkpoint: discardCheckpoint ? undefined : checkpoint,
 		visibleCheckpoint,
-		entries,
+		entries: foldedEntries,
 		legacyDerived,
 	};
+}
+
+export const MAX_STALLED_TRUNCATIONS = 3;
+export const TRUNCATED_NOTE =
+	"Your previous response reached the output token limit before finishing. Continue concisely from where you stopped.";
+
+function isSilentTickEntry(row: ThreadEntryRow): boolean {
+	const payload = parseJsonObject(row.payload_json);
+	return payload.silentTick === true || payload.kind === "silent_tick";
+}
+
+function foldSilentTickTail<T extends ThreadEntryRow>(entries: readonly T[]): T[] {
+	let firstTailTick = entries.length;
+	while (firstTailTick > 0) {
+		const row = entries[firstTailTick - 1];
+		if (!row || !isSilentTickEntry(row)) break;
+		firstTailTick--;
+	}
+	const tailTickCount = entries.length - firstTailTick;
+	if (tailTickCount <= 1) return [...entries];
+	const kept = entries.slice(0, firstTailTick);
+	const latest = entries[entries.length - 1];
+	if (latest) kept.push(latest);
+	return kept;
+}
+
+export function countTrailingStalledTruncations(tx: ThreadReadTx, conversationId: number): number {
+	const recent = tx.all<ThreadEntryRow>(
+		"SELECT * FROM thread_entries WHERE conversation_id = ? AND kind IN ('user', 'assistant', 'notice') ORDER BY id DESC LIMIT 32",
+		conversationId,
+	);
+	let count = 0;
+	for (const row of recent) {
+		const payload = parseJsonObject(row.payload_json);
+		if (row.kind === "user") {
+			if (payload.truncatedContinuation === true || payload.text === TRUNCATED_NOTE) {
+				count++;
+				continue;
+			}
+			break;
+		}
+		if (row.kind === "assistant" && payload.stopReason !== "length") {
+			break;
+		}
+	}
+	return count;
 }
 
 export type PromptHistoryState = ReturnType<typeof readPromptHistory>;

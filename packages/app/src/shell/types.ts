@@ -18,6 +18,7 @@ import type {
 	McpAppController,
 	TerminalViewerController,
 } from "@hudson/elements";
+import type { RecentlyClosedTab, TabSearchItem, TabSearchMode } from "@hudson/elements/tab-search";
 import type {
 	DeploymentNoticeState,
 	PlatformLayerServices,
@@ -56,6 +57,7 @@ import type {
 	SettingsScreenId,
 	ShellLayoutPolicyService,
 	ShellLayoutSnapshot,
+	SplitThreadState,
 	TrackedForegroundSubmission,
 } from "@hudson/ui-logic";
 import type * as Effect from "effect/Effect";
@@ -64,6 +66,7 @@ import type * as PubSub from "effect/PubSub";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import type * as Stream from "effect/Stream";
 import type { RoomExtrasRenderer } from "../frontstage-view.ts";
+import type { DecisionDockState } from "../inbox/decision-dock.ts";
 import type { InboxEvent } from "../inbox/model.ts";
 import type {
 	AppPersistenceMode,
@@ -74,6 +77,7 @@ import type {
 	LiveThreadProjectionSnapshot,
 	RowRenderInstrumentation,
 } from "../runtime.ts";
+import type { DeliverableChip } from "../workspace-views/directory.ts";
 import type {
 	AppWorkspaceData,
 	HostScreensView,
@@ -81,6 +85,38 @@ import type {
 	TranscriptRowAction,
 	WorkspaceViewCallbacks,
 } from "../workspace-views.ts";
+import type { InspectorRailTab } from "./inspector-rail.ts";
+
+export const PLACEMENT_UNDO_BAR_DURATION_MS = 8_000 as const;
+
+export interface PlacementUndoItem {
+	readonly undoToken: string;
+	readonly threadId: string;
+	readonly title: string;
+	readonly target: "active" | "backlog" | "retired";
+	readonly previousPlacement: "active" | "backlog" | "retired";
+	readonly createdAtMs: number;
+	readonly expiresAtMs: number;
+}
+
+export interface PlacementUndoBarProps<Msg> {
+	readonly items: readonly PlacementUndoItem[];
+	readonly expanded?: boolean | undefined;
+	readonly onUndo: (undoToken: string) => Msg;
+	readonly onUndoAll?: (() => Msg) | undefined;
+	readonly onDismiss: (undoToken?: string) => Msg;
+	readonly onExpire: () => Msg;
+	readonly onToggleExpand?: (() => Msg) | undefined;
+}
+
+export interface TabSearchState {
+	readonly open: boolean;
+	readonly mode: TabSearchMode;
+	readonly query: string;
+	readonly selectedIndex: number;
+	readonly recentlyClosed: readonly RecentlyClosedTab[];
+	readonly files: readonly TabSearchItem[];
+}
 
 export const SUCCESS_TOAST_TIMEOUT_MS = 6_006;
 
@@ -111,6 +147,9 @@ export interface HudsonAppShellProps<Msg> {
 	readonly instrumentation?: RowRenderInstrumentation | undefined;
 	readonly hostScreensRenderer?: HostScreensView | undefined;
 	readonly roomExtrasRenderer?: RoomExtrasRenderer | undefined;
+	readonly placementUndo?: PlacementUndoBarProps<Msg> | undefined;
+	readonly deliverablesByThread?: ReadonlyMap<string, readonly DeliverableChip[]> | undefined;
+	readonly onOpenDeliverable?: ((chip: DeliverableChip, threadId: string) => Msg) | undefined;
 	readonly callbacks: WorkspaceViewCallbacks<Msg> & {
 		readonly onToggleSidebar: (open: boolean) => Msg;
 		readonly onSidebarResizeKey: (key: string) => Msg;
@@ -247,6 +286,13 @@ export interface HudsonAppController {
 		readonly paletteState: CommandPaletteState;
 		readonly deploymentNotice: DeploymentNoticeState;
 		readonly connectedViewers: readonly ShellConnectedViewerDescriptor[];
+		readonly inspectorTab: InspectorRailTab;
+		readonly splitThread: SplitThreadState;
+		readonly tabSearch: TabSearchState;
+		readonly placementUndo: readonly PlacementUndoItem[];
+		readonly placementUndoExpanded: boolean;
+		readonly deliverablesByThread: ReadonlyMap<string, readonly DeliverableChip[]>;
+		readonly decisionDock: DecisionDockState;
 	};
 	readonly subscribe: (listener: () => void) => () => void;
 	readonly updateScroller: (threadId: string, change: ScrollerChange) => void;
@@ -380,6 +426,13 @@ export interface HudsonAppController {
 	}) => Effect.Effect<void, unknown>;
 	readonly saveSettingsScreen: (screenId: SettingsScreenId) => Effect.Effect<void, unknown>;
 	readonly stageToolSecret: (value: string) => void;
+	readonly dispatchWorkbenchAction: (payload: unknown) => void;
+	readonly createDebugThread: () => Effect.Effect<string>;
+	readonly placeThreadWithUndo: (
+		threadId: string,
+		target: "active" | "backlog" | "retired",
+	) => Effect.Effect<void, unknown>;
+	readonly undoThreadPlacement: (undoToken?: string) => Effect.Effect<void, unknown>;
 	readonly roomIntents: PubSub.PubSub<RoomIntent>;
 	readonly rehydrateReceipts: (
 		operationKind: string,

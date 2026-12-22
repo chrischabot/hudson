@@ -12,6 +12,13 @@ import { clockLabel } from "@hudson/ui-logic/inbox";
 import { type Emit, iconButton } from "../inbox/rows.ts";
 import { glyph } from "../review/glyphs.ts";
 import { instructionsView } from "./instructions.ts";
+import {
+	canBuildWorkingDocument,
+	deriveMilestonesFromDocument,
+	deriveWorkingDocumentStage,
+	MilestoneEditor,
+	WorkingDocumentStageBadge,
+} from "./milestones.ts";
 import { type DocumentView, trialAddress } from "./model.ts";
 
 type Act<Msg> = (id: string, value?: string) => Msg;
@@ -319,9 +326,26 @@ export function documentView<Msg>(
 		(passage) =>
 			passage.blockId === null && (openEdits(passage).length > 0 || passage.trials.length > 0),
 	);
+	const milestones = document ? deriveMilestonesFromDocument(document) : [];
+	const stage = document ? deriveWorkingDocumentStage(document, milestones) : null;
+	const buildAllowed = document && stage ? canBuildWorkingDocument(stage, document) : false;
+	const buildBtn =
+		document && stage
+			? h.button
+					.attrs({
+						type: "button",
+						"data-slot": "working-document-build",
+						...(buildAllowed ? {} : { disabled: "" }),
+					})
+					.children("Build")
+			: null;
 	return h.aside.attrs({ "data-slot": "document-panel", "aria-label": "Plan" }).children(
 		h.header.children(
 			h.h2.attrs({ tabindex: "-1", "data-document-focus": "title" }).children("Plan"),
+			stage ? WorkingDocumentStageBadge(h, stage) : null,
+			buildBtn && buildAllowed && stage
+				? buildBtn.on("click", () => act("build", stage))
+				: buildBtn,
 			document?.canUndo
 				? iconButton(h, { icon: "rotate-ccw", label: "Undo", onPress: act("undo") })
 				: null,
@@ -361,6 +385,7 @@ export function documentView<Msg>(
 								.on("click", () => act("write", document.blocks.at(-1)?.blockId ?? ""))
 								.children(document.blocks.length > 0 ? "Keep writing…" : "Start writing…"),
 					...lost.flatMap((passage) => answers(h, [passage], several, look)),
+					MilestoneEditor(h, { milestones, emit }),
 					document.changed ? saveBar(h, look) : null,
 					history(h, document, look),
 					view.known

@@ -41,55 +41,74 @@ export function mountHudsonApp(
 				rootDocument: options.rootDocument ?? container.ownerDocument,
 			}));
 		const mountScope = yield* Scope.make();
+		const doc = container.ownerDocument;
+		const head = doc.head ?? doc.documentElement;
+		const hostWindow =
+			doc.defaultView ?? (typeof globalThis.window !== "undefined" ? globalThis.window : null);
+		const mark = (el: Element | null, a: string, on: unknown) =>
+			el && (on ? el.setAttribute(a, "1") : el.removeAttribute(a));
+		const q = (s: string, r: ParentNode = container) => r.querySelector(`[data-slot="${s}"]`);
+		const syncAttrs = () => {
+			const shell = q("hudson-app-shell");
+			if (shell) {
+				mark(shell, "data-has-notice", q("deployment-notice-host", shell));
+				mark(shell, "data-has-signin", q("openai-signin-banner", shell));
+				mark(shell, "data-has-thread-screen", q("thread-screen", shell));
+			}
+			const dock = q("inbox-dock");
+			if (dock) {
+				const tools = q("inbox-dock-tools", dock);
+				mark(dock, "data-no-primary", !q("inbox-primary", dock));
+				mark(dock, "data-dock-expanded", dock.querySelector('[aria-expanded="true"]'));
+				mark(dock, "data-has-dock-link", tools && q("inbox-link", tools));
+				mark(dock, "data-no-dock-tools", !tools);
+			}
+		};
+		const onFocus = (e: Event) => {
+			const dock = q("inbox-dock");
+			if (dock)
+				mark(dock, "data-dock-kbd", e.type === "focusin" && dock.querySelector(":focus-visible"));
+		};
 		yield* Effect.acquireRelease(
 			Effect.sync(() => {
-				const doc = container.ownerDocument;
-				const head = doc.head ?? doc.documentElement;
-				const existingEntry = threadLayoutMounts.get(doc);
-				if (existingEntry?.style.isConnected) {
-					if (head && existingEntry.style.parentNode !== head) {
-						head.append(existingEntry.style);
-					}
-					existingEntry.count += 1;
-					return doc;
+				const entry = threadLayoutMounts.get(doc);
+				const found = entry?.style.isConnected
+					? entry.style
+					: doc.querySelector<HTMLStyleElement>(THREAD_LAYOUT_STYLE_SELECTOR);
+				const style = found ?? doc.createElement("style");
+				if (!found) {
+					style.setAttribute(THREAD_LAYOUT_STYLE_ATTR, "1");
+					style.textContent = MINIFIED_THREAD_LAYOUT_CSS;
 				}
-				const existingStyle =
-					head?.querySelector<HTMLStyleElement>(THREAD_LAYOUT_STYLE_SELECTOR) ??
-					doc.querySelector<HTMLStyleElement>(THREAD_LAYOUT_STYLE_SELECTOR);
-				if (existingStyle) {
-					if (head && existingStyle.parentNode !== head) {
-						head.append(existingStyle);
-					}
-					threadLayoutMounts.set(doc, { count: 1, owned: false, style: existingStyle });
-					return doc;
-				}
-				const style = doc.createElement("style");
-				style.setAttribute(THREAD_LAYOUT_STYLE_ATTR, "1");
-				style.textContent = MINIFIED_THREAD_LAYOUT_CSS;
-				head?.append(style);
-				threadLayoutMounts.set(doc, { count: 1, owned: true, style });
-				return doc;
+				if (head && style.parentNode !== head) head.append(style);
+				if (entry && found === entry.style) entry.count += 1;
+				else threadLayoutMounts.set(doc, { count: 1, owned: !found, style });
+				const detach = hostWindow ? controller.attachBrowserWindow(hostWindow) : null;
+				const ObserverCtor = hostWindow?.MutationObserver ?? globalThis.MutationObserver;
+				const ac = new AbortController();
+				const mo = typeof ObserverCtor === "function" ? new ObserverCtor(syncAttrs) : null;
+				mo?.observe(container, {
+					childList: true,
+					subtree: true,
+					attributes: true,
+					attributeFilter: ["aria-expanded"],
+				});
+				for (const ev of ["focusin", "focusout"] as const)
+					container.addEventListener?.(ev, onFocus, { signal: ac.signal });
+				return { detach, mo, ac };
 			}),
-			(doc) =>
+			({ detach, mo, ac }) =>
 				Effect.sync(() => {
+					mo?.disconnect();
+					ac.abort();
+					detach?.();
 					const entry = threadLayoutMounts.get(doc);
-					if (!entry) return;
-					entry.count -= 1;
-					if (entry.count <= 0) {
+					if (entry && --entry.count <= 0) {
 						threadLayoutMounts.delete(doc);
 						if (entry.owned) entry.style.remove();
 					}
 				}),
 		).pipe(Effect.provideService(Scope.Scope, mountScope));
-		const hostWindow =
-			container.ownerDocument.defaultView ??
-			(typeof globalThis.window !== "undefined" ? globalThis.window : null);
-		if (hostWindow !== null) {
-			yield* Effect.acquireRelease(
-				Effect.sync(() => controller.attachBrowserWindow(hostWindow)),
-				(detach) => Effect.sync(detach),
-			).pipe(Effect.provideService(Scope.Scope, mountScope));
-		}
 		const envLayer = Layer.mergeAll(
 			Layer.succeed(AtomRegistry.AtomRegistry, controller.atomRegistry),
 			controller.toasterLayer,
@@ -101,10 +120,57 @@ export function mountHudsonApp(
 			{ key: options.windowId ?? controller.controllerId },
 		).pipe(Effect.provide(envLayer), Effect.provideService(Scope.Scope, mountScope));
 
-		const refresh = () => {
-			root.send(AppRootMsg.Refresh());
+		mark(doc.body, "data-hudson-shell", true);
+		syncAttrs();
+
+		const href = () => hostWindow?.location?.href ?? "";
+		let refreshQueued = false;
+		let throttled = false;
+		let disposed = false;
+		let lastHref = href();
+		let cancelScheduled: (() => void) | null = null;
+		const defer = (fn: () => void): (() => void) | null => {
+			if (doc.visibilityState === "hidden") {
+				const id = setTimeout(fn, 250);
+				return () => clearTimeout(id);
+			}
+			const raf = hostWindow?.requestAnimationFrame ?? globalThis.requestAnimationFrame;
+			if (typeof raf === "function") {
+				const id = raf(fn);
+				return () => (hostWindow?.cancelAnimationFrame ?? globalThis.cancelAnimationFrame)?.(id);
+			}
+			queueMicrotask(fn);
+			return null;
 		};
-		const unsubscribe = controller.subscribe(refresh);
+		const refresh = () => {
+			cancelScheduled?.();
+			cancelScheduled = null;
+			refreshQueued = false;
+			if (!disposed) {
+				lastHref = href();
+				root.send(AppRootMsg.Refresh());
+				syncAttrs();
+			}
+		};
+		const scheduleRefresh = () => {
+			if (disposed) return;
+			if (href() !== lastHref) return refresh();
+			if (refreshQueued) return;
+			refreshQueued = true;
+			if (!throttled) {
+				throttled = true;
+				return queueMicrotask(() => {
+					if (!disposed) {
+						refresh();
+						defer(() => {
+							throttled = false;
+						});
+					}
+				});
+			}
+			cancelScheduled = defer(refresh);
+		};
+		const unsubscribe = controller.subscribe(scheduleRefresh);
 
 		return {
 			controller,
@@ -112,11 +178,12 @@ export function mountHudsonApp(
 			refresh,
 			dispose: () =>
 				Effect.gen(function* () {
+					disposed = true;
+					cancelScheduled?.();
 					unsubscribe();
 					yield* Scope.close(mountScope, Exit.void);
-					if (options.controller === undefined) {
-						yield* controller.dispose();
-					}
+					mark(doc.body, "data-hudson-shell", q("hudson-app-shell", doc));
+					if (options.controller === undefined) yield* controller.dispose();
 				}),
 		};
 	});

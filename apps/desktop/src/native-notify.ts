@@ -10,6 +10,11 @@ import {
 	writeFileAtomic,
 } from "./native.ts";
 
+interface NoticeTarget {
+	readonly threadId: string;
+	readonly itemId?: string;
+}
+
 interface Notice {
 	readonly id: string;
 	readonly title: string;
@@ -20,6 +25,45 @@ interface Notice {
 	readonly actions?: readonly { readonly id: string; readonly label: string }[];
 	readonly reply?: boolean;
 	readonly answer?: Readonly<Record<string, unknown>>;
+	readonly tier?: 0 | 1 | 2 | 3 | 4;
+	readonly notificationUrgency?: "fyi" | "normal" | "urgent";
+	readonly focusedSessionSuppressed?: boolean;
+	readonly sound?: "none" | "default" | "Glass";
+	readonly blocking?: boolean;
+	readonly target?: NoticeTarget;
+}
+
+function resolveNativeBadgeCount(payload: unknown): number {
+	if (typeof payload === "number") {
+		return Number.isFinite(payload) ? Math.max(0, Math.floor(payload)) : 0;
+	}
+	if (payload !== null && typeof payload === "object") {
+		const record = payload as { readonly count?: unknown; readonly blockingCount?: unknown };
+		const candidate =
+			typeof record.blockingCount === "number" ? record.blockingCount : record.count;
+		if (typeof candidate === "number" && Number.isFinite(candidate)) {
+			return Math.max(0, Math.floor(candidate));
+		}
+	}
+	return 0;
+}
+
+function shouldPresentNativeNotice(notice: Notice): boolean {
+	if (notice.focusedSessionSuppressed === true) return false;
+	if (notice.tier === 0 || notice.tier === 1) return false;
+	if (notice.notificationUrgency === "fyi") return false;
+	return true;
+}
+
+function noticeRouteOf(notice: Notice): string | undefined {
+	if (notice.route !== undefined) return notice.route;
+	if (notice.target?.itemId !== undefined) {
+		return `/needs-you?item=${encodeURIComponent(notice.target.itemId)}`;
+	}
+	if (notice.target?.threadId !== undefined) {
+		return `/t/${encodeURIComponent(notice.target.threadId)}`;
+	}
+	return undefined;
 }
 
 interface PendingAction {
@@ -71,13 +115,14 @@ export function makeNotifyHandlers(
 	};
 	const press = (notice: Notice, action: string, reply?: string) => {
 		const prefer = live.get(notice.id)?.windowId;
+		const route = noticeRouteOf(notice);
 		pending.push({
 			...(prefer !== undefined ? { prefer } : {}),
 			notificationId: notice.id,
 			action,
 			...(reply !== undefined ? { reply } : {}),
 			...(notice.answer !== undefined ? { answer: notice.answer } : {}),
-			...(notice.route !== undefined ? { route: notice.route } : {}),
+			...(route !== undefined ? { route } : {}),
 		});
 		persist();
 		deliver();
@@ -92,16 +137,22 @@ export function makeNotifyHandlers(
 	return {
 		"hudson:notify:show": (payload, sender) => {
 			const notice = payload as Notice;
+			if (!shouldPresentNativeNotice(notice)) {
+				return Effect.succeed(undefined);
+			}
 			if (!ctx.electron.notifications.isSupported())
 				return fail("hudson:notify:show", "This system does not support notifications.");
 			return Effect.sync(() => {
 				live.get(notice.id)?.notice.close();
 				const actions = ctx.os === "macos" ? (notice.actions ?? []) : [];
+				const urgent = notice.notificationUrgency === "urgent" || notice.urgency === "critical";
+				const silent = urgent ? false : notice.sound === "none" ? true : notice.silent === true;
+				const urgency = urgent ? "critical" : notice.urgency;
 				const native = ctx.electron.notifications.create({
 					title: notice.title,
 					...(notice.body !== undefined ? { body: notice.body } : {}),
-					silent: notice.silent === true,
-					...(notice.urgency !== undefined ? { urgency: notice.urgency } : {}),
+					silent,
+					...(urgency !== undefined ? { urgency } : {}),
 					actions: actions.map((action) => ({ type: "button", text: action.label })),
 					...(ctx.os === "macos" && notice.reply === true ? { hasReply: true } : {}),
 				});
@@ -123,9 +174,7 @@ export function makeNotifyHandlers(
 		},
 		"hudson:notify:badge": (payload) =>
 			Effect.sync(() => {
-				ctx.electron.app.setBadgeCount(
-					typeof payload === "number" ? payload : (payload as { readonly count: number }).count,
-				);
+				ctx.electron.app.setBadgeCount(resolveNativeBadgeCount(payload));
 				return undefined;
 			}),
 		"hudson:notify:subscribe": (_payload, sender) =>

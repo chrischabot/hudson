@@ -90,16 +90,19 @@ const One = stored({ document: Schema.NullOr(WorkingDocument) });
 export const documentContracts = {
 	"document.open": {
 		mutation: false,
+		replay: "safe",
 		params: args({ scope: Scope }),
 		result: One,
 	},
 	"document.change": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ scope: Scope, change: DocumentChange }),
 		result: One,
 	},
 	"document.save": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			scope: Scope,
 			version: NonNegInt,
@@ -109,6 +112,7 @@ export const documentContracts = {
 	},
 	"document.ask": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			scope: Scope,
 			blockId: Id,

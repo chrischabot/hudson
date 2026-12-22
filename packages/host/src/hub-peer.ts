@@ -12,6 +12,7 @@ import {
 	mailAckCodes,
 } from "@hudson/protocol/hub";
 import {
+	HUB_MIN_RECORD_BYTES,
 	isHubHelloRefusal,
 	type NegotiatedHubHello,
 	negotiateHubHello,
@@ -33,6 +34,7 @@ import * as FiberSet from "effect/FiberSet";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import type * as Scope from "effect/Scope";
+import * as Semaphore from "effect/Semaphore";
 import { verifyHostAdmission } from "./enrollment.ts";
 import { HostCallError } from "./errors.ts";
 import type { HostIdentityRecord } from "./identity.ts";
@@ -48,6 +50,9 @@ import type { EdgeSession } from "./uplink.ts";
 
 const HUB_AUTH_DOMAIN = "hudson/hub-auth/v1";
 const MAX_SOCKET_BACKLOG_BYTES = 1 << 20;
+const CONTROL_QUEUE_CAP = 256;
+const DATA_QUEUE_CAP = 1024;
+const MAX_CONCURRENT_PEER_HANDLERS = 16;
 const RECONNECT_FLOOR_MS = 1_000;
 const RECONNECT_CEILING_MS = 30_000;
 const HOST_SENT_METHODS = new Set(["policy.settings.put", "sandbox.provider.replica"]);
@@ -62,6 +67,7 @@ interface HubPeerOptions {
 	readonly onEventsHeld?: () => Effect.Effect<void>;
 	readonly onChannelsOffered?: (bindingId: string) => Effect.Effect<void>;
 	readonly onReady?: () => Effect.Effect<void>;
+	readonly onMembership?: (state: VerifiedMembershipState) => Effect.Effect<void>;
 	readonly webSocket?: (url: string, protocols: readonly string[]) => WebSocket;
 }
 
@@ -97,6 +103,7 @@ interface MemberHost {
 
 export interface HubPeerService {
 	readonly status: Effect.Effect<HubPeerStatus>;
+	readonly cachedMembership: Effect.Effect<VerifiedMembershipState | undefined>;
 	readonly principal: (principalId: string) => Effect.Effect<VerifiedPrincipal | undefined>;
 	readonly directoryRecipients: Effect.Effect<HubDirectoryRecipients, HostCallError>;
 	readonly memberHosts: (refresh: boolean) => Effect.Effect<readonly MemberHost[], HostCallError>;
@@ -133,6 +140,7 @@ export function startHubPeer(
 			relayRoutes: 0,
 		});
 		const membership = yield* Ref.make<VerifiedMembershipState | undefined>(undefined);
+		const refreshLock = Semaphore.makeUnsafe(1);
 		const readySend = yield* Ref.make<((frame: HubBinaryFrame) => void) | undefined>(undefined);
 		const directoryAcks = new Map<number, Deferred.Deferred<void>>();
 		let nextPut = 1;
@@ -140,50 +148,52 @@ export function startHubPeer(
 			options.webSocket ??
 			((url: string, protocols: readonly string[]) => new WebSocket(url, [...protocols]));
 
-		const refreshMembership = Effect.gen(function* () {
-			const response = yield* options.session.authorizedFetch({
-				method: "GET",
-				path: `/v1/accounts/${encodeURIComponent(options.accountId)}/log`,
-			});
-			if (!response.ok)
-				return yield* new HostCallError({
-					code: "unavailable",
-					message: `Membership log unavailable (HTTP ${response.status})`,
+		const refreshMembership = refreshLock.withPermit(
+			Effect.gen(function* () {
+				const response = yield* options.session.authorizedFetch({
+					method: "GET",
+					path: `/v1/accounts/${encodeURIComponent(options.accountId)}/log`,
 				});
-			const body = (yield* Effect.tryPromise({
-				try: () => response.json() as Promise<{ readonly entries?: readonly unknown[] }>,
-				catch: () => new HostCallError({ code: "invalid", message: "Malformed membership log" }),
-			})) as { readonly entries?: readonly unknown[] };
-			const entries = body.entries ?? [];
-			const state = yield* verifyHostAdmission(
-				options.identity,
-				options.accountId,
-				options.controlOrigin,
-				entries,
-				Math.floor((yield* Clock.currentTimeMillis) / 1000),
-			);
-			const prior = yield* Ref.get(membership);
-			if (prior !== undefined) {
-				const pinned = entries[prior.head.seq];
-				if (
-					state.head.seq < prior.head.seq ||
-					pinned === undefined ||
-					membershipEntryHash(pinned) !== prior.head.hash
-				)
+				if (!response.ok)
 					return yield* new HostCallError({
-						code: "conflict",
-						message: "Membership log forked from the verified head",
+						code: "unavailable",
+						message: `Membership log unavailable (HTTP ${response.status})`,
 					});
-			}
-			yield* Ref.set(membership, state);
-			return state;
-		});
+				const body = (yield* Effect.tryPromise({
+					try: () => response.json() as Promise<{ readonly entries?: readonly unknown[] }>,
+					catch: () => new HostCallError({ code: "invalid", message: "Malformed membership log" }),
+				})) as { readonly entries?: readonly unknown[] };
+				const entries = body.entries ?? [];
+				const state = yield* verifyHostAdmission(
+					options.identity,
+					options.accountId,
+					options.controlOrigin,
+					entries,
+					Math.floor((yield* Clock.currentTimeMillis) / 1000),
+				);
+				const prior = yield* Ref.get(membership);
+				if (prior !== undefined) {
+					const pinned = entries[prior.head.seq];
+					if (
+						state.head.seq < prior.head.seq ||
+						pinned === undefined ||
+						membershipEntryHash(pinned) !== prior.head.hash
+					)
+						return yield* new HostCallError({
+							code: "conflict",
+							message: "Membership log forked from the verified head",
+						});
+				}
+				yield* Ref.set(membership, state);
+				if (options.onMembership) yield* options.onMembership(state).pipe(Effect.ignore);
+				return state;
+			}),
+		);
 
 		const principalFor = (principalId: string) =>
 			Effect.gen(function* () {
 				const nowSeconds = Math.floor((yield* Clock.currentTimeMillis) / 1000);
-				const fresh = yield* refreshMembership.pipe(Effect.option);
-				const state = fresh._tag === "Some" ? fresh.value : yield* Ref.get(membership);
+				const state = yield* Ref.get(membership);
 				const principal = state?.principals.get(principalId);
 				if (!isLiveDevice(principal)) return undefined;
 				if (principal.record.notAfter !== null && nowSeconds >= principal.record.notAfter)
@@ -210,7 +220,9 @@ export function startHubPeer(
 
 		const connectOnce = Effect.scoped(
 			Effect.gen(function* () {
+				const clock = yield* Clock.Clock;
 				const runFork = yield* FiberSet.makeRuntime();
+				const handlerSem = Semaphore.makeUnsafe(MAX_CONCURRENT_PEER_HANDLERS);
 				const ticketResponse = yield* options.session.authorizedFetch({
 					method: "POST",
 					path: "/v1/hub/ticket",
@@ -225,18 +237,45 @@ export function startHubPeer(
 					catch: () => new HostCallError({ code: "invalid", message: "Malformed hub ticket" }),
 				});
 				const closed = yield* Deferred.make<number>();
-				const inbox = yield* Queue.unbounded<string | Uint8Array>();
+				const controlQueue = yield* Queue.bounded<string | HubBinaryFrame>(CONTROL_QUEUE_CAP);
+				const dataQueue =
+					yield* Queue.bounded<
+						Extract<HubBinaryFrame, { readonly kind: "DATA" | "OPEN_FOR_PEER" | "MAIL_ITEM" }>
+					>(DATA_QUEUE_CAP);
+				let hello: NegotiatedHubHello | undefined;
+				let lastHeardMs = yield* Clock.currentTimeMillis;
+				const closeSocket = (socket: WebSocket, code: number, reason: string) => {
+					try {
+						socket.close(code, reason);
+					} catch {}
+					Deferred.doneUnsafe(closed, Exit.succeed(code));
+				};
 				const ws = yield* Effect.acquireRelease(
 					Effect.sync(() => {
 						const socket = factory(websocketUrl(options.controlOrigin, ticket), [HUB_SUBPROTOCOL]);
 						socket.binaryType = "arraybuffer";
-						socket.onmessage = (event) =>
-							Queue.offerUnsafe(
-								inbox,
-								typeof event.data === "string"
-									? event.data
-									: new Uint8Array(event.data as ArrayBuffer),
-							);
+						socket.onmessage = (event) => {
+							lastHeardMs = clock.currentTimeMillisUnsafe();
+							if (typeof event.data === "string") {
+								if (!Queue.offerUnsafe(controlQueue, event.data))
+									closeSocket(socket, hubCloseCodes.protocol, "control backlog");
+								return;
+							}
+							let frame: HubBinaryFrame;
+							try {
+								frame = decodeHubBinaryFrame(new Uint8Array(event.data as ArrayBuffer), "toPeer");
+							} catch {
+								closeSocket(socket, hubCloseCodes.protocol, "malformed");
+								return;
+							}
+							const routed =
+								frame.kind === "DATA" ||
+								frame.kind === "OPEN_FOR_PEER" ||
+								frame.kind === "MAIL_ITEM"
+									? Queue.offerUnsafe(dataQueue, frame)
+									: Queue.offerUnsafe(controlQueue, frame);
+							if (!routed) closeSocket(socket, hubCloseCodes.protocol, "queue backlog");
+						};
 						socket.onclose = (event) => Deferred.doneUnsafe(closed, Exit.succeed(event.code));
 						socket.onerror = () => Deferred.doneUnsafe(closed, Exit.succeed(1006));
 						return socket;
@@ -252,15 +291,7 @@ export function startHubPeer(
 					if (ws.readyState === WebSocket.OPEN) ws.send(encodeHubBinaryFrame(frame));
 				};
 				const close = (code: number, reason: string) =>
-					Effect.sync(() => {
-						try {
-							ws.close(code, reason);
-						} catch {}
-						Deferred.doneUnsafe(closed, Exit.succeed(code));
-					});
-
-				let hello: NegotiatedHubHello | undefined;
-				let lastHeardMs = yield* Clock.currentTimeMillis;
+					Effect.sync(() => closeSocket(ws, code, reason));
 				const routes = new Map<number, NoiseBridge>();
 
 				const publishRoutes = Ref.update(status, (s) => ({ ...s, relayRoutes: routes.size }));
@@ -288,9 +319,15 @@ export function startHubPeer(
 							makeNoiseBridge(options, {
 								principal,
 								plaintextLimit: () =>
-									Math.min(
-										NOISE_MAX_PLAINTEXT_BYTES,
-										(hello?.limits.maxRecord ?? 0) - NOISE_TAG_BYTES,
+									Math.max(
+										1,
+										Math.min(
+											NOISE_MAX_PLAINTEXT_BYTES,
+											Math.max(
+												HUB_MIN_RECORD_BYTES,
+												hello?.limits.maxRecord ?? HUB_MIN_RECORD_BYTES,
+											) - NOISE_TAG_BYTES,
+										),
 									),
 								send: (record) =>
 									Effect.sync(() => send({ kind: "DATA", rid, record })).pipe(
@@ -353,9 +390,8 @@ export function startHubPeer(
 						if (ackStatus !== undefined) yield* settleMail(requestId, ackStatus);
 					});
 
-				const onBinary = (bytes: Uint8Array) =>
+				const onControlBinary = (frame: HubBinaryFrame) =>
 					Effect.gen(function* () {
-						const frame = decodeHubBinaryFrame(bytes, "toPeer");
 						if (!hello) {
 							if (frame.kind !== "HELLO") return yield* close(hubCloseCodes.protocol, "hello");
 							const negotiated = negotiateHubHello(frame.header, options.accountId);
@@ -399,18 +435,12 @@ export function startHubPeer(
 								if (options.onReady) runFork(options.onReady());
 								return;
 							}
-							case "MAIL_ITEM":
-								return yield* onMail(frame.requestId, frame.sealed);
 							case "DIR_ACK": {
 								const ack = directoryAcks.get(frame.put);
 								directoryAcks.delete(frame.put);
 								if (ack) Deferred.doneUnsafe(ack, Exit.void);
 								return;
 							}
-							case "OPEN_FOR_PEER":
-								return yield* onOpenForPeer(frame.rid, frame.principal, frame.principalKind);
-							case "DATA":
-								return yield* routes.get(frame.rid)?.receive(frame.record) ?? Effect.void;
 							case "CLOSE": {
 								const route = routes.get(frame.rid);
 								if (route) yield* route.close(frame.reason, false);
@@ -421,8 +451,27 @@ export function startHubPeer(
 						}
 					});
 
+				const onDataFrame = (
+					frame: Extract<HubBinaryFrame, { readonly kind: "DATA" | "OPEN_FOR_PEER" | "MAIL_ITEM" }>,
+				) => {
+					if (!hello) return close(hubCloseCodes.protocol, "hello");
+					if (frame.kind === "DATA") {
+						return routes.get(frame.rid)?.receive(frame.record) ?? Effect.void;
+					}
+					if (frame.kind === "OPEN_FOR_PEER") {
+						runFork(
+							handlerSem.withPermits(1)(
+								onOpenForPeer(frame.rid, frame.principal, frame.principalKind),
+							),
+						);
+						return Effect.void;
+					}
+					runFork(handlerSem.withPermits(1)(onMail(frame.requestId, frame.sealed)));
+					return Effect.void;
+				};
+
 				const onText = (text: string) =>
-					Effect.gen(function* () {
+					Effect.sync(() => {
 						if (text === "pong") return;
 						let parsed: { readonly t?: unknown; readonly bindingId?: unknown };
 						try {
@@ -431,7 +480,7 @@ export function startHubPeer(
 							return;
 						}
 						if (parsed.t === "log.head" || parsed.t === "principal.retired")
-							yield* refreshMembership.pipe(Effect.ignore);
+							runFork(refreshMembership.pipe(Effect.ignore));
 						if ((parsed.t === "mail.pending" || parsed.t === "events.held") && options.onEventsHeld)
 							runFork(options.onEventsHeld());
 						if (
@@ -444,18 +493,22 @@ export function startHubPeer(
 
 				yield* Effect.forkScoped(
 					Effect.forever(
-						Queue.take(inbox).pipe(
-							Effect.tap(() =>
-								Clock.currentTimeMillis.pipe(
-									Effect.tap((now) =>
-										Effect.sync(() => {
-											lastHeardMs = now;
-										}),
-									),
+						Queue.take(controlQueue).pipe(
+							Effect.flatMap((message) =>
+								(typeof message === "string" ? onText(message) : onControlBinary(message)).pipe(
+									Effect.catchDefect(() => close(hubCloseCodes.protocol, "malformed")),
+									Effect.catch(() => Effect.void),
 								),
 							),
-							Effect.flatMap((message) =>
-								(typeof message === "string" ? onText(message) : onBinary(message)).pipe(
+						),
+					),
+				);
+
+				yield* Effect.forkScoped(
+					Effect.forever(
+						Queue.take(dataQueue).pipe(
+							Effect.flatMap((frame) =>
+								onDataFrame(frame).pipe(
 									Effect.catchDefect(() => close(hubCloseCodes.protocol, "malformed")),
 									Effect.catch(() => Effect.void),
 								),
@@ -621,6 +674,7 @@ export function startHubPeer(
 		yield* Effect.forkScoped(loop);
 		return {
 			status: Ref.get(status),
+			cachedMembership: Ref.get(membership),
 			principal: principalFor,
 			directoryRecipients,
 			memberHosts,

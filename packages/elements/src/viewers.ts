@@ -1,6 +1,7 @@
 import * as Component from "@effect/ui/Component";
 import type * as Html from "@effect/ui/html/Html";
 import * as Mount from "@effect/ui/Mount";
+import type * as View from "@effect/ui/View";
 import {
 	Badge,
 	Button,
@@ -517,6 +518,17 @@ export const DiffViewerMount = Mount.make(
 		}),
 );
 
+function ghostBtn<Msg>(
+	h: Html.H<Msg>,
+	icon: Parameters<typeof Button>[1]["icon"],
+	ariaLabel: string,
+	onPress: Msg | undefined,
+	disabled?: boolean,
+	children?: string,
+) {
+	return Button(h, { variant: "ghost", size: "sm", icon, ariaLabel, onPress, disabled, children });
+}
+
 export interface DiffViewerProps<Msg> {
 	readonly viewerId: string;
 	readonly fileName: string;
@@ -528,6 +540,24 @@ export interface DiffViewerProps<Msg> {
 	readonly onChangeMode?: ((mode: DiffViewMode) => Msg) | undefined;
 	readonly onAddComment?: ((side: DiffCommentSide, lineNumber: number) => Msg) | undefined;
 	readonly className?: string | undefined;
+}
+
+function renderDiffComments<Msg>(
+	h: Html.H<Msg>,
+	comments: readonly DiffReviewComment[],
+	side: DiffCommentSide,
+	lineNumber: number | null,
+) {
+	return comments.map((c) =>
+		h.div
+			.key(c.id)
+			.attrs({
+				"data-slot": "diff-review-comment",
+				"data-comment-side": c.side ?? side,
+				"data-comment-line": String(lineNumber ?? c.lineNumber),
+			})
+			.children(h.strong.children(`${c.author}: `), c.body),
+	);
 }
 
 export function DiffViewer<Msg>(h: Html.H<Msg>, props: DiffViewerProps<Msg>) {
@@ -553,25 +583,15 @@ export function DiffViewer<Msg>(h: Html.H<Msg>, props: DiffViewerProps<Msg>) {
 			})
 			.children(
 				lineNumber !== null && props.onAddComment !== undefined
-					? Button(h, {
-							variant: "ghost",
-							size: "sm",
-							icon: "plus",
-							ariaLabel: `Comment on ${side} line ${lineNumber}`,
-							onPress: props.onAddComment(side, lineNumber),
-						})
+					? ghostBtn(
+							h,
+							"plus",
+							`Comment on ${side} line ${lineNumber}`,
+							props.onAddComment(side, lineNumber),
+						)
 					: null,
 				line !== null ? h.pre.children(`${lineNumber ?? ""} ${line.text}`) : null,
-				lineComments.map((comment) =>
-					h.div
-						.key(comment.id)
-						.attrs({
-							"data-slot": "diff-review-comment",
-							"data-comment-side": side,
-							"data-comment-line": String(lineNumber),
-						})
-						.children(h.strong.children(`${comment.author}: `), comment.body),
-				),
+				renderDiffComments(h, lineComments, side, lineNumber),
 			);
 	};
 
@@ -633,17 +653,18 @@ export function DiffViewer<Msg>(h: Html.H<Msg>, props: DiffViewerProps<Msg>) {
 										h.td
 											.attr("data-slot", "diff-gutter-new")
 											.children(line.newLine !== null ? String(line.newLine) : ""),
-										h.td.attr("data-slot", "diff-anchor").children(
-											lineNum !== null && props.onAddComment !== undefined
-												? Button(h, {
-														variant: "ghost",
-														size: "sm",
-														icon: "plus",
-														ariaLabel: `Comment on ${side} line ${lineNum}`,
-														onPress: props.onAddComment(side, lineNum),
-													})
-												: null,
-										),
+										h.td
+											.attr("data-slot", "diff-anchor")
+											.children(
+												lineNum !== null && props.onAddComment !== undefined
+													? ghostBtn(
+															h,
+															"plus",
+															`Comment on ${side} line ${lineNum}`,
+															props.onAddComment(side, lineNum),
+														)
+													: null,
+											),
 										h.td
 											.attr("data-slot", "diff-code")
 											.children(
@@ -659,18 +680,9 @@ export function DiffViewer<Msg>(h: Html.H<Msg>, props: DiffViewerProps<Msg>) {
 										.key(`diff-u-c-${idx}`)
 										.attr("data-slot", "diff-comment-row")
 										.children(
-											h.td.attr("colspan", "4").children(
-												lineComments.map((c) =>
-													h.div
-														.key(c.id)
-														.attrs({
-															"data-slot": "diff-review-comment",
-															"data-comment-side": c.side,
-															"data-comment-line": String(c.lineNumber),
-														})
-														.children(h.strong.children(`${c.author}: `), c.body),
-												),
-											),
+											h.td
+												.attr("colspan", "4")
+												.children(renderDiffComments(h, lineComments, side, lineNum)),
 										),
 								];
 							}),
@@ -993,38 +1005,43 @@ export function createTerminalViewerController(options: {
 	return controller;
 }
 
-export const TerminalViewerMount = Mount.make(
-	"HudsonTerminalViewer",
-	{
-		args: {
-			viewerId: Schema.optional(Schema.String),
-		},
-	},
-	(node: HTMLElement, args, changes) =>
-		Effect.gen(function* () {
-			yield* Effect.acquireRelease(
-				Effect.sync(() => {
-					const ctrl =
-						args.viewerId !== undefined ? terminalControllerRegistry.get(args.viewerId) : undefined;
-					if (ctrl !== undefined) {
-						if (!ctrl.element.isConnected) {
-							node.appendChild(ctrl.element);
-						}
-						void ctrl.init();
-					}
-					return ctrl;
-				}),
-				(ctrl) =>
+function makeElementControllerMount<
+	T extends { readonly element: HTMLElement; readonly dispose: () => boolean },
+>(name: string, registry: ReadonlyMap<string, T>, start: (ctrl: T) => void) {
+	return Mount.make(
+		name,
+		{ args: { viewerId: Schema.optional(Schema.String) } },
+		(node: HTMLElement, args, changes) =>
+			Effect.gen(function* () {
+				yield* Effect.acquireRelease(
 					Effect.sync(() => {
-						if (ctrl !== undefined && ctrl.element.parentElement === node) {
-							node.removeChild(ctrl.element);
-							ctrl.dispose();
+						const ctrl = args.viewerId !== undefined ? registry.get(args.viewerId) : undefined;
+						if (ctrl !== undefined) {
+							if (!ctrl.element.isConnected) node.appendChild(ctrl.element);
+							start(ctrl);
 						}
+						return ctrl;
 					}),
-			);
-			yield* Stream.runDrain(changes);
-			return Component.noop;
-		}),
+					(ctrl) =>
+						Effect.sync(() => {
+							if (ctrl !== undefined && ctrl.element.parentElement === node) {
+								node.removeChild(ctrl.element);
+								ctrl.dispose();
+							}
+						}),
+				);
+				yield* Stream.runDrain(changes);
+				return Component.noop;
+			}),
+	);
+}
+
+export const TerminalViewerMount = makeElementControllerMount(
+	"HudsonTerminalViewer",
+	terminalControllerRegistry,
+	(ctrl) => {
+		void ctrl.init();
+	},
 );
 
 export interface TerminalViewerProps<Msg> {
@@ -1409,26 +1426,22 @@ export const PdfViewerMount = Mount.make(
 				args.viewerId !== undefined ? pdfControllerRegistry.get(args.viewerId) : undefined;
 			yield* Effect.acquireRelease(
 				Effect.sync(() => {
-					if (ctrl !== undefined) {
-						void ctrl.renderPage(args.page, args.zoom, node);
-					}
+					if (ctrl !== undefined) void ctrl.renderPage(args.page, args.zoom, node);
 					return ctrl;
 				}),
-				(active) =>
-					Effect.sync(() => {
-						active?.dispose();
-					}),
+				(active) => Effect.sync(() => active?.dispose()),
 			);
 			yield* Stream.runForEach(changes, (next) =>
 				Effect.sync(() => {
-					if (ctrl !== undefined) {
-						void ctrl.renderPage(next.page, next.zoom, node);
-					}
+					if (ctrl !== undefined) void ctrl.renderPage(next.page, next.zoom, node);
 				}),
 			);
 			return Component.noop;
 		}),
 );
+
+export { PdfToolbar, type PdfToolbarProps } from "./document-outline.ts";
+export { ZoomLightbox, type ZoomLightboxProps } from "./zoom-lightbox.ts";
 
 export interface PdfViewerProps<Msg> {
 	readonly viewerId: string;
@@ -1437,6 +1450,7 @@ export interface PdfViewerProps<Msg> {
 	readonly pageCount: number;
 	readonly zoom: number;
 	readonly controller?: PdfViewerController | undefined;
+	readonly toolbarSlot?: View.Content<Msg, never> | undefined;
 	readonly onPageChange?: ((page: number) => Msg) | undefined;
 	readonly onZoomChange?: ((zoom: number) => Msg) | undefined;
 	readonly className?: string | undefined;
@@ -1457,53 +1471,48 @@ export function PdfViewer<Msg>(h: Html.H<Msg>, props: PdfViewerProps<Msg>) {
 				ButtonGroup(h, {
 					ariaLabel: "PDF page navigation",
 					children: [
-						Button(h, {
-							variant: "ghost",
-							size: "sm",
-							icon: "chevron-left",
-							disabled: props.pageCount <= 0 || props.onPageChange === undefined || props.page <= 1,
-							ariaLabel: "Previous page",
-							onPress: props.onPageChange?.(Math.max(1, props.page - 1)),
-						}),
+						ghostBtn(
+							h,
+							"chevron-left",
+							"Previous page",
+							props.onPageChange?.(Math.max(1, props.page - 1)),
+							props.pageCount <= 0 || props.onPageChange === undefined || props.page <= 1,
+						),
 						h.span
 							.attr("data-slot", "pdf-page-indicator")
 							.children(props.pageCount > 0 ? `${props.page} / ${props.pageCount}` : "No pages"),
-						Button(h, {
-							variant: "ghost",
-							size: "sm",
-							icon: "chevron-right",
-							disabled:
-								props.pageCount <= 0 ||
+						ghostBtn(
+							h,
+							"chevron-right",
+							"Next page",
+							props.onPageChange?.(Math.min(props.pageCount, props.page + 1)),
+							props.pageCount <= 0 ||
 								props.onPageChange === undefined ||
 								props.page >= props.pageCount,
-							ariaLabel: "Next page",
-							onPress: props.onPageChange?.(Math.min(props.pageCount, props.page + 1)),
-						}),
+						),
 					],
 				}),
 				ButtonGroup(h, {
 					ariaLabel: "PDF zoom controls",
 					children: [
-						Button(h, {
-							variant: "ghost",
-							size: "sm",
-							icon: "minus",
-							disabled:
-								props.pageCount <= 0 || props.onZoomChange === undefined || props.zoom <= 0.25,
-							ariaLabel: "Zoom out",
-							onPress: props.onZoomChange?.(Math.max(0.25, Number((props.zoom - 0.25).toFixed(2)))),
-						}),
+						ghostBtn(
+							h,
+							"minus",
+							"Zoom out",
+							props.onZoomChange?.(Math.max(0.25, Number((props.zoom - 0.25).toFixed(2)))),
+							props.pageCount <= 0 || props.onZoomChange === undefined || props.zoom <= 0.25,
+						),
 						Badge(h, { variant: "outline", children: `${Math.round(props.zoom * 100)}%` }),
-						Button(h, {
-							variant: "ghost",
-							size: "sm",
-							icon: "plus",
-							disabled: props.pageCount <= 0 || props.onZoomChange === undefined || props.zoom >= 4,
-							ariaLabel: "Zoom in",
-							onPress: props.onZoomChange?.(Math.min(4, Number((props.zoom + 0.25).toFixed(2)))),
-						}),
+						ghostBtn(
+							h,
+							"plus",
+							"Zoom in",
+							props.onZoomChange?.(Math.min(4, Number((props.zoom + 0.25).toFixed(2)))),
+							props.pageCount <= 0 || props.onZoomChange === undefined || props.zoom >= 4,
+						),
 					],
 				}),
+				props.toolbarSlot ?? null,
 			),
 			h.canvas.attr("data-slot", "pdf-canvas").onMount(
 				PdfViewerMount({
@@ -1816,22 +1825,18 @@ export function BrowserFrameViewer<Msg>(h: Html.H<Msg>, props: BrowserFrameViewe
 			"data-connected": props.connected === false ? "false" : "true",
 		})
 		.children(
-			h.div.attr("data-slot", "browser-toolbar").children(
-				renderIcon(h, "globe", { size: 14 }),
-				h.span.attr("data-slot", "browser-url").children(props.url),
-				props.width !== undefined && props.height !== undefined
-					? Badge(h, { variant: "outline", children: `${props.width}×${props.height}` })
-					: null,
-				props.onRefresh !== undefined
-					? Button(h, {
-							variant: "ghost",
-							size: "sm",
-							icon: "refresh",
-							ariaLabel: "Refresh browser frame",
-							onPress: props.onRefresh,
-						})
-					: null,
-			),
+			h.div
+				.attr("data-slot", "browser-toolbar")
+				.children(
+					renderIcon(h, "globe", { size: 14 }),
+					h.span.attr("data-slot", "browser-url").children(props.url),
+					props.width !== undefined && props.height !== undefined
+						? Badge(h, { variant: "outline", children: `${props.width}×${props.height}` })
+						: null,
+					props.onRefresh !== undefined
+						? ghostBtn(h, "refresh", "Refresh browser frame", props.onRefresh)
+						: null,
+				),
 			h.canvas
 				.attrs({
 					"data-slot": "browser-frame-canvas",
@@ -2021,6 +2026,36 @@ export function createHtmlRenderController(options: {
 	return controller;
 }
 
+function createSrcdocApplier(node: HTMLIFrameElement) {
+	let disposed = false;
+	let generation = 0;
+	let lastKey: string | null = null;
+	return {
+		apply: (next: { readonly theme: ThemeMode; readonly html?: string | undefined }) => {
+			if (disposed) return;
+			if (next.html === undefined) {
+				lastKey = null;
+				generation += 1;
+				if (node.hasAttribute("srcdoc")) node.removeAttribute("srcdoc");
+				return;
+			}
+			const nextKey = `${next.theme}\0${next.html}`;
+			if (nextKey === lastKey) return;
+			lastKey = nextKey;
+			const currentGen = ++generation;
+			void buildArtifactSrcdoc(next.html, next.theme).then((srcdoc) => {
+				if (disposed || currentGen !== generation) return;
+				node.srcdoc = srcdoc;
+				if (node.getAttribute("srcdoc") !== srcdoc) node.setAttribute("srcdoc", srcdoc);
+			});
+		},
+		dispose: () => {
+			disposed = true;
+			generation += 1;
+		},
+	};
+}
+
 export const HtmlRenderFrameMount = Mount.make(
 	"HudsonHtmlRenderFrame",
 	{
@@ -2032,52 +2067,21 @@ export const HtmlRenderFrameMount = Mount.make(
 	},
 	(node: HTMLIFrameElement, args, changes) =>
 		Effect.gen(function* () {
-			let disposed = false;
-			let generation = 0;
-			let lastSrcdocKey: string | null = null;
 			const ctrl =
 				args.viewerId !== undefined ? htmlRenderControllerRegistry.get(args.viewerId) : undefined;
-
-			const applySrcdoc = (next: {
-				readonly theme: ThemeMode;
-				readonly html?: string | undefined;
-			}) => {
-				if (disposed) return;
-				if (next.html === undefined) {
-					lastSrcdocKey = null;
-					generation += 1;
-					if (node.hasAttribute("srcdoc")) {
-						node.removeAttribute("srcdoc");
-					}
-					return;
-				}
-				const nextKey = `${next.theme}\0${next.html}`;
-				if (nextKey === lastSrcdocKey) return;
-				lastSrcdocKey = nextKey;
-				const currentGen = ++generation;
-				const htmlToSanitize = next.html;
-				void buildArtifactSrcdoc(htmlToSanitize, next.theme).then((srcdoc) => {
-					if (disposed || currentGen !== generation) return;
-					node.srcdoc = srcdoc;
-					if (node.getAttribute("srcdoc") !== srcdoc) {
-						node.setAttribute("srcdoc", srcdoc);
-					}
-				});
-			};
-
+			const srcdoc = createSrcdocApplier(node);
 			yield* Effect.acquireRelease(
 				Effect.sync(() => {
 					if (ctrl !== undefined) {
 						ctrl.attachIframe(node);
 						ctrl.syncTheme(args.theme);
 					}
-					applySrcdoc(args);
+					srcdoc.apply(args);
 					return ctrl;
 				}),
 				(active) =>
 					Effect.sync(() => {
-						disposed = true;
-						generation += 1;
+						srcdoc.dispose();
 						active?.attachIframe(null);
 						active?.dispose();
 					}),
@@ -2085,7 +2089,7 @@ export const HtmlRenderFrameMount = Mount.make(
 			yield* Stream.runForEach(changes, (next) =>
 				Effect.sync(() => {
 					ctrl?.syncTheme(next.theme);
-					applySrcdoc(next);
+					srcdoc.apply(next);
 				}),
 			);
 			return Component.noop;
@@ -2178,35 +2182,12 @@ export const ArtifactSrcdocMount = Mount.make(
 	(node: HTMLIFrameElement, args, changes) =>
 		Effect.scoped(
 			Effect.gen(function* () {
-				let disposed = false;
-				let generation = 0;
-				let lastKey: string | null = null;
-
-				const apply = (next: { readonly html: string; readonly theme: ThemeMode }) => {
-					if (disposed) return;
-					const nextKey = `${next.theme}\0${next.html}`;
-					if (nextKey === lastKey) return;
-					lastKey = nextKey;
-					const currentGen = ++generation;
-					void buildArtifactSrcdoc(next.html, next.theme).then((srcdoc) => {
-						if (disposed || currentGen !== generation) return;
-						node.srcdoc = srcdoc;
-						if (node.getAttribute("srcdoc") !== srcdoc) {
-							node.setAttribute("srcdoc", srcdoc);
-						}
-					});
-				};
-
+				const srcdoc = createSrcdocApplier(node);
 				yield* Effect.acquireRelease(
-					Effect.sync(() => {
-						apply(args);
-					}),
-					() =>
-						Effect.sync(() => {
-							disposed = true;
-						}),
+					Effect.sync(() => srcdoc.apply(args)),
+					() => Effect.sync(() => srcdoc.dispose()),
 				);
-				yield* Stream.runForEach(changes, (next) => Effect.sync(() => apply(next)));
+				yield* Stream.runForEach(changes, (next) => Effect.sync(() => srcdoc.apply(next)));
 				return Component.noop;
 			}),
 		),
@@ -2567,38 +2548,12 @@ export function createMcpAppController(options: {
 	return controller;
 }
 
-export const McpAppViewerMount = Mount.make(
+export const McpAppViewerMount = makeElementControllerMount(
 	"HudsonMcpAppViewer",
-	{
-		args: {
-			viewerId: Schema.optional(Schema.String),
-		},
+	mcpAppControllerRegistry,
+	(ctrl) => {
+		void ctrl.connect();
 	},
-	(node: HTMLElement, args, changes) =>
-		Effect.gen(function* () {
-			yield* Effect.acquireRelease(
-				Effect.sync(() => {
-					const ctrl =
-						args.viewerId !== undefined ? mcpAppControllerRegistry.get(args.viewerId) : undefined;
-					if (ctrl !== undefined) {
-						if (!ctrl.element.isConnected) {
-							node.appendChild(ctrl.element);
-						}
-						void ctrl.connect();
-					}
-					return ctrl;
-				}),
-				(ctrl) =>
-					Effect.sync(() => {
-						if (ctrl !== undefined && ctrl.element.parentElement === node) {
-							node.removeChild(ctrl.element);
-							ctrl.dispose();
-						}
-					}),
-			);
-			yield* Stream.runDrain(changes);
-			return Component.noop;
-		}),
 );
 
 export interface McpAppViewerProps {
@@ -2677,7 +2632,8 @@ export const CodeHighlightMount = Mount.make(
 	},
 	(node: HTMLElement, args, changes) =>
 		Effect.gen(function* () {
-			const tracker = createViewerResourceTracker();
+			let disposed = false;
+			let activeAbort: AbortController | null = null;
 			let generation = 0;
 			const run = (next: {
 				readonly code: string;
@@ -2691,12 +2647,12 @@ export const CodeHighlightMount = Mount.make(
 					node.setAttribute("data-highlight-engine", "fallback");
 					return;
 				}
-				const abort = tracker.trackAbortController();
+				activeAbort?.abort();
+				const abort = new AbortController();
+				activeAbort = abort;
 				void highlightCode(next.code, next.lang, next.theme).then((highlighted) => {
-					tracker.untrackAbortController(abort);
-					if (abort.signal.aborted || tracker.getStats().disposed || currentGen !== generation) {
-						return;
-					}
+					if (activeAbort === abort) activeAbort = null;
+					if (abort.signal.aborted || disposed || currentGen !== generation) return;
 					node.setAttribute("data-highlight-engine", highlighted.engine);
 					if (highlighted.engine === "shiki") {
 						const codeEl = node.querySelector("code");
@@ -2711,12 +2667,12 @@ export const CodeHighlightMount = Mount.make(
 				});
 			};
 			yield* Effect.acquireRelease(
-				Effect.sync(() => {
-					run(args);
-				}),
+				Effect.sync(() => run(args)),
 				() =>
 					Effect.sync(() => {
-						tracker.dispose();
+						disposed = true;
+						activeAbort?.abort();
+						activeAbort = null;
 					}),
 			);
 			yield* Stream.runForEach(changes, (next) => Effect.sync(() => run(next)));
@@ -2742,6 +2698,16 @@ export function CodeViewer<Msg>(h: Html.H<Msg>, props: CodeViewerProps<Msg>) {
 	const resolvedHighlighted =
 		props.highlighted ?? getCachedHighlightedCode(props.code, props.lang || "text", theme);
 
+	const codeLine = (key: string, idx: number, body: View.Content<Msg, never>) =>
+		h.div
+			.key(key)
+			.attr("data-slot", "code-viewer-line")
+			.children(
+				showLineNumbers
+					? h.span.attr("data-slot", "code-line-number").children(String(idx + 1))
+					: null,
+				body,
+			);
 	return h.section
 		.class("hudson-code-viewer", props.className)
 		.attrs({
@@ -2750,23 +2716,18 @@ export function CodeViewer<Msg>(h: Html.H<Msg>, props: CodeViewerProps<Msg>) {
 			"data-theme": theme,
 		})
 		.children(
-			h.div.attr("data-slot", "code-viewer-header").children(
-				renderIcon(h, "code", { size: 14 }),
-				props.fileName !== undefined
-					? h.span.attr("data-slot", "code-viewer-filename").children(props.fileName)
-					: null,
-				Badge(h, { variant: "outline", children: props.lang || "text" }),
-				props.onCopy !== undefined
-					? Button(h, {
-							variant: "ghost",
-							size: "sm",
-							icon: "copy",
-							ariaLabel: "Copy code",
-							onPress: props.onCopy(props.code),
-							children: "Copy",
-						})
-					: null,
-			),
+			h.div
+				.attr("data-slot", "code-viewer-header")
+				.children(
+					renderIcon(h, "code", { size: 14 }),
+					props.fileName !== undefined
+						? h.span.attr("data-slot", "code-viewer-filename").children(props.fileName)
+						: null,
+					Badge(h, { variant: "outline", children: props.lang || "text" }),
+					props.onCopy !== undefined
+						? ghostBtn(h, "copy", "Copy code", props.onCopy(props.code), undefined, "Copy")
+						: null,
+				),
 			h.pre
 				.attr("data-slot", "code-viewer-pre")
 				.onMount(
@@ -2781,32 +2742,20 @@ export function CodeViewer<Msg>(h: Html.H<Msg>, props: CodeViewerProps<Msg>) {
 					h.code.children(
 						resolvedHighlighted !== undefined
 							? resolvedHighlighted.lines.map((line, idx) =>
-									h.div
-										.key(`cv-hl-${idx}`)
-										.attr("data-slot", "code-viewer-line")
-										.children(
-											showLineNumbers
-												? h.span.attr("data-slot", "code-line-number").children(String(idx + 1))
-												: null,
-											line.map((tok, tokIdx) =>
+									codeLine(
+										`cv-hl-${idx}`,
+										idx,
+										h.span.children(
+											...line.map((tok, tokIdx) =>
 												h.span
 													.key(`cv-hl-${idx}-${tokIdx}`)
 													.style(tok.color !== undefined ? { color: tok.color } : {})
 													.children(tok.content),
 											),
 										),
+									),
 								)
-							: rawLines.map((line, idx) =>
-									h.div
-										.key(`cv-raw-${idx}`)
-										.attr("data-slot", "code-viewer-line")
-										.children(
-											showLineNumbers
-												? h.span.attr("data-slot", "code-line-number").children(String(idx + 1))
-												: null,
-											h.span.children(line),
-										),
-								),
+							: rawLines.map((line, idx) => codeLine(`cv-raw-${idx}`, idx, h.span.children(line))),
 					),
 				),
 		);
@@ -2877,22 +2826,8 @@ export function ThreadSearchBar<Msg>(h: Html.H<Msg>, props: ThreadSearchBarProps
 			ButtonGroup(h, {
 				ariaLabel: "Search navigation",
 				children: [
-					Button(h, {
-						variant: "ghost",
-						size: "sm",
-						icon: "chevron-up",
-						disabled: total === 0,
-						ariaLabel: "Previous match",
-						onPress: props.onPrev,
-					}),
-					Button(h, {
-						variant: "ghost",
-						size: "sm",
-						icon: "chevron-down",
-						disabled: total === 0,
-						ariaLabel: "Next match",
-						onPress: props.onNext,
-					}),
+					ghostBtn(h, "chevron-up", "Previous match", props.onPrev, total === 0),
+					ghostBtn(h, "chevron-down", "Next match", props.onNext, total === 0),
 				],
 			}),
 			activeHit !== undefined && !activeHit.mounted && props.onRevealUnmountedHit !== undefined

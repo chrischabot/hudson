@@ -1,7 +1,6 @@
-import { readdirSync } from "node:fs";
+import { closeSync, readdirSync, readSync } from "node:fs";
 import { basename, dirname, extname, join, relative } from "node:path";
 import { nearestToolNames } from "@hudson/shared/discovery";
-import { sliceUtf8Head } from "@hudson/shared/output";
 import * as Effect from "effect/Effect";
 import {
 	type ToolExecutionContext,
@@ -10,13 +9,21 @@ import {
 	type ToolOutputBlock,
 } from "../types.ts";
 import {
+	READ_MAX_LINES,
+	READ_PAGE_BYTES,
+	readAllFdBytes,
+	readTextByByteOffset,
+	startingColumn,
+	streamLineOffsetsFromFd,
+} from "./read-stream.ts";
+import {
 	DIR_MAX_ENTRIES,
 	isPlainRecord,
 	MAX_READ_BINARY_BYTES,
 	MAX_READ_FILE_BYTES,
 } from "./shared.ts";
 import type { WorkspaceAccessOptions } from "./types.ts";
-import { hasBinaryNul, readRegularFileOrDir } from "./workspace-fs.ts";
+import { hasBinaryNul, openRegularFileOrDirStream } from "./workspace-fs.ts";
 import { getCanonicalRoot, resolveWorkspacePath } from "./workspace-path.ts";
 
 const SAVED_OUTPUT_REF_RE = /^(?:blob:[a-f0-9]{64}|cmd:[A-Za-z0-9._-]+)$/u;
@@ -29,8 +36,7 @@ const IMAGE_MEDIA_TYPES: Readonly<Record<string, string>> = {
 	".gif": "image/gif",
 };
 
-const READ_PAGE_BYTES = 24_000;
-const READ_MAX_LINES = 2_000;
+import { sliceUtf8Head } from "@hudson/shared/output";
 
 function detectImageMediaType(bytes: Uint8Array): string | undefined {
 	if (
@@ -104,17 +110,6 @@ function startIndex(total: number, offset = 1): number {
 	return offset < 0 ? Math.max(0, total + offset) : Math.min(total, offset - 1);
 }
 
-function startingColumn(text: string, column: number): string {
-	if (column <= 1) return text;
-	let codeUnits = 0;
-	let index = 1;
-	for (const character of text) {
-		codeUnits += character.length;
-		if (++index === column) break;
-	}
-	return text.slice(codeUnits);
-}
-
 function readTextPage(
 	content: string,
 	path: string,
@@ -185,6 +180,7 @@ function readSingleTarget(
 	toolName: "read" | "view_image" = "read",
 	column = 1,
 	byteBudget = READ_PAGE_BYTES,
+	byteOffset?: number,
 ): Effect.Effect<
 	{
 		readonly ok: boolean;
@@ -207,6 +203,30 @@ function readSingleTarget(
 					],
 					structured: { kind: "missing", path: targetPath, similar: [] },
 				};
+			if (byteOffset !== undefined) {
+				const text = new TextDecoder().decode(saved.subarray(byteOffset, byteOffset + byteBudget));
+				const nextByteOffset = byteOffset + Buffer.byteLength(text, "utf8");
+				const truncated = nextByteOffset < saved.byteLength;
+				return {
+					ok: true,
+					blocks: [
+						{
+							type: "text" as const,
+							text: truncated
+								? `${text}\n[Showing bytes ${byteOffset}-${nextByteOffset} of ${saved.byteLength}. Continue with byte_offset=${nextByteOffset}.]`
+								: text,
+						},
+					],
+					structured: {
+						kind: "text",
+						path: targetPath,
+						byteOffset,
+						nextByteOffset,
+						totalBytes: saved.byteLength,
+						truncated,
+					},
+				};
+			}
 			return readTextPage(
 				new TextDecoder().decode(saved),
 				targetPath,
@@ -230,7 +250,7 @@ function readSingleTarget(
 				: MAX_READ_FILE_BYTES;
 
 		const readOutcome = yield* Effect.try({
-			try: () => readRegularFileOrDir(toolName, absolutePath, displayPath, maxFileBytes),
+			try: () => openRegularFileOrDirStream(toolName, absolutePath, displayPath, maxFileBytes),
 			catch: (error) =>
 				error instanceof ToolExecutionError
 					? error
@@ -291,87 +311,116 @@ function readSingleTarget(
 			};
 		}
 
-		const bytes = readOutcome.bytes;
-		const imageType = detectImageMediaType(bytes);
-		if (imageType !== undefined) {
-			const { makeImageProcessor } = yield* Effect.promise(() => import("../images.ts"));
-			const processor = yield* makeImageProcessor();
-			const fit = yield* processor.fit({ bytes, maxBytes: 4 * 1024 * 1024 }).pipe(
-				Effect.mapError(
-					(error) =>
-						new ToolExecutionError({
-							toolName,
-							code: "invalid_arguments",
-							message: `Invalid image ${displayPath}. ${error.message}`,
-						}),
-				),
-			);
-			const info = fit.resized
-				? ` A ${fit.width}×${fit.height} ${fit.mediaType} preview is attached. The original file is unchanged.`
-				: "";
-			return {
-				ok: true,
-				blocks: [
-					{
-						type: "text" as const,
-						text: `Image ${displayPath} (${imageType}, ${bytes.byteLength} bytes).${info}`,
+		const { fd, size } = readOutcome;
+		try {
+			const probeLen = Math.min(8_192, size);
+			const probe = Buffer.allocUnsafe(probeLen);
+			let probeRead = 0;
+			while (probeRead < probeLen) {
+				const n = readSync(fd, probe, probeRead, probeLen - probeRead, probeRead);
+				if (n === 0) break;
+				probeRead += n;
+			}
+			const probeBytes = probe.subarray(0, probeRead);
+			const imageType = detectImageMediaType(probeBytes);
+			if (imageType !== undefined) {
+				const bytes = readAllFdBytes(fd, size, maxFileBytes, displayPath);
+				const { makeImageProcessor } = yield* Effect.promise(() => import("../images.ts"));
+				const processor = yield* makeImageProcessor();
+				const fit = yield* processor.fit({ bytes, maxBytes: 4 * 1024 * 1024 }).pipe(
+					Effect.mapError(
+						(error) =>
+							new ToolExecutionError({
+								toolName,
+								code: "invalid_arguments",
+								message: `Invalid image ${displayPath}. ${error.message}`,
+							}),
+					),
+				);
+				const info = fit.resized
+					? ` A ${fit.width}×${fit.height} ${fit.mediaType} preview is attached. The original file is unchanged.`
+					: "";
+				return {
+					ok: true,
+					blocks: [
+						{
+							type: "text" as const,
+							text: `Image ${displayPath} (${imageType}, ${bytes.byteLength} bytes).${info}`,
+						},
+						{
+							type: "image" as const,
+							mediaType: fit.mediaType,
+							dataBase64: Buffer.from(fit.bytes).toString("base64"),
+							bytes: fit.bytes.byteLength,
+							name: displayPath,
+						},
+					],
+					structured: {
+						kind: "image",
+						path: displayPath,
+						mediaType: imageType,
+						bytes: bytes.byteLength,
 					},
-					{
-						type: "image" as const,
-						mediaType: fit.mediaType,
-						dataBase64: Buffer.from(fit.bytes).toString("base64"),
-						bytes: fit.bytes.byteLength,
-						name: displayPath,
-					},
-				],
-				structured: {
-					kind: "image",
-					path: displayPath,
-					mediaType: imageType,
-					bytes: bytes.byteLength,
-				},
-			};
-		}
+				};
+			}
 
-		if (isPdfBytes(absolutePath, bytes)) {
-			const latin1 = bytes.toString("latin1");
-			const pageMatches = latin1.match(/\/Type\s*\/Page\b/gu);
-			const pages = pageMatches ? pageMatches.length : 0;
-			return {
-				ok: true,
-				blocks: [
-					{
-						type: "text" as const,
-						text: `PDF document ${displayPath} (${bytes.byteLength} bytes, ~${pages} pages).`,
+			if (isPdfBytes(absolutePath, probeBytes)) {
+				const bytes = readAllFdBytes(fd, size, maxFileBytes, displayPath);
+				const latin1 = bytes.toString("latin1");
+				const pageMatches = latin1.match(/\/Type\s*\/Page\b/gu);
+				const pages = pageMatches ? pageMatches.length : 0;
+				return {
+					ok: true,
+					blocks: [
+						{
+							type: "text" as const,
+							text: `PDF document ${displayPath} (${bytes.byteLength} bytes, ~${pages} pages).`,
+						},
+					],
+					structured: {
+						kind: "pdf",
+						path: displayPath,
+						bytes: bytes.byteLength,
+						pages,
 					},
-				],
-				structured: {
-					kind: "pdf",
-					path: displayPath,
-					bytes: bytes.byteLength,
-					pages,
-				},
-			};
-		}
+				};
+			}
 
-		if (hasBinaryNul(bytes)) {
-			return {
-				ok: true,
-				blocks: [
-					{
-						type: "text" as const,
-						text: `Binary file ${displayPath} (${bytes.byteLength} bytes).`,
+			if (hasBinaryNul(probeBytes)) {
+				return {
+					ok: true,
+					blocks: [
+						{
+							type: "text" as const,
+							text: `Binary file ${displayPath} (${size} bytes).`,
+						},
+					],
+					structured: {
+						kind: "binary",
+						path: displayPath,
+						bytes: size,
 					},
-				],
-				structured: {
-					kind: "binary",
-					path: displayPath,
-					bytes: bytes.byteLength,
-				},
-			};
-		}
+				};
+			}
 
-		return readTextPage(bytes.toString("utf8"), displayPath, offset, limit, column, byteBudget);
+			if (byteOffset !== undefined) {
+				return yield* Effect.try({
+					try: () => readTextByByteOffset(fd, size, displayPath, byteOffset, limit, byteBudget),
+					catch: (error) =>
+						error instanceof ToolExecutionError
+							? error
+							: new ToolExecutionError({
+									code: "failed",
+									toolName,
+									message: error instanceof Error ? error.message : String(error),
+								}),
+				});
+			}
+
+			return streamLineOffsetsFromFd(fd, size, displayPath, offset, limit, column, byteBudget);
+		} finally {
+			closeSync(fd);
+		}
 	});
 }
 
@@ -397,11 +446,20 @@ export function executeReadTool(
 
 		if (singlePath !== undefined) {
 			const offset = typeof args.offset === "number" ? args.offset : undefined;
+			const byteOffset = typeof args.byte_offset === "number" ? args.byte_offset : undefined;
 			if (offset === 0) {
 				return yield* new ToolExecutionError({
 					code: "invalid_arguments",
 					toolName: "read",
 					message: "offset must be a nonzero 1-based line number (or negative from end).",
+				});
+			}
+			const column = typeof args.column === "number" ? args.column : 1;
+			if (byteOffset !== undefined && (offset !== undefined || column > 1)) {
+				return yield* new ToolExecutionError({
+					code: "invalid_arguments",
+					toolName: "read",
+					message: "Specify either byte_offset or line offset/column, not both.",
 				});
 			}
 			const limit = typeof args.limit === "number" ? args.limit : undefined;
@@ -412,7 +470,9 @@ export function executeReadTool(
 				ctx,
 				access,
 				"read",
-				typeof args.column === "number" ? args.column : 1,
+				column,
+				READ_PAGE_BYTES,
+				byteOffset,
 			);
 			return {
 				content: outcome.blocks,
@@ -433,11 +493,19 @@ export function executeReadTool(
 				});
 			}
 			const offset = typeof item.offset === "number" ? item.offset : undefined;
+			const byteOffset = typeof item.byte_offset === "number" ? item.byte_offset : undefined;
 			if (offset === 0) {
 				return yield* new ToolExecutionError({
 					code: "invalid_arguments",
 					toolName: "read",
 					message: "Range offset must be nonzero.",
+				});
+			}
+			if (byteOffset !== undefined && offset !== undefined) {
+				return yield* new ToolExecutionError({
+					code: "invalid_arguments",
+					toolName: "read",
+					message: "Specify either byte_offset or offset in a range entry, not both.",
 				});
 			}
 			const limit = typeof item.limit === "number" ? item.limit : undefined;
@@ -450,6 +518,7 @@ export function executeReadTool(
 				"read",
 				1,
 				Math.floor(READ_PAGE_BYTES / (ranges?.length ?? 1)),
+				byteOffset,
 			);
 			if (!outcome.ok) failures++;
 			blocks.push({ type: "text", text: `=== ${item.path} ===` }, ...outcome.blocks);

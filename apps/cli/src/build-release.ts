@@ -42,6 +42,7 @@ if (!/^[0-9a-f]{40}$/u.test(commit))
 	);
 
 const outfile = resolve(process.argv[2] ?? join(import.meta.dir, "../dist/hudson"));
+const healerOutfile = join(dirname(outfile), "hudson-healer");
 const root = resolve(import.meta.dir, "../../..");
 const release = (target: string, sourcemap?: "external") =>
 	Bun.build({
@@ -57,6 +58,15 @@ const release = (target: string, sourcemap?: "external") =>
 	});
 const built = await release(outfile);
 if (!built.success) fail(built.logs.map(String).join("\n"));
+
+const healerBuilt = await Bun.build({
+	root,
+	entrypoints: [join(root, "apps/healer/src/main.ts")],
+	compile: { outfile: healerOutfile },
+	bytecode: true,
+	format: "esm",
+});
+if (!healerBuilt.success) fail(healerBuilt.logs.map(String).join("\n"));
 
 const staging = await mkdtemp(join(tmpdir(), "hudson-symbols-"));
 try {
@@ -79,6 +89,7 @@ try {
 				schemaVersion: 1,
 				commit,
 				executableSha256: sha256(await readFile(outfile)),
+				healerSha256: sha256(await readFile(healerOutfile)),
 				target: `bun-${process.platform}-${process.arch}`,
 				version: resolveCliVersion(),
 				maps,

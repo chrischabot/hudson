@@ -8,6 +8,7 @@ import { asRecord, mapStoreErr } from "../call-support.ts";
 import { HostCallError } from "../errors.ts";
 import { kvPrefixBounds } from "../store.ts";
 import type { SspDeps, SspHandlers } from "./context.ts";
+import { getHostWaveServices } from "./host-services-registry.ts";
 import { decodeSspParams } from "./settings.ts";
 
 const ANSWER_KINDS: Readonly<Record<string, readonly string[]>> = {
@@ -182,6 +183,8 @@ export const makeInteractionHandlers = (deps: SspDeps): SspHandlers => {
 					{ kind: "interaction.answered", threadId, interaction: updated },
 					{ nowMs },
 				);
+				const firewall = getHostWaveServices(store)?.attentionFirewall;
+				if (firewall) yield* firewall.markCompleted(threadId, nowMs);
 				publisher.publish("host:threads", { kind: "thread.attention", threadId }, { nowMs });
 				return { ok: true, interactionId, interaction: updated };
 			}),

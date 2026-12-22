@@ -3,6 +3,10 @@ import { basename, dirname, resolve } from "node:path";
 import type { ThemeMode } from "@hudson/ui";
 import * as Effect from "effect/Effect";
 import { renderWorkbenchSsr } from "./fixtures.ts";
+import { createFleetSimulator } from "./fleet-sim.ts";
+import { renderLabSsr } from "./lab-root.ts";
+import { createRpcAuditor } from "./rpc-auditor.ts";
+import { getLabScene, LAB_SCENES, type LabSceneCategory, listLabScenes } from "./scenes.ts";
 
 interface WorkbenchBundleArtifact {
 	readonly path: string;
@@ -12,6 +16,7 @@ interface WorkbenchBundleArtifact {
 
 interface WorkbenchBrowserBundle {
 	readonly entryPath: string;
+	readonly labEntryPath: string;
 	readonly assets: ReadonlyMap<string, WorkbenchBundleArtifact>;
 	readonly totalJsBytes: number;
 	readonly reactBytes: number;
@@ -40,11 +45,17 @@ const EXACT_ROUTES = new Set([
 	"/app",
 	"/bench",
 	"/b1-audit",
+	"/lab",
 ]);
 
 function isWorkbenchRoute(pathname: string): boolean {
 	const clean = pathname.replace(/\/+$/u, "") || "/";
-	return EXACT_ROUTES.has(clean) || clean.startsWith("/app/");
+	return EXACT_ROUTES.has(clean) || clean.startsWith("/app/") || clean.startsWith("/lab/");
+}
+
+function isLabRoute(pathname: string): boolean {
+	const clean = pathname.replace(/\/+$/u, "") || "/";
+	return clean === "/lab" || clean.startsWith("/lab/");
 }
 
 function contentTypeFor(path: string): string {
@@ -87,7 +98,7 @@ async function buildWorkbenchBrowserBundle(
 ): Promise<WorkbenchBrowserBundle> {
 	const workbenchDir = resolve(repoRoot, "apps/workbench");
 	const build = await Bun.build({
-		entrypoints: [resolve(workbenchDir, "src/boot.ts")],
+		entrypoints: [resolve(workbenchDir, "src/boot.ts"), resolve(workbenchDir, "src/lab-root.ts")],
 		root: resolve(workbenchDir, "src"),
 		target: "browser",
 		format: "esm",
@@ -121,11 +132,15 @@ async function buildWorkbenchBrowserBundle(
 	let totalJsBytes = 0;
 	let reactBytes = 0;
 	let entryPath = "/assets/boot.js";
+	let labEntryPath = "/assets/lab-root.js";
 	const decoder = new TextDecoder();
 	for (const artifact of build.outputs) {
 		const normalized = `/assets/${artifact.path.replace(/^\.\//u, "")}`;
 		const body = new Uint8Array(await artifact.arrayBuffer());
-		if (artifact.kind === "entry-point") entryPath = normalized;
+		if (artifact.kind === "entry-point") {
+			if (normalized.endsWith("/lab-root.js")) labEntryPath = normalized;
+			else entryPath = normalized;
+		}
 		if (normalized.endsWith(".js")) {
 			totalJsBytes += body.byteLength;
 			const text = decoder.decode(body);
@@ -142,17 +157,23 @@ async function buildWorkbenchBrowserBundle(
 			body,
 		});
 	}
-	return { entryPath, assets, totalJsBytes, reactBytes, reactHits };
+	return { entryPath, labEntryPath, assets, totalJsBytes, reactBytes, reactHits };
 }
 
 function renderWorkbenchDocument(options: {
 	readonly html: string;
 	readonly entryPath: string;
 	readonly theme: ThemeMode;
+	readonly rootId?: string;
+	readonly lang?: string;
+	readonly dir?: "ltr" | "rtl";
 }): string {
+	const rootId = options.rootId ?? "workbench-root";
+	const lang = options.lang ?? "en";
+	const dir = options.dir ?? "ltr";
 	return [
 		"<!doctype html>",
-		`<html lang="en" data-surface="workbench" data-theme="${options.theme}">`,
+		`<html lang="${lang}" dir="${dir}" data-surface="workbench" data-theme="${options.theme}">`,
 		"<head>",
 		'<meta charset="utf-8" />',
 		'<meta name="viewport" content="width=device-width, initial-scale=1" />',
@@ -161,7 +182,7 @@ function renderWorkbenchDocument(options: {
 		'<link rel="stylesheet" href="/assets/globals.css" />',
 		"</head>",
 		"<body>",
-		`<div id="workbench-root">${options.html}</div>`,
+		`<div id="${rootId}">${options.html}</div>`,
 		`<script type="module" src="${options.entryPath}"></script>`,
 		"</body>",
 		"</html>",
@@ -178,6 +199,8 @@ export async function startWorkbenchServer(
 		);
 	}
 	const defaultTheme: ThemeMode = options.theme ?? "dark";
+	const auditor = createRpcAuditor();
+	const fleetSim = createFleetSimulator({ threadCount: 120, seed: 42 });
 	const headers = {
 		"Cache-Control": "no-store",
 		"Referrer-Policy": "no-referrer",
@@ -198,8 +221,56 @@ export async function startWorkbenchServer(
 					headers: { ...headers, "Content-Type": asset.contentType },
 				});
 			}
+			if (url.pathname === "/api/lab/scenes") {
+				const category = url.searchParams.get("category") as LabSceneCategory | null;
+				const scenes = listLabScenes(category ?? undefined);
+				return Response.json(
+					{ count: scenes.length, total: LAB_SCENES.length, scenes },
+					{ status: 200, headers },
+				);
+			}
+			if (url.pathname === "/api/lab/fleet") {
+				const snap = fleetSim.snapshot();
+				return Response.json(snap.stats, { status: 200, headers });
+			}
+			if (url.pathname === "/api/lab/audit") {
+				return Response.json(
+					{
+						unanswered: auditor.getUnanswered(),
+						calls: auditor.getRecords(),
+					},
+					{ status: 200, headers },
+				);
+			}
 			if (!isWorkbenchRoute(url.pathname)) {
 				return new Response("Not Found", { status: 404, headers });
+			}
+			if (isLabRoute(url.pathname)) {
+				const pathScene = url.pathname.replace(/^\/lab\/?/u, "").split("/")[0] ?? "";
+				const sceneId = pathScene || url.searchParams.get("scene") || "today-desktop-dark";
+				const showHud = url.searchParams.get("hud") !== "0";
+				const scene = getLabScene(sceneId);
+				const labSsr = await renderLabSsr({ sceneId: scene.id, showHud });
+				if (labSsr.failures.length > 0) {
+					return new Response(`Lab SSR failures: ${JSON.stringify(labSsr.failures)}`, {
+						status: 500,
+						headers,
+					});
+				}
+				return new Response(
+					renderWorkbenchDocument({
+						html: labSsr.html,
+						entryPath: bundle.labEntryPath,
+						theme: scene.theme,
+						rootId: "lab-root",
+						lang: scene.locale,
+						dir: scene.rtl ? "rtl" : "ltr",
+					}),
+					{
+						status: 200,
+						headers: { ...headers, "Content-Type": "text/html; charset=utf-8" },
+					},
+				);
 			}
 			const themeParam = url.searchParams.get("theme");
 			const theme: ThemeMode =

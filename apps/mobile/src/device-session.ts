@@ -2,6 +2,8 @@ import type { AppWorkspaceData } from "@hudson/app";
 import type { AccountHaltDevice, AccountMailPort } from "@hudson/client/account-halt";
 import { TransportError } from "@hudson/client/errors";
 import { type AccountAccess, accountAccess, linkAccountHosts } from "@hudson/client/remote-account";
+import { makeSspSession, type SspSession } from "@hudson/client/ssp-session";
+import { createHubConnection, createLinkAccountLatch } from "@hudson/client/transport";
 import { makePlatformError, type PlatformError } from "@hudson/platform";
 import { dialHubSsp } from "@hudson/platform/ssp-hub";
 import type { P256PublicJwk } from "@hudson/protocol/crypto";
@@ -11,7 +13,7 @@ import { HpkeError } from "@hudson/protocol/hpke";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
-import type { MobileHubDirectoryOptions } from "./hub-directory.ts";
+import { fetchHubDirectoryPage, type MobileHubDirectoryOptions } from "./hub-directory.ts";
 import type { IosMobileBridge } from "./ios-bridge.ts";
 
 const DeviceState = Schema.Struct({
@@ -50,6 +52,17 @@ interface NativeDevice {
 	};
 	readonly access: AccountAccess;
 	readonly directory: MobileHubDirectoryOptions;
+	readonly fetchDirectoryPage: (params: {
+		readonly host: string;
+		readonly before: number;
+		readonly thread: string;
+		readonly limit?: number;
+	}) => ReturnType<typeof fetchHubDirectoryPage>;
+	readonly createHubSession: () => ReturnType<typeof createHubConnection>;
+	readonly connectHostSession: (
+		hostId: string,
+		hostNoiseKey: Uint8Array,
+	) => Effect.Effect<SspSession, never, Scope.Scope>;
 	readonly accountMail: { readonly device: AccountHaltDevice; readonly mail: AccountMailPort };
 }
 
@@ -140,7 +153,7 @@ export function readNativeDevice(
 			},
 			ticket: () => access.hubTicket().pipe(Effect.mapError((error) => unavailable(error.message))),
 		};
-		return {
+		const device: NativeDevice = {
 			account: account.account,
 			principalId: account.principal,
 			origin: account.origin,
@@ -148,12 +161,49 @@ export function readNativeDevice(
 			noise: { publicKey: base64UrlDecode(keys.nx), agree },
 			access,
 			directory,
+			fetchDirectoryPage: (params) => fetchHubDirectoryPage(directory, params),
+			createHubSession: () =>
+				Effect.flatMap(createLinkAccountLatch(account.account), (latch) =>
+					createHubConnection(account.account, latch),
+				),
+			connectHostSession: (hostId, hostNoiseKey) =>
+				Effect.flatMap(createLinkAccountLatch(account.account), (latch) =>
+					makeSspSession({
+						hostId,
+						accountLatch: latch,
+						candidates: Effect.succeed([{ carrier: "hub", address: account.origin, hostId }]),
+						dial: dialHubSsp({
+							origin: account.origin,
+							device: {
+								account: account.account,
+								principalId: account.principal,
+								noise: { publicKey: base64UrlDecode(keys.nx), agree },
+								sigPrivateKey: sign,
+							},
+							ticket: () =>
+								access.hubTicket().pipe(
+									Effect.mapError(
+										(error) =>
+											new TransportError({
+												code: "dial_failed",
+												message: error.message,
+												retryable: true,
+												carrier: "hub",
+												hostId,
+											}),
+									),
+								),
+							hostNoiseKey: () => Effect.succeed(hostNoiseKey),
+						}),
+					}),
+				),
 			// invariant(SYS-34): account-wide halts are signed by the Keychain key through the native bridge.
 			accountMail: {
 				device: { account: account.account, principalId: account.principal, sign: signEffect },
 				mail: access.mail,
 			},
 		};
+		return device;
 	});
 }
 

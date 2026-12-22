@@ -8,6 +8,7 @@ import type { SspMethodContract } from "./primitives.ts";
 export const commerceContracts = {
 	"commerce.handoff.get": {
 		mutation: false,
+		replay: "safe",
 		params: args({
 			threadId: ThreadIdString,
 			handoffId: Schema.String.pipe(Schema.check(Schema.isPattern(/^[A-Za-z0-9_:-]{1,256}$/u))),
@@ -24,9 +25,15 @@ export const commerceContracts = {
 			),
 		}),
 	},
-	"commerce.identity.get": { mutation: false, params: args({}), result: DirectoryProfile },
+	"commerce.identity.get": {
+		mutation: false,
+		replay: "safe",
+		params: args({}),
+		result: DirectoryProfile,
+	},
 	"commerce.identity.sign": {
 		mutation: false,
+		replay: "safe",
 		params: args({}),
 		result: stored({
 			signature: Schema.String.pipe(Schema.check(Schema.isPattern(/^[A-Za-z0-9_-]{86}$/u))),
@@ -34,6 +41,7 @@ export const commerceContracts = {
 	},
 	"payments.status": {
 		mutation: false,
+		replay: "safe",
 		params: args({ hostId: Schema.optionalKey(HostIdString) }),
 		result: stored({
 			rails: Schema.Array(
@@ -67,6 +75,7 @@ export const commerceContracts = {
 	},
 	"payments.preferences.set": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			hostId: Schema.optionalKey(HostIdString),
 			railOrder: Schema.NullOr(

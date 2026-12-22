@@ -86,25 +86,34 @@ const Done = stored({ done: Schema.Literal(true) });
 const Version = { digest: Hex64, options: SharedOptions };
 
 export const sharedContracts = {
-	"shared.me": { mutation: false, params: args(At), result: Me },
+	"shared.me": { mutation: false, replay: "safe", params: args(At), result: Me },
 	"shared.introduce": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ ...At, name: words(80), address: words(200) }),
 		result: Me,
 	},
 	"shared.meet": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ ...At, card: NonEmptyText.check(Schema.isMaxLength(4_096)) }),
 		result: Me,
 	},
-	"shared.forget": { mutation: true, params: args({ ...At, key: ContactKey }), result: Me },
+	"shared.forget": {
+		mutation: true,
+		replay: "idempotent_receipt",
+		params: args({ ...At, key: ContactKey }),
+		result: Me,
+	},
 	"shared.list": {
 		mutation: false,
+		replay: "safe",
 		params: args({ scope: Scope }),
 		result: stored({ reviews: Schema.Array(SharedView) }),
 	},
 	"shared.start": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			scope: Scope,
 			...Version,
@@ -116,13 +125,25 @@ export const sharedContracts = {
 	},
 	"shared.people": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ ...Owned, add: Names, remove: Names }),
 		result: Done,
 	},
-	"shared.move": { mutation: true, params: args({ ...Owned, ...Version }), result: Done },
-	"shared.close": { mutation: true, params: args(Owned), result: Done },
+	"shared.move": {
+		mutation: true,
+		replay: "idempotent_receipt",
+		params: args({ ...Owned, ...Version }),
+		result: Done,
+	},
+	"shared.close": {
+		mutation: true,
+		replay: "idempotent_receipt",
+		params: args(Owned),
+		result: Done,
+	},
 	"shared.choose": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			...Owned,
 			option: OptionNumber,
@@ -133,6 +154,7 @@ export const sharedContracts = {
 	},
 	"shared.apply": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			...Owned,
 			digest: Hex64,
@@ -148,24 +170,38 @@ export const sharedContracts = {
 	},
 	"shared.follow": {
 		mutation: false,
+		replay: "safe",
 		params: args({ ...Either, after: Schema.optionalKey(NonNegInt) }),
 		result: Following,
 	},
 	"shared.page": {
 		mutation: false,
+		replay: "safe",
 		params: args({ ...Either, digest: Hex64 }),
 		result: stored({ page: SharedPage }),
 	},
 	"shared.act": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ ...Either, request: SharedAct }),
 		result: stored({ state: Schema.Literals(["sent", "waiting"]) }),
 	},
 	"shared.draft": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ ...Either, draft: Schema.NullOr(SavedDraft) }),
 		result: Done,
 	},
-	"shared.point": { mutation: false, params: args({ ...Either, point: Pointing }), result: Done },
-	"shared.live": { mutation: false, params: args({ ...Either, packet: LivePacket }), result: Done },
+	"shared.point": {
+		mutation: false,
+		replay: "safe",
+		params: args({ ...Either, point: Pointing }),
+		result: Done,
+	},
+	"shared.live": {
+		mutation: false,
+		replay: "safe",
+		params: args({ ...Either, packet: LivePacket }),
+		result: Done,
+	},
 } as const satisfies Record<string, SspMethodContract>;

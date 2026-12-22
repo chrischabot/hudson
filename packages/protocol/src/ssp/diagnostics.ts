@@ -28,6 +28,7 @@ const OptionalAttestations = Schema.optionalKey(
 export const diagnosticsContracts = {
 	"diagnostics.logs.tail": {
 		mutation: false,
+		replay: "safe",
 		feature: "diagnostics.v1",
 		params: args({
 			source: Schema.String,
@@ -45,6 +46,7 @@ export const diagnosticsContracts = {
 	},
 	"diagnostics.trace.find": {
 		mutation: false,
+		replay: "safe",
 		feature: "diagnostics.v1",
 		params: args({
 			from: Schema.optionalKey(IsoDateTime),
@@ -58,6 +60,7 @@ export const diagnosticsContracts = {
 	},
 	"diagnostics.trace.get": {
 		mutation: false,
+		replay: "safe",
 		feature: "diagnostics.v1",
 		params: Schema.Union([
 			args({
@@ -70,6 +73,7 @@ export const diagnosticsContracts = {
 	},
 	"diagnostics.metrics.find": {
 		mutation: false,
+		replay: "safe",
 		feature: "diagnostics.v1",
 		params: args({
 			from: Schema.optionalKey(IsoDateTime),
@@ -83,6 +87,7 @@ export const diagnosticsContracts = {
 	},
 	"diagnostics.crashes.list": {
 		mutation: false,
+		replay: "safe",
 		feature: "diagnostics.v1",
 		params: args({
 			from: Schema.optionalKey(IsoDateTime),
@@ -95,12 +100,14 @@ export const diagnosticsContracts = {
 	},
 	"diagnostics.crashes.get": {
 		mutation: false,
+		replay: "safe",
 		feature: "diagnostics.v1",
 		params: args({ id: Schema.String }),
 		result: stored({ crash: stored({}) }),
 	},
 	"diagnostics.tools.failures": {
 		mutation: false,
+		replay: "safe",
 		feature: "diagnostics.v1",
 		params: args({
 			project: Schema.optionalKey(ProjectIdString),
@@ -114,6 +121,7 @@ export const diagnosticsContracts = {
 	},
 	"diagnostics.doctor.run": {
 		mutation: false,
+		replay: "safe",
 		feature: "diagnostics.v1",
 		params: args({ inspectComputer: Schema.optionalKey(Schema.Literal(true)) }),
 		result: stored({
@@ -123,6 +131,7 @@ export const diagnosticsContracts = {
 	},
 	"diagnostics.bundle.create": {
 		mutation: false,
+		replay: "safe",
 		feature: "diagnostics.v1",
 		params: args({
 			thread: Schema.optionalKey(ThreadIdString),
@@ -169,6 +178,7 @@ export const diagnosticsContracts = {
 	},
 	"diagnostics.bundle.read": {
 		mutation: false,
+		replay: "safe",
 		feature: "diagnostics.v1",
 		params: args({ id: UuidV7, offset: NonNegInt }),
 		result: stored({ offset: NonNegInt, total: NonNegInt }).pipe(
@@ -177,6 +187,7 @@ export const diagnosticsContracts = {
 	},
 	"log.entries": {
 		mutation: false,
+		replay: "safe",
 		params: args({ after: Schema.Int.pipe(Schema.check(Schema.isGreaterThanOrEqualTo(-1))) }),
 		result: stored({
 			head: stored({
@@ -189,6 +200,7 @@ export const diagnosticsContracts = {
 	},
 	"log.push": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			entries: Schema.Array(AccountLogEntry).pipe(Schema.check(Schema.isMinLength(1))),
 			attestations: OptionalAttestations,

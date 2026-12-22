@@ -22,6 +22,7 @@ const ProblemArgs = Schema.Struct({
 export const makeProblemReportTool = (input: {
 	readonly threadId: string;
 	readonly journal: ThreadJournalService;
+	readonly authorize?: () => Effect.Effect<boolean>;
 }): RegisteredTool => ({
 	name: "report_problem",
 	description:
@@ -53,8 +54,25 @@ export const makeProblemReportTool = (input: {
 	},
 	execute: (args, ctx) =>
 		Effect.gen(function* () {
-			const fail = (code: "invalid_arguments" | "failed", message: string) =>
+			const fail = (code: "denied" | "invalid_arguments" | "failed", message: string) =>
 				new ToolExecutionError({ code, toolName: "report_problem", message });
+			if (input.authorize && !(yield* input.authorize())) {
+				return yield* fail("denied", "Principal authority revoked or unavailable.");
+			}
+			const activeOk = yield* input.journal
+				.read((tx) => {
+					const meta = tx.getMeta();
+					const taskRow = tx.getTask(ctx.taskId);
+					return (
+						meta.placement_state === "active" &&
+						taskRow !== undefined &&
+						taskRow.abort_requested !== 1
+					);
+				})
+				.pipe(Effect.mapError((error) => fail("failed", error.message)));
+			if (!activeOk) {
+				return yield* fail("denied", "Thread placement or task is no longer active.");
+			}
 			const report = yield* Schema.decodeUnknownEffect(ProblemArgs)(args, {
 				onExcessProperty: "error",
 			}).pipe(Effect.mapError((error) => fail("invalid_arguments", error.message)));

@@ -16,36 +16,22 @@ type SplitAxis = "horizontal" | "vertical";
 type SplitRole = "inspector" | "bottom";
 type LayoutDirection = "ltr" | "rtl";
 
-interface SplitPanelConfig {
-	readonly axis: SplitAxis;
-	readonly role: SplitRole;
-	readonly minSecondaryPx: number;
-	readonly minPrimaryPx: number;
-	readonly maxSecondaryRatio: number;
-	readonly handleSizePx: number;
-	readonly keyboardStepPx: number;
-}
+const splitCfg = (role: SplitRole, minSecondaryPx: number, minPrimaryPx: number) => ({
+	axis: (role === "inspector" ? "horizontal" : "vertical") as SplitAxis,
+	role,
+	minSecondaryPx,
+	minPrimaryPx,
+	maxSecondaryRatio: 0.7,
+	handleSizePx: Number(LAYOUT_TOKENS.baizeBoundaryWidthPx),
+	keyboardStepPx: 16,
+});
+
+type SplitPanelConfig = ReturnType<typeof splitCfg>;
 
 export const SPLIT_PANEL_DEFAULTS: Readonly<Record<SplitRole, SplitPanelConfig>> = {
-	inspector: {
-		axis: "horizontal",
-		role: "inspector",
-		minSecondaryPx: 360,
-		minPrimaryPx: 360,
-		maxSecondaryRatio: 0.7,
-		handleSizePx: LAYOUT_TOKENS.baizeBoundaryWidthPx,
-		keyboardStepPx: 16,
-	},
-	bottom: {
-		axis: "vertical",
-		role: "bottom",
-		minSecondaryPx: 120,
-		minPrimaryPx: 240,
-		maxSecondaryRatio: 0.7,
-		handleSizePx: LAYOUT_TOKENS.baizeBoundaryWidthPx,
-		keyboardStepPx: 16,
-	},
-} as const;
+	inspector: splitCfg("inspector", 360, 360),
+	bottom: splitCfg("bottom", 120, 240),
+};
 
 interface SplitBounds {
 	readonly availablePx: number;
@@ -62,11 +48,15 @@ export interface SplitPanelState {
 	readonly bounds: SplitBounds;
 }
 
-function computeSplitBounds(containerSizePx: number, config: SplitPanelConfig): SplitBounds {
+function computeSplitBounds(containerSizePx: number, config: SplitPanelConfig) {
 	const availablePx = Math.max(0, containerSizePx - config.handleSizePx);
-	const maxByRatio = Math.floor(availablePx * config.maxSecondaryRatio);
-	const maxByPrimaryFloor = Math.max(0, availablePx - config.minPrimaryPx);
-	const rawMaxPx = Math.max(0, Math.min(maxByRatio, maxByPrimaryFloor));
+	const rawMaxPx = Math.max(
+		0,
+		Math.min(
+			Math.floor(availablePx * config.maxSecondaryRatio),
+			Math.max(0, availablePx - config.minPrimaryPx),
+		),
+	);
 	const exceedsCapacity =
 		availablePx < config.minPrimaryPx + config.minSecondaryPx || rawMaxPx < config.minSecondaryPx;
 	return {
@@ -77,49 +67,35 @@ function computeSplitBounds(containerSizePx: number, config: SplitPanelConfig): 
 	};
 }
 
-function clampPx(value: number, min: number, max: number): number {
-	return Math.max(min, Math.min(max, Math.round(value)));
-}
+const clampPx = (value: number, min: number, max: number) =>
+	Math.max(min, Math.min(max, Math.round(value)));
 
-export function createSplitPanelState(
-	preferredSizePx: number,
+const panelStateFrom = (
+	committedSizePx: number,
 	containerSizePx: number,
 	config: SplitPanelConfig,
 	collapsed = false,
-): SplitPanelState {
+): SplitPanelState => {
 	const bounds = computeSplitBounds(containerSizePx, config);
 	const collapsedBySpace = bounds.exceedsCapacity;
-	const renderedSizePx =
-		collapsed || collapsedBySpace ? 0 : clampPx(preferredSizePx, bounds.minPx, bounds.maxPx);
 	return {
-		committedSizePx: preferredSizePx,
-		renderedSizePx,
+		committedSizePx,
+		renderedSizePx:
+			collapsed || collapsedBySpace ? 0 : clampPx(committedSizePx, bounds.minPx, bounds.maxPx),
 		collapsed,
 		collapsedBySpace,
 		bounds,
 	};
-}
+};
 
-export function reconcileSplitViewport(
+export const createSplitPanelState = panelStateFrom;
+
+export const reconcileSplitViewport = (
 	state: SplitPanelState,
 	containerSizePx: number,
 	config: SplitPanelConfig,
-): SplitPanelState {
-	// invariant(04-hudson-ui): transient viewport squeezes clamp renderedSizePx without overwriting committedSizePx
-	const bounds = computeSplitBounds(containerSizePx, config);
-	const collapsedBySpace = bounds.exceedsCapacity;
-	const renderedSizePx =
-		state.collapsed || collapsedBySpace
-			? 0
-			: clampPx(state.committedSizePx, bounds.minPx, bounds.maxPx);
-	return {
-		committedSizePx: state.committedSizePx,
-		renderedSizePx,
-		collapsed: state.collapsed,
-		collapsedBySpace,
-		bounds,
-	};
-}
+): SplitPanelState =>
+	panelStateFrom(state.committedSizePx, containerSizePx, config, state.collapsed);
 
 export function commitSplitUserResize(
 	state: SplitPanelState,
@@ -128,17 +104,10 @@ export function commitSplitUserResize(
 	config: SplitPanelConfig,
 ): SplitPanelState {
 	const bounds = computeSplitBounds(containerSizePx, config);
-	if (bounds.exceedsCapacity) {
-		return {
-			...state,
-			renderedSizePx: 0,
-			collapsedBySpace: true,
-			bounds,
-		};
-	}
+	if (bounds.exceedsCapacity)
+		return { ...state, renderedSizePx: 0, collapsedBySpace: true, bounds };
 	const clamped = clampPx(requestedSizePx, bounds.minPx, bounds.maxPx);
 	return {
-		...state,
 		committedSizePx: clamped,
 		renderedSizePx: clamped,
 		collapsed: false,
@@ -155,81 +124,162 @@ export function handleSplitKeydown(
 	direction: LayoutDirection = "ltr",
 ): { readonly state: SplitPanelState; readonly handled: boolean } {
 	const bounds = computeSplitBounds(containerSizePx, config);
-	if (bounds.exceedsCapacity) {
+	if (bounds.exceedsCapacity)
 		return {
 			handled: false,
-			state: {
-				...state,
-				renderedSizePx: 0,
-				collapsedBySpace: true,
-				bounds,
-			},
+			state: { ...state, renderedSizePx: 0, collapsedBySpace: true, bounds },
 		};
-	}
-	if (key === "Enter") {
-		const nextCollapsed = !state.collapsed;
+	if (key === "Enter")
 		return {
 			handled: true,
-			state: {
-				committedSizePx: state.committedSizePx,
-				renderedSizePx: nextCollapsed
-					? 0
-					: clampPx(state.committedSizePx, bounds.minPx, bounds.maxPx),
-				collapsed: nextCollapsed,
-				collapsedBySpace: false,
-				bounds,
-			},
+			state: panelStateFrom(state.committedSizePx, containerSizePx, config, !state.collapsed),
 		};
-	}
-	if (key === "Home") {
+	if (key === "Home")
 		return {
 			handled: true,
 			state: commitSplitUserResize(state, bounds.minPx, containerSizePx, config),
 		};
-	}
-	if (key === "End") {
+	if (key === "End")
 		return {
 			handled: true,
 			state: commitSplitUserResize(state, bounds.maxPx, containerSizePx, config),
 		};
-	}
 	const step = config.keyboardStepPx;
 	const base = state.collapsed ? bounds.minPx : state.renderedSizePx;
-	if (config.axis === "horizontal") {
-		if (key === "ArrowLeft") {
-			const delta = direction === "rtl" ? -step : step;
-			return {
-				handled: true,
-				state: commitSplitUserResize(state, base + delta, containerSizePx, config),
-			};
-		}
-		if (key === "ArrowRight") {
-			const delta = direction === "rtl" ? step : -step;
-			return {
-				handled: true,
-				state: commitSplitUserResize(state, base + delta, containerSizePx, config),
-			};
-		}
-	} else {
-		if (key === "ArrowUp") {
-			return {
-				handled: true,
-				state: commitSplitUserResize(state, base + step, containerSizePx, config),
-			};
-		}
-		if (key === "ArrowDown") {
-			return {
-				handled: true,
-				state: commitSplitUserResize(state, base - step, containerSizePx, config),
-			};
-		}
-	}
-	return { handled: false, state };
+	const dirSign = direction === "rtl" ? -1 : 1;
+	const delta =
+		config.axis === "horizontal"
+			? key === "ArrowLeft"
+				? step * dirSign
+				: key === "ArrowRight"
+					? -step * dirSign
+					: 0
+			: key === "ArrowUp"
+				? step
+				: key === "ArrowDown"
+					? -step
+					: 0;
+	return delta === 0
+		? { handled: false, state }
+		: { handled: true, state: commitSplitUserResize(state, base + delta, containerSizePx, config) };
 }
 
 type SplitPanelMountEvent =
 	| { readonly kind: "drag"; readonly requestedSizePx: number; readonly containerSizePx: number }
 	| { readonly kind: "container-resize"; readonly containerSizePx: number };
+
+function attachResizeShield(doc: Document, cursor: "col-resize" | "row-resize"): () => void {
+	const shield = doc.createElement("div");
+	shield.className = "hudson-resize-shield";
+	shield.setAttribute("data-slot", "resize-shield");
+	Object.assign(shield.style, { position: "fixed", inset: "0", zIndex: "9999", cursor });
+	doc.body?.appendChild(shield);
+	if (doc.body) doc.body.dataset.resizing = "true";
+	return () => {
+		shield.remove();
+		if (doc.body) delete doc.body.dataset.resizing;
+	};
+}
+
+function mountPointerDrag(
+	node: HTMLElement,
+	cursor: "col-resize" | "row-resize",
+	handlers: {
+		readonly onStart: (e: PointerEvent) => boolean | undefined;
+		readonly onMove: (e: PointerEvent) => void;
+		readonly onEnd: (e: PointerEvent) => void;
+	},
+	setup?: (signal: AbortSignal) => (() => void) | undefined,
+) {
+	return Effect.acquireRelease(
+		Effect.sync(() => {
+			const abort = new AbortController();
+			let activeId: number | null = null;
+			let removeShield: (() => void) | null = null;
+			const clearShield = () => {
+				removeShield?.();
+				removeShield = null;
+			};
+			const end = (e: PointerEvent) => {
+				if (activeId === null || e.pointerId !== activeId) return;
+				activeId = null;
+				clearShield();
+				handlers.onEnd(e);
+				try {
+					if (typeof node.releasePointerCapture === "function")
+						node.releasePointerCapture(e.pointerId);
+				} catch {}
+			};
+			node.addEventListener(
+				"pointerdown",
+				(e) => {
+					if (e.button !== 0 || e.isPrimary === false || activeId !== null) return;
+					if (handlers.onStart(e) === false) return;
+					activeId = e.pointerId;
+					removeShield = attachResizeShield(node.ownerDocument, cursor);
+					try {
+						node.setPointerCapture(e.pointerId);
+					} catch {}
+				},
+				{ signal: abort.signal },
+			);
+			node.addEventListener(
+				"pointermove",
+				(e) => {
+					if (activeId !== null && e.pointerId === activeId) handlers.onMove(e);
+				},
+				{ signal: abort.signal },
+			);
+			for (const ev of ["pointerup", "pointercancel", "lostpointercapture"] as const)
+				node.addEventListener(ev, end, { signal: abort.signal });
+			const extraCleanup = setup?.(abort.signal);
+			return () => {
+				abort.abort();
+				extraCleanup?.();
+				clearShield();
+			};
+		}),
+		(cleanup) => Effect.sync(cleanup),
+	);
+}
+
+const sepAttrs = (
+	label: string,
+	orientation: "horizontal" | "vertical",
+	min: number,
+	max: number,
+	now: number,
+	slot: string,
+	tabindex: "0" | "-1" = "0",
+) =>
+	({
+		role: "separator",
+		tabindex,
+		"aria-orientation": orientation,
+		"aria-label": label,
+		"aria-valuemin": String(min),
+		"aria-valuemax": String(max),
+		"aria-valuenow": String(now),
+		"data-slot": slot,
+	}) as const;
+
+const trackChanges = <A>(changes: Stream.Stream<A>, apply: (next: A) => void) =>
+	Stream.runForEach(changes, (next) => Effect.sync(() => apply(next))).pipe(Effect.forkScoped);
+
+const NAV_KEYS = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "Enter"];
+const H_KEYS = ["ArrowLeft", "ArrowRight", "Home", "End"];
+const onNavKeys = <Msg, R, Node, Tag extends string>(
+	el: Html.Element<Msg, R, Html.Events, Node, Tag>,
+	keys: readonly string[],
+	fn?: (k: string) => Msg,
+): Html.Element<Msg, R, Html.Events, Node, Tag> =>
+	fn
+		? el.on("keydown", ({ key }) => (keys.includes(key) ? fn(key) : undefined), {
+				preventDefault: true,
+			})
+		: el;
+
+const PANE_COLLAPSE_DISTANCE_PX = 100;
 
 const SplitPanelResizeMount = Mount.makeStream(
 	"HudsonSplitPanelResize",
@@ -237,212 +287,167 @@ const SplitPanelResizeMount = Mount.makeStream(
 		args: {
 			axis: Schema.Literals(["horizontal", "vertical"]),
 			direction: Schema.Literals(["ltr", "rtl"]),
+			commitOnRelease: Schema.optional(Schema.Boolean),
+			handleTrackPx: Schema.optional(Schema.Number),
+			minSecondaryPx: Schema.optional(Schema.Number),
 		},
 	},
 	(node: HTMLElement, args, changes) =>
 		Stream.callback<SplitPanelMountEvent>((queue) =>
 			Effect.gen(function* () {
-				let axis: SplitAxis = args.axis;
-				let direction: LayoutDirection = args.direction;
-				let activePointerId: number | null = null;
-				let startPosition = 0;
+				let cfg = args;
+				let startPos = 0;
 				let startSize = 0;
-				let lastObservedSize = -1;
-				const container =
-					node.closest<HTMLElement>('[data-slot="split-panel"]') ?? node.parentElement;
-
-				const measureContainer = (): number => {
-					if (container === null) return 0;
-					const rect = container.getBoundingClientRect();
-					const raw =
-						axis === "horizontal"
-							? rect.width || container.clientWidth
-							: rect.height || container.clientHeight;
-					return Math.round(raw);
+				let lastReq = 0;
+				let lastContainer = 0;
+				let lastObs = -1;
+				const box = node.closest<HTMLElement>('[data-slot="split-panel"]') ?? node.parentElement;
+				const isH = () => cfg.axis === "horizontal";
+				const minSec = () => cfg.minSecondaryPx ?? 240;
+				const measure = () => {
+					if (!box) return 0;
+					const r = box.getBoundingClientRect();
+					return Math.round(isH() ? r.width || box.clientWidth : r.height || box.clientHeight);
 				};
-
-				yield* Effect.acquireRelease(
-					Effect.sync(() => {
-						const abort = new AbortController();
-						const onPointerDown = (event: PointerEvent) => {
-							if (event.button !== 0 || event.isPrimary === false || activePointerId !== null)
-								return;
-							activePointerId = event.pointerId;
-							startPosition = axis === "horizontal" ? event.clientX : event.clientY;
+				const paintDom = (req: number) => {
+					if (!box) return;
+					const track =
+						req <= minSec() - PANE_COLLAPSE_DISTANCE_PX ? "0px" : `${Math.max(minSec(), req)}px`;
+					const val = `minmax(0, 1fr) ${cfg.handleTrackPx ?? 2}px ${track}`;
+					box.style[isH() ? "gridTemplateColumns" : "gridTemplateRows"] = val;
+				};
+				yield* mountPointerDrag(
+					node,
+					isH() ? "col-resize" : "row-resize",
+					{
+						onStart: (e) => {
+							startPos = isH() ? e.clientX : e.clientY;
 							startSize =
 								node.dataset.collapsed === "true" ? 0 : Number(node.getAttribute("aria-valuenow"));
+							lastReq = startSize;
+							lastContainer = measure();
 							node.setAttribute("data-dragging", "true");
-							try {
-								node.setPointerCapture(event.pointerId);
-							} catch {}
-						};
-						const onPointerMove = (event: PointerEvent) => {
-							if (activePointerId === null || event.pointerId !== activePointerId) return;
-							if (container === null) return;
-							const containerSizePx = measureContainer();
-							const travel =
-								(axis === "horizontal" ? event.clientX : event.clientY) - startPosition;
-							const requestedSizePx = Math.round(
-								startSize + (axis === "horizontal" && direction === "rtl" ? travel : -travel),
+							return true;
+						},
+						onMove: (e) => {
+							if (!box) return;
+							lastContainer = measure();
+							const travel = (isH() ? e.clientX : e.clientY) - startPos;
+							lastReq = Math.round(
+								startSize + (isH() && cfg.direction === "rtl" ? travel : -travel),
 							);
-							Queue.offerUnsafe(queue, {
-								kind: "drag",
-								requestedSizePx,
-								containerSizePx,
-							});
-						};
-						const endDrag = (event: PointerEvent) => {
-							if (activePointerId === null || event.pointerId !== activePointerId) return;
-							activePointerId = null;
+							paintDom(lastReq);
+							if (cfg.commitOnRelease !== true)
+								Queue.offerUnsafe(queue, {
+									kind: "drag",
+									requestedSizePx: lastReq,
+									containerSizePx: lastContainer,
+								});
+						},
+						onEnd: () => {
 							node.removeAttribute("data-dragging");
-							try {
-								if (typeof node.releasePointerCapture === "function") {
-									node.releasePointerCapture(event.pointerId);
-								}
-							} catch {}
-						};
-						node.addEventListener("pointerdown", onPointerDown, { signal: abort.signal });
-						node.addEventListener("pointermove", onPointerMove, { signal: abort.signal });
-						node.addEventListener("pointerup", endDrag, { signal: abort.signal });
-						node.addEventListener("pointercancel", endDrag, { signal: abort.signal });
-						node.addEventListener("lostpointercapture", endDrag, { signal: abort.signal });
-
-						let observer: ResizeObserver | null = null;
-						const win = node.ownerDocument.defaultView;
-						const ResizeObserverCtor =
-							win !== null && typeof win.ResizeObserver === "function"
-								? win.ResizeObserver
-								: typeof globalThis.ResizeObserver === "function"
-									? globalThis.ResizeObserver
-									: null;
-						if (ResizeObserverCtor !== null && container !== null) {
-							observer = new ResizeObserverCtor((entries) => {
-								const entry = entries[0];
-								const nextSize =
-									entry !== undefined
-										? Math.round(
-												axis === "horizontal"
-													? entry.contentRect.width || measureContainer()
-													: entry.contentRect.height || measureContainer(),
-											)
-										: measureContainer();
-								if (nextSize > 0 && nextSize !== lastObservedSize) {
-									lastObservedSize = nextSize;
-									Queue.offerUnsafe(queue, {
-										kind: "container-resize",
-										containerSizePx: nextSize,
-									});
-								}
-							});
-							observer.observe(container);
-						}
-
-						return () => {
-							abort.abort();
-							observer?.disconnect();
-						};
-					}),
-					(cleanup) => Effect.sync(cleanup),
+							if (cfg.commitOnRelease === true && lastContainer > 0) {
+								const req = lastReq <= minSec() - PANE_COLLAPSE_DISTANCE_PX ? 0 : lastReq;
+								Queue.offerUnsafe(queue, {
+									kind: "drag",
+									requestedSizePx: req,
+									containerSizePx: lastContainer,
+								});
+							}
+						},
+					},
+					() => {
+						const RO = node.ownerDocument.defaultView?.ResizeObserver ?? globalThis.ResizeObserver;
+						if (typeof RO !== "function" || !box) return undefined;
+						const obs = new RO((entries) => {
+							const rect = entries[0]?.contentRect;
+							const next = rect
+								? Math.round(isH() ? rect.width || measure() : rect.height || measure())
+								: measure();
+							if (next > 0 && next !== lastObs) {
+								lastObs = next;
+								Queue.offerUnsafe(queue, { kind: "container-resize", containerSizePx: next });
+							}
+						});
+						obs.observe(box);
+						return () => obs.disconnect();
+					},
 				);
-
-				yield* Stream.runForEach(changes, (next) =>
-					Effect.sync(() => {
-						axis = next.axis;
-						direction = next.direction;
-					}),
-				).pipe(Effect.forkScoped);
+				yield* trackChanges(changes, (next) => {
+					cfg = next;
+				});
 			}),
 		),
 );
 
-interface ResizableSplitPanelProps<Msg, R = never> {
-	readonly role: SplitRole;
-	readonly state: SplitPanelState;
-	readonly config?: SplitPanelConfig | undefined;
-	readonly direction?: LayoutDirection | undefined;
-	readonly handleLabel?: string | undefined;
-	readonly className?: string | undefined;
-	readonly primary: View.Content<Msg, R>;
-	readonly secondary: View.Content<Msg, R>;
-	readonly onKeyResize?: ((key: string) => Msg) | undefined;
-	readonly onPointerResize?:
-		| ((requestedSizePx: number, containerSizePx: number) => Msg)
-		| undefined;
-	readonly onContainerResize?: ((containerSizePx: number) => Msg) | undefined;
-}
-
-export function ResizableSplitPanel<Msg, R = never>(
+export function ResizableSplitPanel<Msg, R1, R2>(
 	h: Html.H<Msg>,
-	props: ResizableSplitPanelProps<Msg, R>,
+	props: {
+		readonly role: SplitRole;
+		readonly state: SplitPanelState;
+		readonly config?: SplitPanelConfig | undefined;
+		readonly direction?: LayoutDirection | undefined;
+		readonly commitOnRelease?: boolean | undefined;
+		readonly handleLabel?: string | undefined;
+		readonly className?: string | undefined;
+		readonly primary: View.Content<Msg, R1>;
+		readonly secondary: View.Content<Msg, R2>;
+		readonly onKeyResize?: ((key: string) => Msg) | undefined;
+		readonly onPointerResize?:
+			| ((requestedSizePx: number, containerSizePx: number) => Msg)
+			| undefined;
+		readonly onContainerResize?: ((containerSizePx: number) => Msg) | undefined;
+	},
 ) {
 	const config = props.config ?? SPLIT_PANEL_DEFAULTS[props.role];
-	const onKeyResize = props.onKeyResize;
-	const onPointerResize = props.onPointerResize;
-	const onContainerResize = props.onContainerResize;
+	const { onKeyResize, onPointerResize, onContainerResize } = props;
 	const effectiveCollapsed = props.state.collapsed || props.state.collapsedBySpace;
-	const separatorOrientation = config.axis === "horizontal" ? "vertical" : "horizontal";
 	const secondaryTrack = effectiveCollapsed ? "0px" : `${props.state.renderedSizePx}px`;
-	const handleTrack = `${config.handleSizePx}px`;
+	const track = `minmax(0, 1fr) ${config.handleSizePx}px ${secondaryTrack}`;
 	const gridStyle =
 		config.axis === "horizontal"
-			? {
-					display: "grid",
-					"grid-template-columns": `minmax(0, 1fr) ${handleTrack} ${secondaryTrack}`,
-				}
-			: {
-					display: "grid",
-					"grid-template-rows": `minmax(0, 1fr) ${handleTrack} ${secondaryTrack}`,
-				};
+			? { display: "grid", "grid-template-columns": track }
+			: { display: "grid", "grid-template-rows": track };
 
-	let handle = h.div
-		.attrs({
-			role: "separator",
-			tabindex: config.handleSizePx === 0 ? "-1" : "0",
-			...(config.handleSizePx === 0 ? { "data-inactive": "" } : {}),
-			"aria-orientation": separatorOrientation,
-			"aria-label": props.handleLabel ?? `Resize ${props.role} panel`,
-			"aria-valuemin": String(props.state.bounds.minPx),
-			"aria-valuemax": String(props.state.bounds.maxPx),
-			"aria-valuenow": String(props.state.renderedSizePx),
-			"data-slot": "split-handle",
-			"data-baize-door": "",
-			"data-collapsed": effectiveCollapsed ? "true" : "false",
-			"data-space-collapsed": props.state.collapsedBySpace ? "true" : "false",
-		})
-		.onMount(
-			SplitPanelResizeMount({
-				axis: config.axis,
-				direction: props.direction ?? "ltr",
-			}).pipe(
-				Mount.map((ev) => {
-					if (ev.kind === "drag") {
-						return onPointerResize !== undefined
-							? onPointerResize(ev.requestedSizePx, ev.containerSizePx)
-							: Component.noop;
-					}
-					return onContainerResize !== undefined
-						? onContainerResize(ev.containerSizePx)
-						: Component.noop;
-				}),
+	const handle = onNavKeys(
+		h.div
+			.attrs({
+				...sepAttrs(
+					props.handleLabel ?? `Resize ${props.role} panel`,
+					config.axis === "horizontal" ? "vertical" : "horizontal",
+					props.state.bounds.minPx,
+					props.state.bounds.maxPx,
+					props.state.renderedSizePx,
+					"split-handle",
+					config.handleSizePx === 0 ? "-1" : "0",
+				),
+				...(config.handleSizePx === 0 ? { "data-inactive": "" } : {}),
+				"data-baize-door": "",
+				"data-collapsed": effectiveCollapsed ? "true" : "false",
+				"data-space-collapsed": props.state.collapsedBySpace ? "true" : "false",
+			})
+			.onMount(
+				SplitPanelResizeMount({
+					axis: config.axis,
+					direction: props.direction ?? "ltr",
+					commitOnRelease: props.commitOnRelease,
+					handleTrackPx: config.handleSizePx,
+					minSecondaryPx: config.minSecondaryPx,
+				}).pipe(
+					Mount.map((ev) =>
+						ev.kind === "drag"
+							? onPointerResize
+								? onPointerResize(ev.requestedSizePx, ev.containerSizePx)
+								: Component.noop
+							: onContainerResize
+								? onContainerResize(ev.containerSizePx)
+								: Component.noop,
+					),
+				),
 			),
-		);
-	if (onKeyResize !== undefined) {
-		handle = handle.on(
-			"keydown",
-			({ key }) =>
-				key === "ArrowLeft" ||
-				key === "ArrowRight" ||
-				key === "ArrowUp" ||
-				key === "ArrowDown" ||
-				key === "Home" ||
-				key === "End" ||
-				key === "Enter"
-					? onKeyResize(key)
-					: undefined,
-			{ preventDefault: true },
-		);
-	}
-
+		NAV_KEYS,
+		onKeyResize,
+	);
 	return h.div
 		.class("hudson-split-panel", props.className)
 		.attrs({
@@ -457,23 +462,15 @@ export function ResizableSplitPanel<Msg, R = never>(
 			h.div.attr("data-slot", "split-primary").children(props.primary),
 			handle,
 			h.div
-				.attrs({
-					"data-slot": "split-secondary",
-					...(effectiveCollapsed ? { hidden: "" } : {}),
-				})
+				.attrs({ "data-slot": "split-secondary", ...(effectiveCollapsed ? { hidden: "" } : {}) })
 				.children(effectiveCollapsed ? null : props.secondary),
 		);
 }
 
-const SIDEBAR_COMPACT_BREAKPOINT_PX = LAYOUT_TOKENS.compactSheetBreakpointPx;
-const SIDEBAR_OVERLAY_BREAKPOINT_PX = LAYOUT_TOKENS.sidebarOverlayBreakpointPx;
 const SIDEBAR_MIN_WIDTH_PX = LAYOUT_TOKENS.sidebarMinWidthPx;
 const SIDEBAR_MAX_WIDTH_PX = LAYOUT_TOKENS.sidebarMaxWidthPx;
-const SIDEBAR_DEFAULT_WIDTH_PX = LAYOUT_TOKENS.sidebarDefaultWidthPx;
 export const SIDEBAR_MAIN_FLOOR_PX = 640;
 const SIDEBAR_KEYBOARD_STEP_PX = 16;
-const INSPECTOR_DOCK_HIDE_PX = LAYOUT_TOKENS.inspectorDockHidePx;
-const INSPECTOR_DOCK_SHOW_PX = LAYOUT_TOKENS.inspectorDockShowPx;
 
 type SidebarMode = "compact-sheet" | "overlay" | "reserved";
 
@@ -488,25 +485,22 @@ export interface SidebarState {
 	readonly preResizeWidthPx: number | null;
 }
 
-export function resolveSidebarMode(viewportWidthPx: number): SidebarMode {
-	if (viewportWidthPx < SIDEBAR_COMPACT_BREAKPOINT_PX) return "compact-sheet";
-	if (viewportWidthPx <= SIDEBAR_OVERLAY_BREAKPOINT_PX) return "overlay";
-	return "reserved";
-}
+export const resolveSidebarMode = (viewportWidthPx: number): SidebarMode =>
+	viewportWidthPx < LAYOUT_TOKENS.compactSheetBreakpointPx
+		? "compact-sheet"
+		: viewportWidthPx <= LAYOUT_TOKENS.sidebarOverlayBreakpointPx
+			? "overlay"
+			: "reserved";
 
-export function resolveInspectorDockOpen(currentOpen: boolean, mainWidthPx: number): boolean {
-	if (mainWidthPx < INSPECTOR_DOCK_HIDE_PX) return false;
-	if (mainWidthPx >= INSPECTOR_DOCK_SHOW_PX) return true;
-	return currentOpen;
-}
+export const resolveInspectorDockOpen = (currentOpen: boolean, mainWidthPx: number): boolean =>
+	mainWidthPx < LAYOUT_TOKENS.inspectorDockHidePx
+		? false
+		: mainWidthPx >= LAYOUT_TOKENS.inspectorDockShowPx
+			? true
+			: currentOpen;
 
-function computeSidebarMaxWidth(
-	viewportWidthPx: number,
-	mainFloorPx: number = SIDEBAR_MAIN_FLOOR_PX,
-): number {
-	const byMainFloor = Math.max(SIDEBAR_MIN_WIDTH_PX, viewportWidthPx - mainFloorPx);
-	return Math.min(SIDEBAR_MAX_WIDTH_PX, byMainFloor);
-}
+const computeSidebarMaxWidth = (viewportWidthPx: number, mainFloorPx = SIDEBAR_MAIN_FLOOR_PX) =>
+	Math.min(SIDEBAR_MAX_WIDTH_PX, Math.max(SIDEBAR_MIN_WIDTH_PX, viewportWidthPx - mainFloorPx));
 
 export function createSidebarState(options: {
 	readonly open: boolean;
@@ -515,20 +509,19 @@ export function createSidebarState(options: {
 	readonly mainFloorPx?: number | undefined;
 }): SidebarState {
 	const mode = resolveSidebarMode(options.viewportWidthPx);
-	const committed = clampPx(
-		options.committedWidthPx ?? SIDEBAR_DEFAULT_WIDTH_PX,
+	const committedWidthPx = clampPx(
+		options.committedWidthPx ?? LAYOUT_TOKENS.sidebarDefaultWidthPx,
 		SIDEBAR_MIN_WIDTH_PX,
 		SIDEBAR_MAX_WIDTH_PX,
 	);
 	const maxAllowedWidthPx = computeSidebarMaxWidth(options.viewportWidthPx, options.mainFloorPx);
-	const renderedWidthPx = clampPx(committed, SIDEBAR_MIN_WIDTH_PX, maxAllowedWidthPx);
-	const reservedGridTrackPx = mode === "reserved" && options.open ? renderedWidthPx : 0;
+	const renderedWidthPx = clampPx(committedWidthPx, SIDEBAR_MIN_WIDTH_PX, maxAllowedWidthPx);
 	return {
 		open: options.open,
 		mode,
-		committedWidthPx: committed,
+		committedWidthPx,
 		renderedWidthPx,
-		reservedGridTrackPx,
+		reservedGridTrackPx: mode === "reserved" && options.open ? renderedWidthPx : 0,
 		maxAllowedWidthPx,
 		resizing: false,
 		preResizeWidthPx: null,
@@ -544,15 +537,13 @@ export function reconcileSidebarViewport(
 	const open = mode === state.mode ? state.open : mode === "reserved";
 	const maxAllowedWidthPx = computeSidebarMaxWidth(viewportWidthPx, mainFloorPx);
 	const renderedWidthPx = clampPx(state.committedWidthPx, SIDEBAR_MIN_WIDTH_PX, maxAllowedWidthPx);
-	const reservedGridTrackPx = mode === "reserved" && open ? renderedWidthPx : 0;
-	return { ...state, open, mode, renderedWidthPx, reservedGridTrackPx, maxAllowedWidthPx };
-}
-
-function startSidebarResize(state: SidebarState): SidebarState {
 	return {
 		...state,
-		resizing: true,
-		preResizeWidthPx: state.committedWidthPx,
+		open,
+		mode,
+		renderedWidthPx,
+		reservedGridTrackPx: mode === "reserved" && open ? renderedWidthPx : 0,
+		maxAllowedWidthPx,
 	};
 }
 
@@ -596,64 +587,75 @@ export function handleSidebarResizeKeydown(
 				},
 			};
 		}
-		if (state.mode === "overlay" && state.open) {
-			return {
-				handled: true,
-				state: { ...state, open: false, reservedGridTrackPx: 0 },
-			};
-		}
-		return { handled: false, state };
+		return state.mode === "overlay" && state.open
+			? { handled: true, state: { ...state, open: false, reservedGridTrackPx: 0 } }
+			: { handled: false, state };
 	}
-	if (key === "Home") {
-		const next = commitSidebarWidth(state, SIDEBAR_MIN_WIDTH_PX, viewportWidthPx, mainFloorPx);
-		return {
-			handled: true,
-			state: {
-				...next,
-				resizing: true,
-				preResizeWidthPx: state.preResizeWidthPx ?? state.committedWidthPx,
-			},
-		};
-	}
-	if (key === "End") {
-		const next = commitSidebarWidth(state, maxAllowed, viewportWidthPx, mainFloorPx);
-		return {
-			handled: true,
-			state: {
-				...next,
-				resizing: true,
-				preResizeWidthPx: state.preResizeWidthPx ?? state.committedWidthPx,
-			},
-		};
-	}
-	if (key === "ArrowRight" || key === "ArrowLeft") {
-		const growSign =
-			key === "ArrowRight" ? (direction === "rtl" ? -1 : 1) : direction === "rtl" ? 1 : -1;
-		const started = state.resizing ? state : startSidebarResize(state);
-		const next = commitSidebarWidth(
-			started,
-			started.renderedWidthPx + growSign * SIDEBAR_KEYBOARD_STEP_PX,
-			viewportWidthPx,
-			mainFloorPx,
+	const stepResize = (targetWidth: number) => ({
+		handled: true,
+		state: {
+			...commitSidebarWidth(state, targetWidth, viewportWidthPx, mainFloorPx),
+			resizing: true,
+			preResizeWidthPx: state.preResizeWidthPx ?? state.committedWidthPx,
+		},
+	});
+	if (key === "Home" || key === "End")
+		return stepResize(key === "Home" ? SIDEBAR_MIN_WIDTH_PX : maxAllowed);
+	if (key === "ArrowRight" || key === "ArrowLeft")
+		return stepResize(
+			state.renderedWidthPx +
+				(key === "ArrowRight" ? 1 : -1) * (direction === "rtl" ? -1 : 1) * SIDEBAR_KEYBOARD_STEP_PX,
 		);
-		return { handled: true, state: next };
-	}
 	return { handled: false, state };
 }
 
-interface SidebarProps<Msg, R = never> {
-	readonly key?: string | undefined;
-	readonly state: SidebarState;
-	readonly title?: string | undefined;
-	readonly direction?: LayoutDirection | undefined;
-	readonly railTooltipOpen?: boolean | undefined;
-	readonly className?: string | undefined;
-	readonly onOpenChange?: ((open: boolean) => Msg) | undefined;
-	readonly onResizeKey?: ((key: string) => Msg) | undefined;
-	readonly headerAction?: View.Content<Msg, R>;
-	readonly onRailTooltipChange?: ((open: boolean) => Msg) | undefined;
-	readonly children: View.Content<Msg, R>;
-}
+const SidebarResizeMount = Mount.makeStream(
+	"HudsonSidebarResize",
+	{
+		args: {
+			direction: Schema.Literals(["ltr", "rtl"]),
+			widthPx: Schema.Number,
+			maxPx: Schema.Number,
+		},
+	},
+	(node: HTMLElement, args, changes) =>
+		Stream.callback<number>((queue) =>
+			Effect.gen(function* () {
+				let { direction, widthPx, maxPx } = args;
+				let startX = 0;
+				let startW = 0;
+				let lastW = widthPx;
+				const aside = node.closest<HTMLElement>('[data-slot="sidebar"]');
+				const shell = node.closest<HTMLElement>('[data-slot="hudson-app-shell"]');
+				const clampSidebar = (w: number) =>
+					w <= SIDEBAR_MIN_WIDTH_PX - PANE_COLLAPSE_DISTANCE_PX
+						? 0
+						: clampPx(w, SIDEBAR_MIN_WIDTH_PX, maxPx);
+				yield* mountPointerDrag(node, "col-resize", {
+					onStart: (e) => {
+						startX = e.clientX;
+						startW = widthPx;
+						lastW = startW;
+						return true;
+					},
+					onMove: (e) => {
+						lastW = Math.round(startW + (e.clientX - startX) * (direction === "rtl" ? -1 : 1));
+						const clamped = clampSidebar(lastW);
+						if (aside) aside.style.width = `${clamped}px`;
+						if (shell)
+							shell.style.gridTemplateColumns =
+								clamped > 0 ? `${clamped}px minmax(0, 1fr)` : "minmax(0, 1fr)";
+					},
+					onEnd: () => Queue.offerUnsafe(queue, clampSidebar(lastW)),
+				});
+				yield* trackChanges(changes, (next) => {
+					direction = next.direction;
+					widthPx = next.widthPx;
+					maxPx = next.maxPx;
+				});
+			}),
+		),
+);
 
 const SidebarOverlayMount = Mount.makeStream(
 	"HudsonSidebarOverlay",
@@ -664,25 +666,25 @@ const SidebarOverlayMount = Mount.makeStream(
 				let active = args.active;
 				let previousFocus: HTMLElement | null = null;
 				const doc = node.ownerDocument;
+				const focusFallback = (el: HTMLElement | null) => {
+					if (!el) return;
+					if (!el.hasAttribute("tabindex")) el.setAttribute("tabindex", "-1");
+					el.focus();
+				};
 				const focusOverlay = () => {
-					const current = doc.activeElement;
+					const cur = doc.activeElement;
 					if (
-						current instanceof HTMLElement &&
-						current !== doc.body &&
-						current !== doc.documentElement &&
-						!node.contains(current)
-					) {
-						previousFocus = current;
-					}
-					const firstFocusable = node.querySelector<HTMLElement>(
+						cur instanceof HTMLElement &&
+						cur !== doc.body &&
+						cur !== doc.documentElement &&
+						!node.contains(cur)
+					)
+						previousFocus = cur;
+					const first = node.querySelector<HTMLElement>(
 						'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
 					);
-					if (firstFocusable !== null) {
-						firstFocusable.focus();
-					} else {
-						if (!node.hasAttribute("tabindex")) node.setAttribute("tabindex", "-1");
-						node.focus();
-					}
+					if (first !== null) first.focus();
+					else focusFallback(node);
 				};
 				const restoreFocus = () => {
 					if (previousFocus?.isConnected) {
@@ -691,11 +693,7 @@ const SidebarOverlayMount = Mount.makeStream(
 						return;
 					}
 					previousFocus = null;
-					const main = doc.querySelector<HTMLElement>("main");
-					if (main !== null) {
-						if (!main.hasAttribute("tabindex")) main.setAttribute("tabindex", "-1");
-						main.focus();
-					}
+					focusFallback(doc.querySelector<HTMLElement>("main"));
 				};
 				yield* Effect.acquireRelease(
 					Effect.sync(() => {
@@ -703,20 +701,23 @@ const SidebarOverlayMount = Mount.makeStream(
 						const abort = new AbortController();
 						doc.addEventListener(
 							"keydown",
-							(event) => {
-								if (!active || event.key !== "Escape" || event.defaultPrevented) return;
-								if (event.isComposing || event.keyCode === 229) return;
-								Queue.offerUnsafe(queue, "escape");
+							(e) => {
+								if (
+									active &&
+									e.key === "Escape" &&
+									!e.defaultPrevented &&
+									!e.isComposing &&
+									e.keyCode !== 229
+								)
+									Queue.offerUnsafe(queue, "escape");
 							},
 							{ signal: abort.signal },
 						);
 						doc.addEventListener(
 							"pointerdown",
-							(event) => {
-								if (!active) return;
-								const target = event.target;
-								if (target instanceof Node && node.contains(target)) return;
-								Queue.offerUnsafe(queue, "outside-press");
+							(e) => {
+								if (active && !(e.target instanceof Node && node.contains(e.target)))
+									Queue.offerUnsafe(queue, "outside-press");
 							},
 							{ capture: true, signal: abort.signal },
 						);
@@ -727,21 +728,34 @@ const SidebarOverlayMount = Mount.makeStream(
 					}),
 					(cleanup) => Effect.sync(cleanup),
 				);
-				yield* Stream.runForEach(changes, (next) =>
-					Effect.sync(() => {
-						const wasActive = active;
-						active = next.active;
-						if (!wasActive && active) focusOverlay();
-						else if (wasActive && !active) restoreFocus();
-					}),
-				).pipe(Effect.forkScoped);
+				yield* trackChanges(changes, (next) => {
+					const was = active;
+					active = next.active;
+					if (!was && active) focusOverlay();
+					else if (was && !active) restoreFocus();
+				});
 			}),
 		),
 );
 
-export function Sidebar<Msg, R = never>(h: Html.H<Msg>, props: SidebarProps<Msg, R>) {
+export function Sidebar<Msg, R = never>(
+	h: Html.H<Msg>,
+	props: {
+		readonly key?: string | undefined;
+		readonly state: SidebarState;
+		readonly title?: string | undefined;
+		readonly direction?: LayoutDirection | undefined;
+		readonly railTooltipOpen?: boolean | undefined;
+		readonly className?: string | undefined;
+		readonly onOpenChange?: ((open: boolean) => Msg) | undefined;
+		readonly onResizeKey?: ((key: string) => Msg) | undefined;
+		readonly onPointerResize?: ((widthPx: number) => Msg) | undefined;
+		readonly headerAction?: View.Content<Msg, R>;
+		readonly onRailTooltipChange?: ((open: boolean) => Msg) | undefined;
+		readonly children: View.Content<Msg, R>;
+	},
+) {
 	const { onOpenChange, onResizeKey, title = "Hudson" } = props;
-
 	if (props.state.mode === "compact-sheet") {
 		return Sheet(h, {
 			key: props.key ?? "sidebar-compact-sheet",
@@ -756,7 +770,6 @@ export function Sidebar<Msg, R = never>(h: Html.H<Msg>, props: SidebarProps<Msg,
 			children: props.children,
 		});
 	}
-
 	const collapsedRail = !props.state.open
 		? h.div.attr("data-slot", "sidebar-rail").children(
 				Button(h, {
@@ -768,32 +781,38 @@ export function Sidebar<Msg, R = never>(h: Html.H<Msg>, props: SidebarProps<Msg,
 				}).attr("title", "Open directory"),
 			)
 		: null;
-
-	let resizeHandle = h.div.attrs({
-		role: "separator",
-		tabindex: "0",
-		"aria-orientation": "vertical",
-		"aria-label": "Resize sidebar",
-		"aria-valuemin": String(SIDEBAR_MIN_WIDTH_PX),
-		"aria-valuemax": String(props.state.maxAllowedWidthPx),
-		"aria-valuenow": String(props.state.renderedWidthPx),
-		"data-slot": "sidebar-resize-handle",
-	});
-	if (onResizeKey !== undefined) {
-		resizeHandle = resizeHandle.on(
-			"keydown",
-			({ key }) =>
-				key === "ArrowLeft" ||
-				key === "ArrowRight" ||
-				key === "Home" ||
-				key === "End" ||
-				key === "Escape"
-					? onResizeKey(key)
-					: undefined,
-			{ preventDefault: true },
-		);
-	}
-
+	const resizeHandle = onNavKeys(
+		h.div
+			.attrs(
+				sepAttrs(
+					"Resize sidebar",
+					"vertical",
+					SIDEBAR_MIN_WIDTH_PX,
+					props.state.maxAllowedWidthPx,
+					props.state.renderedWidthPx,
+					"sidebar-resize-handle",
+				),
+			)
+			.onMount(
+				SidebarResizeMount({
+					direction: props.direction ?? "ltr",
+					widthPx: props.state.renderedWidthPx,
+					maxPx: props.state.maxAllowedWidthPx,
+				}).pipe(
+					Mount.map((widthPx) =>
+						widthPx === 0
+							? onOpenChange
+								? onOpenChange(false)
+								: Component.noop
+							: props.onPointerResize
+								? props.onPointerResize(widthPx)
+								: Component.noop,
+					),
+				),
+			),
+		[...H_KEYS, "Escape"],
+		onResizeKey,
+	);
 	const sidebarContent = props.state.open
 		? h.div.attr("data-slot", "sidebar-inner").children(
 				h.div.attr("data-slot", "sidebar-header").children(
@@ -813,39 +832,44 @@ export function Sidebar<Msg, R = never>(h: Html.H<Msg>, props: SidebarProps<Msg,
 				props.state.mode === "reserved" ? resizeHandle : null,
 			)
 		: null;
-
-	if (props.state.mode === "overlay") {
-		const isOverlayOpen = props.state.open;
-		const overlayAside = h.aside
+	const renderAside = (
+		mode: SidebarMode,
+		open: boolean,
+		reserved: number,
+		style: Record<string, string>,
+	) => {
+		let aside = h.aside
 			.class("hudson-sidebar", props.className)
 			.attrs({
 				"data-slot": "sidebar",
 				"data-side": "left",
-				"data-mode": "overlay",
-				"data-sidebar-mode": "overlay",
-				"data-open": isOverlayOpen ? "true" : "false",
-				"data-reserved-track": "0",
+				"data-mode": mode,
+				"data-sidebar-mode": mode,
+				"data-open": open ? "true" : "false",
+				"data-reserved-track": String(reserved),
 				...(props.direction !== undefined ? { dir: props.direction } : {}),
 			})
-			.style(
-				isOverlayOpen
-					? {
-							position: "fixed",
-							top: "0",
-							bottom: "0",
-							left: "0",
-							width: `${props.state.renderedWidthPx}px`,
-							zIndex: "41",
-						}
-					: { width: "0px" },
-			)
-			.onMount(
-				SidebarOverlayMount({ active: isOverlayOpen }).pipe(
-					Mount.map(() => (onOpenChange !== undefined ? onOpenChange(false) : Component.noop)),
+			.style(style);
+		if (mode === "overlay")
+			aside = aside.onMount(
+				SidebarOverlayMount({ active: open }).pipe(
+					Mount.map(() => (onOpenChange ? onOpenChange(false) : Component.noop)),
 				),
-			)
-			.children(collapsedRail, sidebarContent);
-
+			);
+		return aside.children(collapsedRail, sidebarContent);
+	};
+	if (props.state.mode === "overlay") {
+		const open = props.state.open;
+		const px = `${props.state.renderedWidthPx}px`;
+		const bd = open
+			? h.div
+					.attrs({
+						"data-slot": "sidebar-overlay-backdrop",
+						"data-sidebar-mode": "overlay",
+						"aria-hidden": "true" as const,
+					})
+					.style({ position: "fixed", inset: "0", zIndex: "40" })
+			: null;
 		return h.div
 			.attrs({
 				"data-slot": "sidebar-overlay-host",
@@ -854,38 +878,20 @@ export function Sidebar<Msg, R = never>(h: Html.H<Msg>, props: SidebarProps<Msg,
 			})
 			.style({ width: "0px" })
 			.children(
-				isOverlayOpen
-					? h.div
-							.attrs({
-								"data-slot": "sidebar-overlay-backdrop",
-								"data-sidebar-mode": "overlay",
-								"aria-hidden": "true",
-							})
-							.style({
-								position: "fixed",
-								inset: "0",
-								zIndex: "40",
-							})
-					: null,
-				overlayAside,
+				bd,
+				renderAside(
+					"overlay",
+					open,
+					0,
+					open
+						? { position: "fixed", top: "0", bottom: "0", left: "0", width: px, zIndex: "41" }
+						: { width: "0px" },
+				),
 			);
 	}
-
-	return h.aside
-		.class("hudson-sidebar", props.className)
-		.attrs({
-			"data-slot": "sidebar",
-			"data-side": "left",
-			"data-mode": props.state.mode,
-			"data-sidebar-mode": props.state.mode,
-			"data-open": props.state.open ? "true" : "false",
-			"data-reserved-track": String(props.state.reservedGridTrackPx),
-			...(props.direction !== undefined ? { dir: props.direction } : {}),
-		})
-		.style({
-			width: props.state.open ? `${props.state.renderedWidthPx}px` : "0px",
-		})
-		.children(collapsedRail, sidebarContent);
+	return renderAside(props.state.mode, props.state.open, props.state.reservedGridTrackPx, {
+		width: props.state.open ? `${props.state.renderedWidthPx}px` : "0px",
+	});
 }
 
 const MESSAGE_SCROLLER_BOTTOM_THRESHOLD_PX = 8;
@@ -893,7 +899,7 @@ const MESSAGE_SCROLLER_PEEK_PX = 64;
 const MESSAGE_SCROLLER_OVERSCAN = 8;
 export const MESSAGE_SCROLLER_RESTORE_NEIGHBORS = 25;
 export const MESSAGE_SCROLLER_HEIGHT_CACHE_MAX = 1000;
-const MESSAGE_SCROLLER_SCROLL_KEYS: ReadonlySet<string> = new Set([
+const MESSAGE_SCROLLER_SCROLL_KEYS = new Set([
 	"ArrowDown",
 	"ArrowUp",
 	"End",
@@ -918,48 +924,35 @@ interface HeightCacheKey {
 	readonly fontScale: number;
 }
 
-function serializeHeightCacheKey(key: HeightCacheKey): string {
-	return `${key.datasetGeneration}|${key.rowKey}|${key.rowRevision}|${key.containerWidthBucket}|${key.fontScale}`;
-}
+const serializeHeightCacheKey = (k: HeightCacheKey) =>
+	`${k.datasetGeneration}|${k.rowKey}|${k.rowRevision}|${k.containerWidthBucket}|${k.fontScale}`;
 
-export function widthBucketFor(containerWidthPx: number, bucketSizePx = 16): number {
-	return Math.max(0, Math.floor(containerWidthPx / bucketSizePx) * bucketSizePx);
-}
+export const widthBucketFor = (containerWidthPx: number, bucketSizePx = 16) =>
+	Math.max(0, Math.floor(containerWidthPx / bucketSizePx) * bucketSizePx);
 
-interface RowHeightCache {
-	readonly get: (key: HeightCacheKey) => number | undefined;
-	readonly set: (key: HeightCacheKey, heightPx: number) => void;
-	readonly has: (key: HeightCacheKey) => boolean;
-	readonly size: () => number;
-	readonly clear: () => void;
-	readonly maxEntries: number;
-}
-
-export function createRowHeightCache(
-	maxEntries: number = MESSAGE_SCROLLER_HEIGHT_CACHE_MAX,
-): RowHeightCache {
+export function createRowHeightCache(maxEntries: number = MESSAGE_SCROLLER_HEIGHT_CACHE_MAX) {
 	const map = new Map<string, number>();
 	return {
 		maxEntries,
-		get: (key) => {
-			const encoded = serializeHeightCacheKey(key);
-			const found = map.get(encoded);
+		get: (key: HeightCacheKey) => {
+			const k = serializeHeightCacheKey(key);
+			const found = map.get(k);
 			if (found === undefined) return undefined;
-			map.delete(encoded);
-			map.set(encoded, found);
+			map.delete(k);
+			map.set(k, found);
 			return found;
 		},
-		set: (key, heightPx) => {
-			const encoded = serializeHeightCacheKey(key);
-			if (map.has(encoded)) map.delete(encoded);
-			map.set(encoded, heightPx);
+		set: (key: HeightCacheKey, heightPx: number) => {
+			const k = serializeHeightCacheKey(key);
+			if (map.has(k)) map.delete(k);
+			map.set(k, heightPx);
 			while (map.size > maxEntries) {
 				const oldest = map.keys().next();
 				if (oldest.done) break;
 				map.delete(oldest.value);
 			}
 		},
-		has: (key) => map.has(serializeHeightCacheKey(key)),
+		has: (key: HeightCacheKey) => map.has(serializeHeightCacheKey(key)),
 		size: () => map.size,
 		clear: () => map.clear(),
 	};
@@ -971,19 +964,16 @@ export interface ScrollerRowDescriptor {
 	readonly estimatedHeightPx?: number | undefined;
 	readonly pinned?: boolean | undefined;
 }
-
 interface ScrollAnchorPosition {
 	readonly rowKey: string;
 	readonly rowIndex: number;
 	readonly offsetWithinRowPx: number;
 }
-
 interface ScrollerGapSpacer {
 	readonly afterRowIndex: number;
 	readonly beforeRowIndex: number;
 	readonly heightPx: number;
 }
-
 export interface MessageScrollerSnapshot {
 	readonly mode: MessageScrollerMode;
 	readonly anchorMode: ScrollAnchorMode;
@@ -1000,33 +990,7 @@ export interface MessageScrollerSnapshot {
 	readonly pendingRevealRowKey: string | null;
 	readonly temporaryRevealRange: { readonly start: number; readonly end: number } | null;
 }
-
 export type UserScrollInterruptKind = "wheel" | "pointerdown" | "touchstart" | "keydown";
-
-interface MessageScrollerController {
-	readonly snapshot: () => MessageScrollerSnapshot;
-	readonly heightCache: RowHeightCache;
-	readonly setRows: (
-		rows: readonly ScrollerRowDescriptor[],
-		options?: {
-			readonly datasetGeneration?: number | undefined;
-			readonly preserveAnchor?: boolean | undefined;
-		},
-	) => MessageScrollerSnapshot;
-	readonly prependRows: (prepended: readonly ScrollerRowDescriptor[]) => MessageScrollerSnapshot;
-	readonly appendRows: (appended: readonly ScrollerRowDescriptor[]) => MessageScrollerSnapshot;
-	readonly measureRow: (rowKey: string, heightPx: number) => MessageScrollerSnapshot;
-	readonly resizeViewport: (
-		viewportHeightPx: number,
-		containerWidthPx: number,
-		fontScale?: number,
-	) => MessageScrollerSnapshot;
-	readonly scrollToRow: (rowKey: string, peekPx?: number) => MessageScrollerSnapshot;
-	readonly onUserScroll: (scrollTop: number) => MessageScrollerSnapshot;
-	readonly interruptByUserInput: (kind: UserScrollInterruptKind, key?: string) => boolean;
-	readonly resumeBottomFollow: () => MessageScrollerSnapshot;
-	readonly setPinnedRows: (keys: readonly string[]) => MessageScrollerSnapshot;
-}
 
 export function createMessageScrollerController(options: {
 	readonly mode: MessageScrollerMode;
@@ -1039,7 +1003,7 @@ export function createMessageScrollerController(options: {
 	readonly overscan?: number | undefined;
 	readonly initialAnchorMode?: ScrollAnchorMode | undefined;
 	readonly onWriteScrollTop?: ((scrollTop: number) => void) | undefined;
-}): MessageScrollerController {
+}) {
 	const defaultItemHeightPx = options.defaultItemHeightPx ?? 48;
 	const overscan = options.overscan ?? MESSAGE_SCROLLER_OVERSCAN;
 	const heightCache = createRowHeightCache(MESSAGE_SCROLLER_HEIGHT_CACHE_MAX);
@@ -1064,14 +1028,9 @@ export function createMessageScrollerController(options: {
 		containerWidthBucket: widthBucketFor(containerWidthPx),
 		fontScale,
 	});
-
-	const heightOfRow = (row: ScrollerRowDescriptor): number => {
-		const cached = heightCache.get(keyOfRow(row));
-		if (cached !== undefined) return cached;
-		return row.estimatedHeightPx ?? defaultItemHeightPx;
-	};
-
-	const computeOffsets = (): { readonly offsets: number[]; readonly total: number } => {
+	const heightOfRow = (row: ScrollerRowDescriptor) =>
+		heightCache.get(keyOfRow(row)) ?? row.estimatedHeightPx ?? defaultItemHeightPx;
+	const computeOffsets = () => {
 		const offsets: number[] = new Array(rows.length + 1);
 		let acc = 0;
 		for (let i = 0; i < rows.length; i++) {
@@ -1082,9 +1041,7 @@ export function createMessageScrollerController(options: {
 		offsets[rows.length] = acc;
 		return { offsets, total: acc };
 	};
-
 	const maxScrollTopFor = (total: number) => Math.max(0, total - viewportHeightPx);
-
 	const computeAnchorAt = (currentScrollTop: number): ScrollAnchorPosition | null => {
 		if (rows.length === 0) return null;
 		const { offsets } = computeOffsets();
@@ -1092,40 +1049,31 @@ export function createMessageScrollerController(options: {
 		let high = rows.length - 1;
 		while (low < high) {
 			const mid = Math.floor((low + high + 1) / 2);
-			if ((offsets[mid] ?? 0) <= currentScrollTop) {
-				low = mid;
-			} else {
-				high = mid - 1;
-			}
+			if ((offsets[mid] ?? 0) <= currentScrollTop) low = mid;
+			else high = mid - 1;
 		}
 		const row = rows[low];
-		if (row === undefined) return null;
-		const rowStart = offsets[low] ?? 0;
-		return {
-			rowKey: row.key,
-			rowIndex: low,
-			offsetWithinRowPx: Math.max(0, currentScrollTop - rowStart),
-		};
+		return row === undefined
+			? null
+			: {
+					rowKey: row.key,
+					rowIndex: low,
+					offsetWithinRowPx: Math.max(0, currentScrollTop - (offsets[low] ?? 0)),
+				};
 	};
-
 	const buildVirtualizerProps = (): Virtualizer.Props => ({
 		keys: rows.map((row) => row.key),
 		itemSize: defaultItemHeightPx,
-		sizes: rows.map((row) => heightOfRow(row)),
+		sizes: rows.map(heightOfRow),
 		measure: false,
 		overscan,
 		dataset: String(datasetGeneration),
 		followEnd: { threshold: MESSAGE_SCROLLER_BOTTOM_THRESHOLD_PX, behavior: "instant" },
 	});
-
 	let virtualizerModel: Virtualizer.Model = Virtualizer.init(buildVirtualizerProps());
-
 	const writeScrollTop = (next: number, isAutomated: boolean): void => {
-		if (isAutomated && automatedWritesHalted) {
-			return;
-		}
-		const { total } = computeOffsets();
-		const clamped = Math.max(0, Math.min(maxScrollTopFor(total), next));
+		if (isAutomated && automatedWritesHalted) return;
+		const clamped = Math.max(0, Math.min(maxScrollTopFor(computeOffsets().total), next));
 		scrollTop = clamped;
 		if (isAutomated) {
 			automatedWriteCount += 1;
@@ -1133,243 +1081,190 @@ export function createMessageScrollerController(options: {
 		}
 		syncVirtualizerViewport();
 	};
-
 	const syncVirtualizerViewport = () => {
-		const vProps = buildVirtualizerProps();
 		const { total } = computeOffsets();
 		const maxScroll = maxScrollTopFor(total);
-		const atStart = scrollTop <= MESSAGE_SCROLLER_BOTTOM_THRESHOLD_PX;
-		const atEnd = maxScroll - scrollTop <= MESSAGE_SCROLLER_BOTTOM_THRESHOLD_PX;
-		const anchor = computeAnchorAt(scrollTop);
-		virtualizerModel = Virtualizer.update(
-			virtualizerModel,
-			vProps,
-			Virtualizer.Message.MovedViewport({
-				start: scrollTop,
-				height: viewportHeightPx,
-				anchor:
-					anchor === null
-						? null
-						: { index: anchor.rowIndex, key: anchor.rowKey, offset: anchor.offsetWithinRowPx },
-				atStart,
-				atEnd,
-				overflowing: total > viewportHeightPx,
-				length: total,
-				scrolled: null,
-			}),
-		).model;
+		const a = computeAnchorAt(scrollTop);
+		const anchor =
+			a === null ? null : { index: a.rowIndex, key: a.rowKey, offset: a.offsetWithinRowPx };
+		const msg = Virtualizer.Message.MovedViewport({
+			start: scrollTop,
+			height: viewportHeightPx,
+			anchor,
+			atStart: scrollTop <= MESSAGE_SCROLLER_BOTTOM_THRESHOLD_PX,
+			atEnd: maxScroll - scrollTop <= MESSAGE_SCROLLER_BOTTOM_THRESHOLD_PX,
+			overflowing: total > viewportHeightPx,
+			length: total,
+			scrolled: null,
+		});
+		virtualizerModel = Virtualizer.update(virtualizerModel, buildVirtualizerProps(), msg).model;
 	};
-
-	const restoreAnchor = (previousAnchor: ScrollAnchorPosition | null): void => {
+	const restoreAnchor = (previousAnchor: ScrollAnchorPosition | null) => {
 		if (automatedWritesHalted) return;
 		const { offsets, total } = computeOffsets();
-		if (anchorMode === "following-bottom") {
-			writeScrollTop(maxScrollTopFor(total), true);
-			return;
-		}
+		if (anchorMode === "following-bottom") return writeScrollTop(maxScrollTopFor(total), true);
 		if (previousAnchor === null) return;
 		const nextIndex = rows.findIndex((row) => row.key === previousAnchor.rowKey);
-		if (nextIndex === -1) return;
-		const rowStart = offsets[nextIndex] ?? 0;
-		writeScrollTop(rowStart + previousAnchor.offsetWithinRowPx, true);
+		if (nextIndex !== -1)
+			writeScrollTop((offsets[nextIndex] ?? 0) + previousAnchor.offsetWithinRowPx, true);
 	};
-
 	const buildSnapshot = (): MessageScrollerSnapshot => {
 		const { offsets, total } = computeOffsets();
-		const anchor = computeAnchorAt(scrollTop);
-		if (options.mode === "standard") {
+		const base = {
+			anchorMode,
+			scrollTop,
+			viewportHeightPx,
+			totalHeightPx: total,
+			anchor: computeAnchorAt(scrollTop),
+			automatedWritesHalted,
+			automatedWriteCount,
+			pendingRevealRowKey,
+		};
+		if (options.mode === "standard")
 			return {
+				...base,
 				mode: "standard",
-				anchorMode,
-				scrollTop,
-				viewportHeightPx,
-				totalHeightPx: total,
-				anchor,
-				renderedIndices: rows.map((_, idx) => idx),
+				renderedIndices: rows.map((_, i) => i),
 				beforeSpacerPx: 0,
 				gapSpacers: [],
 				afterSpacerPx: 0,
-				automatedWritesHalted,
-				automatedWriteCount,
-				pendingRevealRowKey,
 				temporaryRevealRange: null,
 			};
-		}
-		const vPlan = Virtualizer.plan(virtualizerModel, buildVirtualizerProps());
-		const indexSet = new Set<number>(vPlan.items);
+		const indexSet = new Set(Virtualizer.plan(virtualizerModel, buildVirtualizerProps()).items);
 		for (let i = 0; i < rows.length; i++) {
-			const row = rows[i];
-			if (row !== undefined && (row.pinned === true || pinnedKeys.has(row.key))) {
-				indexSet.add(i);
-			}
+			const r = rows[i];
+			if (r && (r.pinned === true || pinnedKeys.has(r.key))) indexSet.add(i);
 		}
 		let temporaryRevealRange: { readonly start: number; readonly end: number } | null = null;
 		if (temporaryRevealCenterIndex !== null && rows.length > 0) {
 			const half = Math.floor((MESSAGE_SCROLLER_RESTORE_NEIGHBORS - 1) / 2);
-			let lo = Math.max(0, temporaryRevealCenterIndex - half);
-			const hi = Math.min(rows.length - 1, lo + MESSAGE_SCROLLER_RESTORE_NEIGHBORS - 1);
-			lo = Math.max(0, hi - MESSAGE_SCROLLER_RESTORE_NEIGHBORS + 1);
+			const hi = Math.min(
+				rows.length - 1,
+				Math.max(0, temporaryRevealCenterIndex - half) + MESSAGE_SCROLLER_RESTORE_NEIGHBORS - 1,
+			);
+			const lo = Math.max(0, hi - MESSAGE_SCROLLER_RESTORE_NEIGHBORS + 1);
 			temporaryRevealRange = { start: lo, end: hi };
 			for (let i = lo; i <= hi; i++) indexSet.add(i);
 		}
 		const renderedIndices = Array.from(indexSet).sort((a, b) => a - b);
-		const firstRendered = renderedIndices[0] ?? 0;
-		const lastRendered = renderedIndices[renderedIndices.length - 1] ?? -1;
-		const beforeSpacerPx = renderedIndices.length === 0 ? total : (offsets[firstRendered] ?? 0);
+		const first = renderedIndices[0] ?? 0;
+		const last = renderedIndices[renderedIndices.length - 1] ?? -1;
+		const beforeSpacerPx = renderedIndices.length === 0 ? total : (offsets[first] ?? 0);
 		const gapSpacers: ScrollerGapSpacer[] = [];
 		for (let i = 0; i < renderedIndices.length - 1; i++) {
 			const prevIdx = renderedIndices[i];
 			const nextIdx = renderedIndices[i + 1];
 			if (prevIdx !== undefined && nextIdx !== undefined && nextIdx > prevIdx + 1) {
-				const gapHeightPx = Math.max(0, (offsets[nextIdx] ?? 0) - (offsets[prevIdx + 1] ?? 0));
-				if (gapHeightPx > 0) {
-					gapSpacers.push({
-						afterRowIndex: prevIdx,
-						beforeRowIndex: nextIdx,
-						heightPx: gapHeightPx,
-					});
-				}
+				const hPx = Math.max(0, (offsets[nextIdx] ?? 0) - (offsets[prevIdx + 1] ?? 0));
+				if (hPx > 0)
+					gapSpacers.push({ afterRowIndex: prevIdx, beforeRowIndex: nextIdx, heightPx: hPx });
 			}
 		}
-		const afterSpacerPx =
-			lastRendered < 0 ? 0 : Math.max(0, total - (offsets[lastRendered + 1] ?? total));
+		const afterSpacerPx = last < 0 ? 0 : Math.max(0, total - (offsets[last + 1] ?? total));
 		return {
+			...base,
 			mode: "virtual",
-			anchorMode,
-			scrollTop,
-			viewportHeightPx,
-			totalHeightPx: total,
-			anchor,
 			renderedIndices,
 			beforeSpacerPx,
 			gapSpacers,
 			afterSpacerPx,
-			automatedWritesHalted,
-			automatedWriteCount,
-			pendingRevealRowKey,
 			temporaryRevealRange,
 		};
 	};
 
-	if (anchorMode === "following-bottom") {
-		const { total } = computeOffsets();
-		scrollTop = maxScrollTopFor(total);
-	}
+	if (anchorMode === "following-bottom") scrollTop = maxScrollTopFor(computeOffsets().total);
 	syncVirtualizerViewport();
 
+	const clearReveal = () => {
+		temporaryRevealCenterIndex = null;
+		pendingRevealRowKey = null;
+	};
+	const withAnchor = (fn: () => void): MessageScrollerSnapshot => {
+		const prev = computeAnchorAt(scrollTop);
+		fn();
+		restoreAnchor(prev);
+		return buildSnapshot();
+	};
 	return {
 		heightCache,
-		snapshot: () => buildSnapshot(),
-		setRows: (nextRows, setOptions) => {
+		snapshot: buildSnapshot,
+		setRows: (
+			nextRows: readonly ScrollerRowDescriptor[],
+			opts?: { readonly datasetGeneration?: number; readonly preserveAnchor?: boolean },
+		) => {
 			const prevAnchor = computeAnchorAt(scrollTop);
-			if (setOptions?.datasetGeneration !== undefined) {
-				datasetGeneration = setOptions.datasetGeneration;
-			}
+			if (opts?.datasetGeneration !== undefined) datasetGeneration = opts.datasetGeneration;
 			rows = [...nextRows];
-			if (setOptions?.preserveAnchor !== false) {
-				restoreAnchor(prevAnchor);
-			} else {
-				syncVirtualizerViewport();
-			}
+			if (opts?.preserveAnchor !== false) restoreAnchor(prevAnchor);
+			else syncVirtualizerViewport();
 			return buildSnapshot();
 		},
-		prependRows: (prepended) => {
-			if (prepended.length === 0) return buildSnapshot();
-			const prevAnchor = computeAnchorAt(scrollTop);
-			rows = [...prepended, ...rows];
-			if (temporaryRevealCenterIndex !== null) {
-				temporaryRevealCenterIndex += prepended.length;
-			}
-			restoreAnchor(prevAnchor);
-			return buildSnapshot();
-		},
-		appendRows: (appended) => {
-			if (appended.length === 0) return buildSnapshot();
-			const prevAnchor = computeAnchorAt(scrollTop);
-			rows = [...rows, ...appended];
-			restoreAnchor(prevAnchor);
-			return buildSnapshot();
-		},
-		measureRow: (rowKey, heightPx) => {
-			const prevAnchor = computeAnchorAt(scrollTop);
-			const row = rows.find((item) => item.key === rowKey);
-			if (row !== undefined) {
-				heightCache.set(keyOfRow(row), heightPx);
-			}
-			restoreAnchor(prevAnchor);
-			return buildSnapshot();
-		},
-		resizeViewport: (nextViewportHeightPx, nextContainerWidthPx, nextFontScale) => {
-			const prevAnchor = computeAnchorAt(scrollTop);
-			viewportHeightPx = nextViewportHeightPx;
-			containerWidthPx = nextContainerWidthPx;
-			if (nextFontScale !== undefined) {
-				fontScale = nextFontScale;
-			}
-			restoreAnchor(prevAnchor);
-			return buildSnapshot();
-		},
-		scrollToRow: (rowKey, peekPx = MESSAGE_SCROLLER_PEEK_PX) => {
+		prependRows: (prepended: readonly ScrollerRowDescriptor[]) =>
+			prepended.length === 0
+				? buildSnapshot()
+				: withAnchor(() => {
+						rows = [...prepended, ...rows];
+						if (temporaryRevealCenterIndex !== null) temporaryRevealCenterIndex += prepended.length;
+					}),
+		appendRows: (appended: readonly ScrollerRowDescriptor[]) =>
+			appended.length === 0
+				? buildSnapshot()
+				: withAnchor(() => {
+						rows = [...rows, ...appended];
+					}),
+		measureRow: (rowKey: string, heightPx: number) =>
+			withAnchor(() => {
+				const row = rows.find((item) => item.key === rowKey);
+				if (row) heightCache.set(keyOfRow(row), heightPx);
+			}),
+		resizeViewport: (vh: number, cw: number, fs?: number) =>
+			withAnchor(() => {
+				viewportHeightPx = vh;
+				containerWidthPx = cw;
+				if (fs !== undefined) fontScale = fs;
+			}),
+		scrollToRow: (rowKey: string, peekPx = MESSAGE_SCROLLER_PEEK_PX) => {
 			const idx = rows.findIndex((item) => item.key === rowKey);
 			if (idx === -1) return buildSnapshot();
 			automatedWritesHalted = false;
 			anchorMode = "settling-jump";
 			pendingRevealRowKey = rowKey;
 			temporaryRevealCenterIndex = idx;
-			const { offsets } = computeOffsets();
-			const targetTop = Math.max(0, (offsets[idx] ?? 0) - peekPx);
-			writeScrollTop(targetTop, true);
+			writeScrollTop(Math.max(0, (computeOffsets().offsets[idx] ?? 0) - peekPx), true);
 			anchorMode = "anchored-to-message";
 			return buildSnapshot();
 		},
-		onUserScroll: (nextScrollTop) => {
-			const { total } = computeOffsets();
-			const maxScroll = maxScrollTopFor(total);
+		onUserScroll: (nextScrollTop: number) => {
+			const maxScroll = maxScrollTopFor(computeOffsets().total);
 			scrollTop = Math.max(0, Math.min(maxScroll, nextScrollTop));
-			temporaryRevealCenterIndex = null;
-			pendingRevealRowKey = null;
-			const distFromBottom = maxScroll - scrollTop;
-			if (distFromBottom <= MESSAGE_SCROLLER_BOTTOM_THRESHOLD_PX) {
-				anchorMode = "following-bottom";
-				automatedWritesHalted = false;
-			} else {
-				anchorMode = "free-scrolling";
-			}
+			clearReveal();
+			const atBottom = maxScroll - scrollTop <= MESSAGE_SCROLLER_BOTTOM_THRESHOLD_PX;
+			anchorMode = atBottom ? "following-bottom" : "free-scrolling";
+			if (atBottom) automatedWritesHalted = false;
 			syncVirtualizerViewport();
 			return buildSnapshot();
 		},
-		interruptByUserInput: (kind, key) => {
+		interruptByUserInput: (kind: UserScrollInterruptKind, key?: string) => {
 			// invariant(04-hudson-ui): halt all automated scroll writes immediately on user scroll input
-			if (kind === "keydown" && (key === undefined || !MESSAGE_SCROLLER_SCROLL_KEYS.has(key))) {
+			if (kind === "keydown" && (!key || !MESSAGE_SCROLLER_SCROLL_KEYS.has(key))) return false;
+			if (maxScrollTopFor(computeOffsets().total) <= MESSAGE_SCROLLER_BOTTOM_THRESHOLD_PX)
 				return false;
-			}
-			const { total } = computeOffsets();
-			if (maxScrollTopFor(total) <= MESSAGE_SCROLLER_BOTTOM_THRESHOLD_PX) {
-				return false;
-			}
 			automatedWritesHalted = true;
-			pendingRevealRowKey = null;
-			temporaryRevealCenterIndex = null;
-			if (anchorMode === "settling-jump" || anchorMode === "following-bottom") {
+			clearReveal();
+			if (anchorMode === "settling-jump" || anchorMode === "following-bottom")
 				anchorMode = "free-scrolling";
-			}
-			virtualizerModel = Virtualizer.update(
-				virtualizerModel,
-				buildVirtualizerProps(),
-				Virtualizer.Message.ScrolledByUser(),
-			).model;
+			const msg = Virtualizer.Message.ScrolledByUser();
+			virtualizerModel = Virtualizer.update(virtualizerModel, buildVirtualizerProps(), msg).model;
 			return true;
 		},
 		resumeBottomFollow: () => {
 			automatedWritesHalted = false;
 			anchorMode = "following-bottom";
-			temporaryRevealCenterIndex = null;
-			pendingRevealRowKey = null;
-			const { total } = computeOffsets();
-			writeScrollTop(maxScrollTopFor(total), true);
+			clearReveal();
+			writeScrollTop(maxScrollTopFor(computeOffsets().total), true);
 			return buildSnapshot();
 		},
-		setPinnedRows: (keys) => {
+		setPinnedRows: (keys: readonly string[]) => {
 			pinnedKeys = new Set(keys);
 			return buildSnapshot();
 		},
@@ -1398,135 +1293,120 @@ export const MessageScrollerMount = Mount.makeStream(
 			Effect.gen(function* () {
 				let halted = args.automatedWritesHalted;
 				let lastWriteCount = args.automatedWriteCount;
-				let expectedProgrammaticTop: number | null = null;
-
-				const applyScrollTop = (nextTop: number) => {
+				let expectedTop: number | null = null;
+				const applyTop = (nextTop: number) => {
 					if (halted) return;
-					expectedProgrammaticTop = nextTop;
+					expectedTop = nextTop;
 					node.scrollTop = nextTop;
-					if (Math.abs(node.scrollTop - nextTop) > 1) {
-						expectedProgrammaticTop = node.scrollTop;
-					}
+					if (Math.abs(node.scrollTop - nextTop) > 1) expectedTop = node.scrollTop;
 				};
-
 				yield* Effect.acquireRelease(
 					Effect.sync(() => {
-						applyScrollTop(args.scrollTop);
+						applyTop(args.scrollTop);
 						const abort = new AbortController();
+						const sig = { signal: abort.signal };
+						const pSig = { passive: true, signal: abort.signal };
 						const halt = (kind: UserScrollInterruptKind, key?: string) => {
 							halted = true;
-							expectedProgrammaticTop = null;
+							expectedTop = null;
 							Queue.offerUnsafe(queue, { _tag: "UserInterrupt", kind, key });
 						};
-						node.addEventListener("wheel", () => halt("wheel"), {
-							passive: true,
-							signal: abort.signal,
-						});
-						node.addEventListener("pointerdown", () => halt("pointerdown"), {
-							signal: abort.signal,
-						});
-						node.addEventListener("touchstart", () => halt("touchstart"), {
-							passive: true,
-							signal: abort.signal,
-						});
+						for (const k of ["wheel", "touchstart"] as const)
+							node.addEventListener(k, () => halt(k), pSig);
+						node.addEventListener("pointerdown", () => halt("pointerdown"), sig);
 						node.addEventListener(
 							"keydown",
-							(event) => {
-								if (MESSAGE_SCROLLER_SCROLL_KEYS.has(event.key)) {
-									halt("keydown", event.key);
-								}
+							(e) => {
+								if (MESSAGE_SCROLLER_SCROLL_KEYS.has(e.key)) halt("keydown", e.key);
 							},
-							{ signal: abort.signal },
+							sig,
 						);
 						node.addEventListener(
 							"scroll",
 							() => {
 								// external(Chromium async scroll event): native scroll fires asynchronously after programmatic scrollTop assignment
-								if (
-									expectedProgrammaticTop !== null &&
-									Math.abs(node.scrollTop - expectedProgrammaticTop) <= 1
-								) {
-									expectedProgrammaticTop = null;
+								if (expectedTop !== null && Math.abs(node.scrollTop - expectedTop) <= 1) {
+									expectedTop = null;
 									return;
 								}
-								expectedProgrammaticTop = null;
+								expectedTop = null;
 								Queue.offerUnsafe(queue, { _tag: "UserScroll", scrollTop: node.scrollTop });
 							},
-							{ passive: true, signal: abort.signal },
+							pSig,
 						);
 						return () => abort.abort();
 					}),
 					(cleanup) => Effect.sync(cleanup),
 				);
-
-				yield* Stream.runForEach(changes, (next) =>
-					Effect.sync(() => {
-						if (next.automatedWritesHalted) {
-							halted = true;
-							return;
-						}
-						if (next.automatedWriteCount > lastWriteCount) {
-							halted = false;
-							lastWriteCount = next.automatedWriteCount;
-							applyScrollTop(next.scrollTop);
-							return;
-						}
-						if (!halted && node.scrollTop !== next.scrollTop) {
-							applyScrollTop(next.scrollTop);
-						}
-					}),
-				).pipe(Effect.forkScoped);
+				yield* trackChanges(changes, (next) => {
+					if (next.automatedWritesHalted) halted = true;
+					else if (next.automatedWriteCount > lastWriteCount) {
+						halted = false;
+						lastWriteCount = next.automatedWriteCount;
+						applyTop(next.scrollTop);
+					} else if (!halted && node.scrollTop !== next.scrollTop) applyTop(next.scrollTop);
+				});
 			}),
 		),
 );
 
-interface MessageScrollerProps<Msg, R = never> {
-	readonly snapshot: MessageScrollerSnapshot;
-	readonly rows: readonly ScrollerRowDescriptor[];
-	readonly renderRow: (row: ScrollerRowDescriptor, index: number) => View.Content<Msg, R>;
-	readonly className?: string | undefined;
-	readonly onJumpToBottom?: Msg | undefined;
-	readonly onUserInterrupt?: ((kind: UserScrollInterruptKind, key?: string) => Msg) | undefined;
-	readonly onUserScroll?: ((scrollTop: number) => Msg) | undefined;
-}
-
 export function MessageScroller<Msg, R = never>(
 	h: Html.H<Msg>,
-	props: MessageScrollerProps<Msg, R>,
+	props: {
+		readonly snapshot: MessageScrollerSnapshot;
+		readonly rows: readonly ScrollerRowDescriptor[];
+		readonly renderRow: (row: ScrollerRowDescriptor, index: number) => View.Content<Msg, R>;
+		readonly className?: string | undefined;
+		readonly onJumpToBottom?: Msg | undefined;
+		readonly onUserInterrupt?: ((kind: UserScrollInterruptKind, key?: string) => Msg) | undefined;
+		readonly onUserScroll?: ((scrollTop: number) => Msg) | undefined;
+	},
 ) {
 	const snap = props.snapshot;
-	const onUserInterrupt = props.onUserInterrupt;
-	const onUserScroll = props.onUserScroll;
-	const gapByBeforeIndex = new Map<number, ScrollerGapSpacer>();
-	for (const gap of snap.gapSpacers) {
-		gapByBeforeIndex.set(gap.beforeRowIndex, gap);
-	}
-	const renderedItems = snap.renderedIndices.flatMap((idx) => {
+	const { onUserInterrupt, onUserScroll } = props;
+	const gaps = new Map(snap.gapSpacers.map((g) => [g.beforeRowIndex, g]));
+	const spacer = (slot: string, hPx: number, extra?: Record<string, string>) =>
+		h.div
+			.attrs({ "data-slot": slot, "aria-hidden": "true", ...extra })
+			.style({ height: `${hPx}px` });
+	const items = snap.renderedIndices.flatMap((idx) => {
 		const row = props.rows[idx];
 		if (row === undefined) return [];
-		const gap = gapByBeforeIndex.get(idx);
-		const gapNode =
-			gap !== undefined && gap.heightPx > 0
+		const g = gaps.get(idx);
+		const gapEl =
+			g && g.heightPx > 0
 				? [
-						h.div
-							.attrs({
-								"data-slot": "message-scroller-spacer-gap",
-								"data-after-index": String(gap.afterRowIndex),
-								"data-before-index": String(gap.beforeRowIndex),
-								"aria-hidden": "true",
-							})
-							.style({ height: `${gap.heightPx}px` }),
+						spacer("message-scroller-spacer-gap", g.heightPx, {
+							"data-after-index": String(g.afterRowIndex),
+							"data-before-index": String(g.beforeRowIndex),
+						}),
 					]
 				: [];
-		const rowNode = h.div
+		const rowEl = h.div
 			.attrs({
 				"data-slot": "message-scroller-item",
 				"data-row-key": row.key,
 				"data-row-index": String(idx),
 			})
 			.children(props.renderRow(row, idx));
-		return [...gapNode, rowNode];
+		return [...gapEl, rowEl];
 	});
+	const mountArgs = {
+		scrollTop: snap.scrollTop,
+		automatedWritesHalted: snap.automatedWritesHalted,
+		automatedWriteCount: snap.automatedWriteCount,
+	};
+	const vpStyle = {
+		overflowY: "auto",
+		...(snap.viewportHeightPx > 0
+			? { height: `${snap.viewportHeightPx}px`, maxHeight: "100%" }
+			: {}),
+	};
+	const showJump =
+		snap.anchorMode !== "following-bottom" &&
+		snap.totalHeightPx - snap.viewportHeightPx - snap.scrollTop >
+			MESSAGE_SCROLLER_BOTTOM_THRESHOLD_PX &&
+		props.onJumpToBottom !== undefined;
 	return h.div
 		.class("hudson-message-scroller", props.className)
 		.attrs({
@@ -1542,45 +1422,26 @@ export function MessageScroller<Msg, R = never>(
 					"aria-live": "polite",
 					tabindex: "0",
 				})
-				.style({
-					overflowY: "auto",
-					...(snap.viewportHeightPx > 0
-						? { height: `${snap.viewportHeightPx}px`, maxHeight: "100%" }
-						: {}),
-				})
+				.style(vpStyle)
 				.onMount(
-					MessageScrollerMount({
-						scrollTop: snap.scrollTop,
-						automatedWritesHalted: snap.automatedWritesHalted,
-						automatedWriteCount: snap.automatedWriteCount,
-					}).pipe(
-						Mount.map((ev) => {
-							if (ev._tag === "UserInterrupt") {
-								return onUserInterrupt !== undefined
-									? onUserInterrupt(ev.kind, ev.key)
-									: Component.noop;
-							}
-							return onUserScroll !== undefined ? onUserScroll(ev.scrollTop) : Component.noop;
-						}),
+					MessageScrollerMount(mountArgs).pipe(
+						Mount.map((ev) =>
+							ev._tag === "UserInterrupt"
+								? (onUserInterrupt?.(ev.kind, ev.key) ?? Component.noop)
+								: (onUserScroll?.(ev.scrollTop) ?? Component.noop),
+						),
 					),
 				)
 				.children(
 					snap.beforeSpacerPx > 0
-						? h.div
-								.attrs({ "data-slot": "message-scroller-spacer-before", "aria-hidden": "true" })
-								.style({ height: `${snap.beforeSpacerPx}px` })
+						? spacer("message-scroller-spacer-before", snap.beforeSpacerPx)
 						: null,
-					renderedItems,
+					items,
 					snap.afterSpacerPx > 0
-						? h.div
-								.attrs({ "data-slot": "message-scroller-spacer-after", "aria-hidden": "true" })
-								.style({ height: `${snap.afterSpacerPx}px` })
+						? spacer("message-scroller-spacer-after", snap.afterSpacerPx)
 						: null,
 				),
-			snap.anchorMode !== "following-bottom" &&
-				snap.totalHeightPx - snap.viewportHeightPx - snap.scrollTop >
-					MESSAGE_SCROLLER_BOTTOM_THRESHOLD_PX &&
-				props.onJumpToBottom !== undefined
+			showJump
 				? Button(h, {
 						variant: "outline",
 						size: "icon",
@@ -1593,33 +1454,30 @@ export function MessageScroller<Msg, R = never>(
 }
 
 export type ViewerPlacement = "dock" | "sheet" | "maximised" | "parked";
-
 export interface ViewerBounds {
 	readonly top: number;
 	readonly left: number;
 	readonly width: number;
 	readonly height: number;
 }
-
+type ViewerKind = "iframe" | "terminal" | "diff" | "pdf" | "custom";
 interface ConnectedViewerEntry {
 	readonly id: string;
-	readonly kind: "iframe" | "terminal" | "diff" | "pdf" | "custom";
+	readonly kind: ViewerKind;
 	readonly element: HTMLElement;
 	readonly placement: ViewerPlacement;
 	readonly bounds?: ViewerBounds | undefined;
 	readonly onDispose: () => void;
 }
-
 export interface ConnectedViewerState {
 	readonly id: string;
-	readonly kind: ConnectedViewerEntry["kind"];
+	readonly kind: ViewerKind;
 	readonly placement: ViewerPlacement;
 	readonly element: HTMLElement;
 	readonly slotElement: HTMLElement;
 	readonly bounds: ViewerBounds;
 	readonly parkedOrder: number | null;
 }
-
 export interface ConnectedViewerHostController {
 	readonly hostId: string;
 	readonly hostElement: HTMLElement;
@@ -1635,23 +1493,25 @@ export interface ConnectedViewerHostController {
 	readonly list: () => readonly ConnectedViewerState[];
 	readonly parkedCount: () => number;
 }
-
-interface InternalViewerRecord {
-	readonly id: string;
-	readonly kind: ConnectedViewerEntry["kind"];
-	readonly element: HTMLElement;
+type InternalViewerRecord = ConnectedViewerEntry & {
 	readonly slotElement: HTMLElement;
-	readonly onDispose: () => void;
-	placement: ViewerPlacement;
 	bounds: ViewerBounds;
+	placement: ViewerPlacement;
 	parkedOrder: number | null;
 	savedFocus: HTMLElement | null;
 	disposed: boolean;
-}
+};
 
 const DEFAULT_VIEWER_BOUNDS: ViewerBounds = { top: 0, left: 0, width: 640, height: 480 };
 const connectedViewerHostRegistry = new Map<string, ConnectedViewerHostController>();
 let nextConnectedViewerHostId = 0;
+const fixedBoundsStyle = (b: ViewerBounds) => ({
+	position: "fixed",
+	top: `${b.top}px`,
+	left: `${b.left}px`,
+	width: `${b.width}px`,
+	height: `${b.height}px`,
+});
 
 export function createConnectedViewerHost(options: {
 	readonly shellRoot?: HTMLElement | undefined;
@@ -1665,58 +1525,57 @@ export function createConnectedViewerHost(options: {
 	const hostElement = doc.createElement("div");
 	hostElement.setAttribute("data-slot", "connected-viewer-host");
 	hostElement.setAttribute("data-host-id", hostId);
-	if (options.shellRoot !== undefined) {
-		options.shellRoot.appendChild(hostElement);
-	}
+	options.shellRoot?.appendChild(hostElement);
 
 	const viewers = new Map<string, InternalViewerRecord>();
 	let parkedCounter = 0;
 
-	const applyPlacementStyles = (record: InternalViewerRecord) => {
-		const slot = record.slotElement;
-		slot.setAttribute("data-placement", record.placement);
-		slot.style.position = "fixed";
-		slot.style.top = `${record.bounds.top}px`;
-		slot.style.left = `${record.bounds.left}px`;
-		slot.style.width = `${record.bounds.width}px`;
-		slot.style.height = `${record.bounds.height}px`;
-		if (record.placement === "parked") {
-			slot.style.visibility = "hidden";
-			slot.style.pointerEvents = "none";
+	const applyPlacementStyles = (r: InternalViewerRecord) => {
+		const slot = r.slotElement;
+		slot.setAttribute("data-placement", r.placement);
+		Object.assign(slot.style, fixedBoundsStyle(r.bounds), {
+			visibility: r.placement === "parked" ? "hidden" : "visible",
+			pointerEvents: r.placement === "parked" ? "none" : "auto",
+		});
+		if (r.placement === "parked") {
 			slot.setAttribute("inert", "");
 			slot.setAttribute("aria-hidden", "true");
 		} else {
-			slot.style.visibility = "visible";
-			slot.style.pointerEvents = "auto";
 			slot.removeAttribute("inert");
 			slot.removeAttribute("aria-hidden");
 		}
 	};
 
-	const toPublic = (record: InternalViewerRecord): ConnectedViewerState => ({
-		id: record.id,
-		kind: record.kind,
-		placement: record.placement,
-		element: record.element,
-		slotElement: record.slotElement,
-		bounds: record.bounds,
-		parkedOrder: record.parkedOrder,
+	const toPublic = ({
+		id,
+		kind,
+		placement,
+		element,
+		slotElement,
+		bounds,
+		parkedOrder,
+	}: InternalViewerRecord): ConnectedViewerState => ({
+		id,
+		kind,
+		placement,
+		element,
+		slotElement,
+		bounds,
+		parkedOrder,
 	});
 
-	const disposeRecord = (record: InternalViewerRecord): boolean => {
-		if (record.disposed) return false;
-		record.disposed = true;
-		viewers.delete(record.id);
-		if (record.slotElement.parentElement === hostElement) {
-			hostElement.removeChild(record.slotElement);
-		}
-		record.onDispose();
+	const disposeRecord = (r: InternalViewerRecord): boolean => {
+		if (r.disposed) return false;
+		r.disposed = true;
+		viewers.delete(r.id);
+		if (r.slotElement.parentElement === hostElement) hostElement.removeChild(r.slotElement);
+		r.onDispose();
 		return true;
 	};
 
 	const enforceParkedCap = () => {
 		const parked = Array.from(viewers.values())
-			.filter((record) => record.placement === "parked")
+			.filter((r) => r.placement === "parked")
 			.sort((a, b) => (a.parkedOrder ?? 0) - (b.parkedOrder ?? 0));
 		while (parked.length > maxParked) {
 			const victim = parked.shift();
@@ -1725,38 +1584,33 @@ export function createConnectedViewerHost(options: {
 	};
 
 	const transitionPlacement = (
-		record: InternalViewerRecord,
+		r: InternalViewerRecord,
 		placement: ViewerPlacement,
 		bounds?: ViewerBounds,
 	): ConnectedViewerState => {
-		const previousPlacement = record.placement;
-		if (previousPlacement !== "parked" && placement === "parked") {
+		const prev = r.placement;
+		if (prev !== "parked" && placement === "parked") {
 			const active = doc.activeElement;
-			record.savedFocus =
-				active instanceof HTMLElement && record.slotElement.contains(active) ? active : null;
+			r.savedFocus =
+				active instanceof HTMLElement && r.slotElement.contains(active) ? active : null;
 		}
-		record.placement = placement;
-		if (bounds !== undefined) {
-			record.bounds = bounds;
-		}
-		if (placement === "parked") {
-			if (previousPlacement !== "parked" || record.parkedOrder === null) {
-				record.parkedOrder = ++parkedCounter;
-			}
-		} else {
-			record.parkedOrder = null;
-		}
-		applyPlacementStyles(record);
-		if (placement === "parked") {
-			enforceParkedCap();
-		} else if (
-			previousPlacement === "parked" &&
-			record.savedFocus !== null &&
-			record.savedFocus.isConnected
-		) {
-			record.savedFocus.focus();
-		}
-		return toPublic(record);
+		r.placement = placement;
+		if (bounds !== undefined) r.bounds = bounds;
+		r.parkedOrder =
+			placement === "parked"
+				? prev !== "parked" || r.parkedOrder === null
+					? ++parkedCounter
+					: r.parkedOrder
+				: null;
+		applyPlacementStyles(r);
+		if (placement === "parked") enforceParkedCap();
+		else if (prev === "parked" && r.savedFocus?.isConnected) r.savedFocus.focus();
+		return toPublic(r);
+	};
+
+	const withRec = <T>(id: string, fn: (r: InternalViewerRecord) => T): T | null => {
+		const r = viewers.get(id);
+		return r ? fn(r) : null;
 	};
 
 	const controller: ConnectedViewerHostController = {
@@ -1764,9 +1618,8 @@ export function createConnectedViewerHost(options: {
 		hostElement,
 		mount: (entry) => {
 			const existing = viewers.get(entry.id);
-			if (existing !== undefined) {
+			if (existing !== undefined)
 				return transitionPlacement(existing, entry.placement, entry.bounds);
-			}
 			// invariant(04-hudson-ui): mount live viewer DOM nodes once inside stable connected slots and never reparent via appendChild
 			const slotElement = doc.createElement("div");
 			slotElement.setAttribute("data-slot", "connected-viewer-slot");
@@ -1788,94 +1641,68 @@ export function createConnectedViewerHost(options: {
 			};
 			viewers.set(entry.id, record);
 			applyPlacementStyles(record);
-			if (entry.placement === "parked") {
-				enforceParkedCap();
-			}
+			if (entry.placement === "parked") enforceParkedCap();
 			return toPublic(record);
 		},
-		setPlacement: (id, placement, bounds) => {
-			const record = viewers.get(id);
-			if (record === undefined) return null;
-			return transitionPlacement(record, placement, bounds);
-		},
-		close: (id) => {
-			const record = viewers.get(id);
-			if (record === undefined) return false;
-			return disposeRecord(record);
-		},
+		setPlacement: (id, placement, bounds) =>
+			withRec(id, (r) => transitionPlacement(r, placement, bounds)),
+		close: (id) => withRec(id, disposeRecord) === true,
 		disposeAll: () => {
-			for (const record of Array.from(viewers.values())) {
-				disposeRecord(record);
-			}
+			for (const r of Array.from(viewers.values())) disposeRecord(r);
 			connectedViewerHostRegistry.delete(hostId);
 		},
-		get: (id) => {
-			const record = viewers.get(id);
-			return record !== undefined ? toPublic(record) : undefined;
-		},
+		get: (id) => withRec(id, toPublic) ?? undefined,
 		list: () => Array.from(viewers.values()).map(toPublic),
-		parkedCount: () =>
-			Array.from(viewers.values()).filter((record) => record.placement === "parked").length,
+		parkedCount: () => Array.from(viewers.values()).filter((r) => r.placement === "parked").length,
 	};
 
 	connectedViewerHostRegistry.set(hostId, controller);
 	return controller;
 }
 
-const ViewerBoundsSchema = Schema.Struct({
-	top: Schema.Number,
-	left: Schema.Number,
-	width: Schema.Number,
-	height: Schema.Number,
-});
-
-const ViewerSyncItemSchema = Schema.Struct({
-	id: Schema.String,
-	placement: Schema.Literals(["dock", "sheet", "maximised", "parked"]),
-	bounds: Schema.optional(ViewerBoundsSchema),
-});
-
 const ConnectedViewerHostMount = Mount.make(
 	"HudsonConnectedViewerHost",
 	{
 		args: {
 			hostId: Schema.optional(Schema.String),
-			viewers: Schema.Array(ViewerSyncItemSchema),
+			viewers: Schema.Array(
+				Schema.Struct({
+					id: Schema.String,
+					placement: Schema.Literals(["dock", "sheet", "maximised", "parked"]),
+					bounds: Schema.optional(
+						Schema.Struct({
+							top: Schema.Number,
+							left: Schema.Number,
+							width: Schema.Number,
+							height: Schema.Number,
+						}),
+					),
+				}),
+			),
 		},
 	},
 	(node: HTMLElement, args, changes) =>
 		Effect.gen(function* () {
-			let attachedByMount = false;
-			const sync = (next: {
-				readonly hostId?: string | undefined;
-				readonly viewers: readonly {
-					readonly id: string;
-					readonly placement: ViewerPlacement;
-					readonly bounds?: ViewerBounds | undefined;
-				}[];
-			}) => {
+			let attached = false;
+			const sync = (next: typeof args) => {
 				if (next.hostId === undefined) return;
-				const controller = connectedViewerHostRegistry.get(next.hostId);
-				if (controller === undefined) return;
+				const c = connectedViewerHostRegistry.get(next.hostId);
+				if (!c) return;
 				// invariant(04-hudson-ui): never reparent an already-connected viewer host container, which would reload live iframes
-				if (!controller.hostElement.isConnected) {
-					node.appendChild(controller.hostElement);
-					attachedByMount = true;
+				if (!c.hostElement.isConnected) {
+					node.appendChild(c.hostElement);
+					attached = true;
 				}
-				for (const viewer of next.viewers) {
-					controller.setPlacement(viewer.id, viewer.placement, viewer.bounds);
-				}
+				for (const v of next.viewers) c.setPlacement(v.id, v.placement, v.bounds);
 			};
 			yield* Effect.acquireRelease(
 				Effect.sync(() => {
 					sync(args);
 					return () => {
-						if (!attachedByMount || args.hostId === undefined) return;
-						const controller = connectedViewerHostRegistry.get(args.hostId);
-						if (controller !== undefined && controller.hostElement.parentElement === node) {
-							node.removeChild(controller.hostElement);
-						}
-						attachedByMount = false;
+						if (!attached || args.hostId === undefined) return;
+						const c = connectedViewerHostRegistry.get(args.hostId);
+						if (c && c.hostElement.parentElement === node) node.removeChild(c.hostElement);
+						attached = false;
 					};
 				}),
 				(cleanup) => Effect.sync(cleanup),
@@ -1885,26 +1712,22 @@ const ConnectedViewerHostMount = Mount.make(
 		}),
 );
 
-interface ConnectedViewerHostViewProps {
-	readonly controller?: ConnectedViewerHostController | undefined;
-	readonly hostId?: string | undefined;
-	readonly viewers: readonly {
-		readonly id: string;
-		readonly kind: ConnectedViewerEntry["kind"];
-		readonly placement: ViewerPlacement;
-		readonly title: string;
-		readonly bounds?: ViewerBounds | undefined;
-	}[];
-	readonly className?: string | undefined;
-}
-
-export function ConnectedViewerHost<Msg>(h: Html.H<Msg>, props: ConnectedViewerHostViewProps) {
+export function ConnectedViewerHost<Msg>(
+	h: Html.H<Msg>,
+	props: {
+		readonly controller?: ConnectedViewerHostController | undefined;
+		readonly hostId?: string | undefined;
+		readonly viewers: readonly {
+			readonly id: string;
+			readonly kind: ConnectedViewerEntry["kind"];
+			readonly placement: ViewerPlacement;
+			readonly title: string;
+			readonly bounds?: ViewerBounds | undefined;
+		}[];
+		readonly className?: string | undefined;
+	},
+) {
 	const hostId = props.controller?.hostId ?? props.hostId;
-	const syncViewers = props.viewers.map((viewer) => ({
-		id: viewer.id,
-		placement: viewer.placement,
-		bounds: viewer.bounds,
-	}));
 	return h.div
 		.class("hudson-connected-viewer-host", props.className)
 		.attrs({
@@ -1914,40 +1737,198 @@ export function ConnectedViewerHost<Msg>(h: Html.H<Msg>, props: ConnectedViewerH
 		.onMount(
 			ConnectedViewerHostMount({
 				hostId,
-				viewers: syncViewers,
+				viewers: props.viewers.map(({ id, placement, bounds }) => ({ id, placement, bounds })),
 			}),
 		)
 		.children(
 			hostId !== undefined
 				? null
-				: props.viewers.map((viewer) =>
+				: props.viewers.map((v) =>
 						h.div
 							.attrs({
 								"data-slot": "connected-viewer-slot",
-								"data-viewer-id": viewer.id,
-								"data-viewer-kind": viewer.kind,
-								"data-placement": viewer.placement,
-								...(viewer.placement === "parked" ? { inert: "", "aria-hidden": "true" } : {}),
+								"data-viewer-id": v.id,
+								"data-viewer-kind": v.kind,
+								"data-placement": v.placement,
+								...(v.placement === "parked"
+									? { inert: "" as const, "aria-hidden": "true" as const }
+									: {}),
 							})
-							.style(
-								viewer.bounds !== undefined
-									? {
-											position: "fixed",
-											top: `${viewer.bounds.top}px`,
-											left: `${viewer.bounds.left}px`,
-											width: `${viewer.bounds.width}px`,
-											height: `${viewer.bounds.height}px`,
-										}
-									: {},
-							)
+							.style(v.bounds ? fixedBoundsStyle(v.bounds) : {})
 							.children(
-								h.div.attr("data-slot", "viewer-chrome-label").children(
-									renderIcon(h, viewer.kind === "terminal" ? "terminal" : "panel-right", {
-										size: 14,
-									}),
-									viewer.title,
-								),
+								h.div
+									.attr("data-slot", "viewer-chrome-label")
+									.children(
+										renderIcon(h, v.kind === "terminal" ? "terminal" : "panel-right", { size: 14 }),
+										v.title,
+									),
 							),
 					),
 		);
+}
+
+export interface SplitThreadPaneSlot {
+	readonly threadId: string;
+	readonly side: "left" | "right";
+	readonly gridColumn: 1 | 3;
+	readonly focused: boolean;
+}
+
+const splitCols = (r: number) => `minmax(240px,${r}fr) 1px minmax(240px,${1 - r}fr)`;
+
+const SplitThreadDividerMount = Mount.makeStream(
+	"HudsonSplitThreadDivider",
+	{ args: { ratio: Schema.Number } },
+	(node: HTMLElement, args) =>
+		Stream.callback<number>((queue) => {
+			let last = args.ratio;
+			const grid = node.closest<HTMLElement>('[data-slot="split-thread-panes"]');
+			const apply = (r: number) => {
+				if (!grid) return;
+				last = Math.max(0.15, Math.min(0.85, r));
+				grid.style.gridTemplateColumns = splitCols(last);
+			};
+			return mountPointerDrag(
+				node,
+				"col-resize",
+				{
+					onStart: () => Boolean(grid),
+					onMove: (e) => {
+						const r = grid?.getBoundingClientRect();
+						if (!r || r.width <= 481) return;
+						const m = 240 / r.width;
+						apply(Math.max(m, Math.min(1 - m, (e.clientX - r.left) / r.width)));
+					},
+					onEnd: () => Queue.offerUnsafe(queue, last),
+				},
+				(signal) => {
+					node.addEventListener(
+						"dblclick",
+						() => {
+							apply(0.5);
+							Queue.offerUnsafe(queue, 0.5);
+						},
+						{ signal },
+					);
+					return undefined;
+				},
+			);
+		}),
+);
+
+export function SplitThreadPanes<Msg, Out extends View.Content<Msg, unknown>>(
+	h: Html.H<Msg>,
+	props: {
+		readonly slots: readonly SplitThreadPaneSlot[];
+		readonly ratio: number;
+		readonly renderPane: (slot: SplitThreadPaneSlot) => Out;
+		readonly onRatioCommit?: ((ratio: number) => Msg) | undefined;
+		readonly onDividerKey?: ((key: string) => Msg) | undefined;
+		readonly onFocusPane?: ((side: "left" | "right") => Msg) | undefined;
+		readonly className?: string | undefined;
+	},
+): View.Content<Msg, View.Requirements<Out>> {
+	// invariant(02-desktop-ui-§4.4): alphabetical threadId DOM order + gridColumn assignment prevents unmounting surviving pane across swaps
+	const clamped = Math.max(0.15, Math.min(0.85, props.ratio));
+	const divider = onNavKeys(
+		h.div
+			.key("split-thread-divider")
+			.attrs(
+				sepAttrs(
+					"Resize split threads",
+					"vertical",
+					15,
+					85,
+					Math.round(clamped * 100),
+					"split-divider",
+				),
+			)
+			.style({ gridColumn: "2", gridRow: "1", cursor: "col-resize", width: "1px" })
+			.onMount(
+				SplitThreadDividerMount({ ratio: clamped }).pipe(
+					Mount.map((r) => props.onRatioCommit?.(r) ?? Component.noop),
+				),
+			),
+		[...H_KEYS, "Enter"],
+		props.onDividerKey,
+	);
+	return h.div
+		.class("hudson-split-thread-panes", props.className)
+		.attr("data-slot", "split-thread-panes")
+		.style({ display: "grid", height: "100%", gridTemplateColumns: splitCols(clamped) })
+		.children(
+			...[...props.slots]
+				.sort((a, b) => a.threadId.localeCompare(b.threadId))
+				.map((s) => {
+					const pane = h.div
+						.key(s.threadId)
+						.attrs({
+							"data-slot": "split-thread-pane",
+							"data-thread-id": s.threadId,
+							"data-side": s.side,
+							"data-focused": String(s.focused),
+						})
+						.style({
+							gridColumn: String(s.gridColumn),
+							gridRow: "1",
+							minWidth: "240px",
+							overflow: "hidden",
+						})
+						.children(props.renderPane(s));
+					return props.onFocusPane ? pane.on("focusin", () => props.onFocusPane?.(s.side)) : pane;
+				}),
+			divider,
+		);
+}
+
+export function SplitSidebarPairRow<Msg>(
+	h: Html.H<Msg>,
+	props: {
+		readonly leftId: string;
+		readonly rightId: string;
+		readonly leftTitle: string;
+		readonly rightTitle: string;
+		readonly focus: "left" | "right";
+		readonly onSelect: (threadId: string) => Msg;
+		readonly onCloseSide: (side: "left" | "right") => Msg;
+		readonly onUnsplit: Msg;
+	},
+) {
+	return h.div.attrs({ "data-slot": "split-pair", class: "thread-row split-pair" }).children(
+		...(
+			[
+				["left", props.leftId, props.leftTitle],
+				["right", props.rightId, props.rightTitle],
+			] as const
+		).map(([side, id, title]) =>
+			h.div
+				.key(`${side}:${id}`)
+				.attrs({
+					"data-slot": "split-pill",
+					"data-side": side,
+					"data-focused": String(props.focus === side),
+				})
+				.children(
+					h.button
+						.attrs({ type: "button", "data-slot": "split-pill-select", title })
+						.on("click", () => props.onSelect(id))
+						.children(title),
+					h.button
+						.attrs({
+							type: "button",
+							"data-slot": "split-pill-close",
+							"aria-label": `Close ${title} in split`,
+						})
+						.on("click", () => props.onCloseSide(side))
+						.children("×"),
+				),
+		),
+		Button(h, {
+			variant: "ghost",
+			size: "icon",
+			icon: "close",
+			ariaLabel: "Unsplit",
+			onPress: props.onUnsplit,
+		}),
+	);
 }

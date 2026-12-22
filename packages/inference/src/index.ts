@@ -3,6 +3,7 @@ export * from "./credstore.ts";
 export * from "./custody.ts";
 export * from "./decisions.ts";
 export * from "./governor.ts";
+export * from "./guards.ts";
 export * from "./lease.ts";
 export * from "./providers.ts";
 export * from "./qualification.ts";

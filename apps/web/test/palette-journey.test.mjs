@@ -39,7 +39,10 @@ test("Open Search with the keyboard, navigate a result and dismiss it", async ()
 		await search.fill(">");
 		await page.getByRole("option", { name: "Keyboard shortcuts", exact: true }).waitFor();
 		const options = await page.getByRole("option").allTextContents();
-		expect(options).toHaveLength(12);
+		expect(options).toHaveLength(15);
+		expect(options.some((label) => label.includes("New local debug thread"))).toBe(true);
+		expect(options.some((label) => label.includes("Privacy & telemetry settings"))).toBe(true);
+		expect(options.some((label) => label.includes("Sortie fleet globe"))).toBe(true);
 		expect(options.some((label) => label.includes("Mod+"))).toBe(false);
 		await search.fill("> keyboard shortcuts");
 		await page.getByRole("option", { name: "Keyboard shortcuts", exact: true }).click();

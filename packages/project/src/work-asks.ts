@@ -1,6 +1,7 @@
 import { canonicalJson, sha256Hex } from "@hudson/protocol/canonical";
 import type { SqliteReadSyncTx, SqliteSyncTx } from "@hudson/store/sqlite";
 import { settleDirection, settleFollow } from "./directions.ts";
+import { RefusalSignal } from "./refusals.ts";
 
 const CONFIRM_WITHIN_MS = 14 * 86_400_000;
 const RETRY_MAX_MS = 30_000;
@@ -345,3 +346,122 @@ export const nextAskAt = (tx: SqliteReadSyncTx, now: number) =>
 		now,
 		now,
 	)?.at ?? null;
+
+interface StandingDeliveryRow {
+	readonly delivery_id: string;
+	readonly seat_id: string;
+	readonly thread_id: string;
+	readonly artifact_digest: string | null;
+	readonly summary: string | null;
+	readonly acknowledged: number;
+	readonly acknowledged_by: string | null;
+	readonly acknowledged_ms: number | null;
+	readonly settled_ms: number;
+}
+
+function ensureStandingDeliveriesTable(tx: SqliteSyncTx): void {
+	tx.run(
+		"CREATE TABLE IF NOT EXISTS standing_deliveries(delivery_id TEXT PRIMARY KEY,seat_id TEXT NOT NULL,thread_id TEXT NOT NULL,artifact_digest TEXT,summary TEXT,acknowledged INTEGER NOT NULL DEFAULT 0 CHECK(acknowledged IN (0,1)),acknowledged_by TEXT,acknowledged_ms INTEGER,settled_ms INTEGER NOT NULL) STRICT",
+	);
+	tx.run(
+		"CREATE INDEX IF NOT EXISTS idx_standing_deliveries_seat ON standing_deliveries(seat_id,settled_ms DESC)",
+	);
+}
+
+export function mintStandingDelivery(
+	tx: SqliteSyncTx,
+	seatId: string,
+	threadId: string,
+	artifactDigest: string | undefined,
+	summary: string | undefined,
+	nowMs: number,
+): { readonly deliveryId: string; readonly seatId: string; readonly threadId: string } {
+	ensureStandingDeliveriesTable(tx);
+	const deliveryId = crypto.randomUUID();
+	tx.run(
+		"INSERT INTO standing_deliveries(delivery_id,seat_id,thread_id,artifact_digest,summary,acknowledged,acknowledged_by,acknowledged_ms,settled_ms) VALUES(?,?,?,?,?,0,NULL,NULL,?)",
+		deliveryId,
+		seatId,
+		threadId,
+		artifactDigest ?? null,
+		summary ?? null,
+		nowMs,
+	);
+	return { deliveryId, seatId, threadId };
+}
+
+function latestStandingDelivery(
+	tx: SqliteReadSyncTx,
+	seatId: string,
+): StandingDeliveryRow | undefined {
+	if (
+		tx.get("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='standing_deliveries'") ===
+		undefined
+	)
+		return undefined;
+	return tx.get<StandingDeliveryRow>(
+		"SELECT * FROM standing_deliveries WHERE seat_id=? ORDER BY settled_ms DESC, rowid DESC LIMIT 1",
+		seatId,
+	);
+}
+
+function getStandingDelivery(
+	tx: SqliteReadSyncTx,
+	deliveryId: string,
+): StandingDeliveryRow | undefined {
+	if (
+		tx.get("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='standing_deliveries'") ===
+		undefined
+	)
+		return undefined;
+	return tx.get<StandingDeliveryRow>(
+		"SELECT * FROM standing_deliveries WHERE delivery_id=?",
+		deliveryId,
+	);
+}
+
+export function acknowledge(
+	tx: SqliteSyncTx,
+	input: {
+		readonly deliveryId: string;
+		readonly seatId?: string;
+		readonly acknowledgedBy?: string;
+		readonly nowMs: number;
+	},
+): {
+	readonly acknowledged: true;
+	readonly deliveryId: string;
+	readonly seatId: string;
+	readonly acknowledgedAt: number;
+} {
+	ensureStandingDeliveriesTable(tx);
+	const row = getStandingDelivery(tx, input.deliveryId);
+	if (!row || (input.seatId !== undefined && row.seat_id !== input.seatId)) {
+		throw new RefusalSignal("stale_version", {
+			detail: `Delivery ${input.deliveryId} does not exist for this specialist.`,
+		});
+	}
+	const latest = latestStandingDelivery(tx, row.seat_id);
+	if (!latest || latest.delivery_id !== input.deliveryId || row.acknowledged === 1) {
+		throw new RefusalSignal("stale_version", {
+			detail: `Delivery ${input.deliveryId} is stale or already acknowledged.`,
+		});
+	}
+	const updated = tx.run(
+		"UPDATE standing_deliveries SET acknowledged=1, acknowledged_by=?, acknowledged_ms=? WHERE delivery_id=? AND acknowledged=0",
+		input.acknowledgedBy ?? "supervisor",
+		input.nowMs,
+		input.deliveryId,
+	).changes;
+	if (updated !== 1) {
+		throw new RefusalSignal("stale_version", {
+			detail: `Delivery ${input.deliveryId} could not be acknowledged.`,
+		});
+	}
+	return {
+		acknowledged: true,
+		deliveryId: row.delivery_id,
+		seatId: row.seat_id,
+		acknowledgedAt: input.nowMs,
+	};
+}

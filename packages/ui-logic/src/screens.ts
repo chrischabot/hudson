@@ -14,6 +14,14 @@ import type * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import type { DurableIntentInput } from "./receipts.ts";
+import type { SettingsProbeKind } from "./settings-registry.ts";
+
+export {
+	SETTINGS_SCREEN_IDS,
+	SETTINGS_SCREEN_REGISTRY,
+	type SettingsProbeKind,
+	type SettingsScreenId,
+} from "./settings-registry.ts";
 
 class ScreenActionError extends Schema.TaggedError<ScreenActionError>()("ScreenActionError", {
 	code: Schema.Literals([
@@ -1697,192 +1705,6 @@ export function buildQuestionnaireSubmitIntent(
 	});
 }
 
-export const SETTINGS_SCREEN_IDS = [
-	"account",
-	"advanced",
-	"appearance",
-	"browser",
-	"channels",
-	"general",
-	"keyboard",
-	"models",
-	"notifications",
-	"payments",
-	"preauthorisations",
-	"projects",
-	"storage",
-	"tools",
-	"usage",
-] as const;
-
-export type SettingsScreenId = (typeof SETTINGS_SCREEN_IDS)[number];
-
-interface SettingsScreenDescriptor {
-	readonly id: SettingsScreenId;
-	readonly path: `/settings/${SettingsScreenId}`;
-	readonly title: string;
-	readonly readAuthority: "device_prefs" | "account" | "host" | "mixed";
-	readonly readMethod: string;
-	readonly writeMethod: string | null;
-	readonly usesRedactedSecrets: boolean;
-	readonly probeKinds: readonly SettingsProbeKind[];
-}
-
-export const SETTINGS_SCREEN_REGISTRY: Readonly<
-	Record<SettingsScreenId, SettingsScreenDescriptor>
-> = {
-	account: {
-		id: "account",
-		path: "/settings/account",
-		title: "Account",
-		readAuthority: "account",
-		readMethod: "account.read",
-		writeMethod: "account.op",
-		usesRedactedSecrets: false,
-		probeKinds: [],
-	},
-	advanced: {
-		id: "advanced",
-		path: "/settings/advanced",
-		title: "Advanced",
-		readAuthority: "mixed",
-		readMethod: "host.settings.get",
-		writeMethod: "host.settings.set",
-		usesRedactedSecrets: false,
-		probeKinds: ["ReadFacts"],
-	},
-	appearance: {
-		id: "appearance",
-		path: "/settings/appearance",
-		title: "Appearance",
-		readAuthority: "device_prefs",
-		readMethod: "device_prefs",
-		writeMethod: "device_prefs",
-		usesRedactedSecrets: false,
-		probeKinds: [],
-	},
-	browser: {
-		id: "browser",
-		path: "/settings/browser",
-		title: "Browser",
-		readAuthority: "host",
-		readMethod: "browser.hosts.list",
-		writeMethod: "browser.preferences.set",
-		usesRedactedSecrets: false,
-		probeKinds: [],
-	},
-	channels: {
-		id: "channels",
-		path: "/settings/channels",
-		title: "Channels",
-		readAuthority: "mixed",
-		readMethod: "channel.bindings.list",
-		writeMethod: "channel.binding.update",
-		usesRedactedSecrets: true,
-		probeKinds: [],
-	},
-	general: {
-		id: "general",
-		path: "/settings/general",
-		title: "General",
-		readAuthority: "device_prefs",
-		readMethod: "device_prefs",
-		writeMethod: "device_prefs",
-		usesRedactedSecrets: false,
-		probeKinds: [],
-	},
-	keyboard: {
-		id: "keyboard",
-		path: "/settings/keyboard",
-		title: "Keyboard",
-		readAuthority: "device_prefs",
-		readMethod: "device_prefs",
-		writeMethod: "device_prefs",
-		usesRedactedSecrets: false,
-		probeKinds: [],
-	},
-	models: {
-		id: "models",
-		path: "/settings/models",
-		title: "Models",
-		readAuthority: "host",
-		readMethod: "harness.list",
-		writeMethod: "host.settings.set",
-		usesRedactedSecrets: false,
-		probeKinds: [],
-	},
-	notifications: {
-		id: "notifications",
-		path: "/settings/notifications",
-		title: "Notifications",
-		readAuthority: "mixed",
-		readMethod: "account.read",
-		writeMethod: "account.op",
-		usesRedactedSecrets: false,
-		probeKinds: [],
-	},
-	payments: {
-		id: "payments",
-		path: "/settings/payments",
-		title: "Payments",
-		readAuthority: "host",
-		readMethod: "payments.status",
-		writeMethod: "payments.preferences.set",
-		usesRedactedSecrets: false,
-		probeKinds: [],
-	},
-	preauthorisations: {
-		id: "preauthorisations",
-		path: "/settings/preauthorisations",
-		title: "Preauthorisations",
-		readAuthority: "host",
-		readMethod: "preauth.list",
-		writeMethod: "preauth.set",
-		usesRedactedSecrets: false,
-		probeKinds: [],
-	},
-	projects: {
-		id: "projects",
-		path: "/settings/projects",
-		title: "Projects",
-		readAuthority: "account",
-		readMethod: "project.read",
-		writeMethod: "project.op",
-		usesRedactedSecrets: false,
-		probeKinds: [],
-	},
-	storage: {
-		id: "storage",
-		path: "/settings/storage",
-		title: "Storage",
-		readAuthority: "mixed",
-		readMethod: "host.storage",
-		writeMethod: "host.settings.set",
-		usesRedactedSecrets: true,
-		probeKinds: [],
-	},
-	tools: {
-		id: "tools",
-		path: "/settings/tools",
-		title: "Tools",
-		readAuthority: "host",
-		readMethod: "capability.list",
-		writeMethod: "capability.secret.set",
-		usesRedactedSecrets: true,
-		probeKinds: ["ToolServerProbe"],
-	},
-	usage: {
-		id: "usage",
-		path: "/settings/usage",
-		title: "Usage",
-		readAuthority: "mixed",
-		readMethod: "inference.usage.query",
-		writeMethod: null,
-		usesRedactedSecrets: false,
-		probeKinds: [],
-	},
-};
-
 export const GeneralSettingsValidation = Validation.make(
 	{
 		hubUrl: {
@@ -2101,8 +1923,6 @@ export const SETUP_ERROR_MESSAGES = {
 	offeredKeyMismatch: "The offered signing key does not match the invitation.",
 	passkeyWrongControlPlane: "The passkey belongs to a different control plane.",
 } as const;
-
-export type SettingsProbeKind = "ToolServerProbe" | "ReadFacts";
 
 interface SettingsProbeState<T = unknown> {
 	readonly probeKey: string;

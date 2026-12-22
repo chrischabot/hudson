@@ -26,12 +26,14 @@ EXTENDS Naturals
 
 CONSTANTS Fixes, MaxFaults
 
-AllFixes == {"commitFromJournal", "preparedIsTrial", "bootRecovers", "recoverRestarts", "activateBeforeRollback"}
+AllFixes == {"commitFromJournal", "preparedIsTrial", "bootRecovers", "recoverRestarts", "activateBeforeRollback", "healerTimer", "swapGuard"}
 WithoutCommitFromJournal == AllFixes \ {"commitFromJournal"}
 WithoutPreparedIsTrial == AllFixes \ {"preparedIsTrial"}
 WithoutBootRecovers == AllFixes \ {"bootRecovers"}
 WithoutRecoverRestarts == AllFixes \ {"recoverRestarts"}
 WithoutActivateBeforeRollback == AllFixes \ {"activateBeforeRollback"}
+WithoutHealerTimer == AllFixes \ {"healerTimer"}
+WithoutSwapGuard == AllFixes \ {"swapGuard"}
 Fixed(f) == f \in Fixes
 
 VARIABLES
@@ -50,10 +52,11 @@ VARIABLES
     mode,       \* daemon trial latch
     managed,    \* the launchd unit is loaded and keeps the daemon alive
     sig,        \* SIGUSR1 in flight to the candidate
+    clientCompat, \* connected clients support the candidate release protocol
     faults
 
 vars == <<pc, rpc, pend, active, lastCommit, snap, deadline, cur, dirty, lost,
-          proc, adm, mode, managed, sig, faults>>
+          proc, adm, mode, managed, sig, clientCompat, faults>>
 journal == <<pend, lastCommit, snap, lost, dirty>>
 
 Unresolved == pend \in {"trial", "prepared"}
@@ -68,7 +71,7 @@ Init ==
     /\ pend = "none" /\ active = "F" /\ lastCommit = "none" /\ snap = FALSE
     /\ deadline = FALSE /\ cur = "F" /\ dirty = FALSE /\ lost = FALSE
     /\ proc = "F" /\ adm = "open" /\ mode = "normal" /\ managed = TRUE
-    /\ sig = FALSE /\ faults = 0
+    /\ sig = FALSE /\ clientCompat = TRUE /\ faults = 0
 
 -----------------------------------------------------------------------------
 (* Daemon boot from release v.  A candidate whose in-memory MarkPrepared   *)
@@ -95,53 +98,54 @@ Stop == proc' = "none" /\ adm' = "closed" /\ mode' = "normal"
 
 LStage ==
     /\ pc = "idle"
+    /\ (Fixed("swapGuard") => clientCompat)
     /\ pend' = "staged" /\ lastCommit' = "none" /\ snap' = FALSE /\ deadline' = FALSE
     /\ pc' = "begin"
-    /\ UNCHANGED <<rpc, active, cur, dirty, lost, proc, adm, mode, managed, sig, faults>>
+    /\ UNCHANGED <<rpc, active, cur, dirty, lost, proc, adm, mode, managed, sig, clientCompat, faults>>
 
 LBegin ==
     /\ pc = "begin"
     /\ pend' = "stopping" /\ pc' = "stopOld"
-    /\ UNCHANGED <<rpc, active, lastCommit, snap, deadline, cur, dirty, lost, proc, adm, mode, managed, sig, faults>>
+    /\ UNCHANGED <<rpc, active, lastCommit, snap, deadline, cur, dirty, lost, proc, adm, mode, managed, sig, clientCompat, faults>>
 
 (* stopDaemon(SIGUSR2) then launchctl bootout, which also stops a daemon   *)
 (* launchd respawned in between.                                           *)
 LStopOld ==
     /\ pc = "stopOld"
     /\ Stop /\ pc' = "bootout"
-    /\ UNCHANGED <<rpc, pend, active, lastCommit, snap, deadline, cur, dirty, lost, managed, sig, faults>>
+    /\ UNCHANGED <<rpc, pend, active, lastCommit, snap, deadline, cur, dirty, lost, managed, sig, clientCompat, faults>>
 
 LBootout ==
     /\ pc = "bootout"
     /\ Stop /\ managed' = FALSE /\ pc' = "snapshot"
-    /\ UNCHANGED <<rpc, pend, active, lastCommit, snap, deadline, cur, dirty, lost, sig, faults>>
+    /\ UNCHANGED <<rpc, pend, active, lastCommit, snap, deadline, cur, dirty, lost, sig, clientCompat, faults>>
 
 (* createPretrialSnapshotAndStartTrial under the exclusive database lease. *)
 LSnapshot ==
     /\ pc = "snapshot" /\ proc = "none"
     /\ snap' = TRUE /\ pend' = "trial" /\ dirty' = FALSE /\ pc' = "activateTo"
-    /\ UNCHANGED <<rpc, active, lastCommit, deadline, cur, lost, proc, adm, mode, managed, sig, faults>>
+    /\ UNCHANGED <<rpc, active, lastCommit, deadline, cur, lost, proc, adm, mode, managed, sig, clientCompat, faults>>
 
 LActivateTo ==
     /\ pc = "activateTo"
     /\ cur' = "T" /\ pc' = "startCand"
-    /\ UNCHANGED <<rpc, pend, active, lastCommit, snap, deadline, dirty, lost, proc, adm, mode, managed, sig, faults>>
+    /\ UNCHANGED <<rpc, pend, active, lastCommit, snap, deadline, dirty, lost, proc, adm, mode, managed, sig, clientCompat, faults>>
 
 (* startDaemon: launchctl kickstart -k, bootstrapping the unit if needed.  *)
 LStartCand ==
     /\ pc = "startCand"
     /\ managed' = TRUE /\ Boot(cur) /\ pc' = "waitPrepared"
-    /\ UNCHANGED <<rpc, active, deadline, cur, sig, faults>>
+    /\ UNCHANGED <<rpc, active, deadline, cur, sig, clientCompat, faults>>
 
 LPrepared ==
     /\ pc = "waitPrepared" /\ proc = "T" /\ mode # "normal"
     /\ pc' = "markPrepared"
-    /\ UNCHANGED <<rpc, pend, active, lastCommit, snap, deadline, cur, dirty, lost, proc, adm, mode, managed, sig, faults>>
+    /\ UNCHANGED <<rpc, pend, active, lastCommit, snap, deadline, cur, dirty, lost, proc, adm, mode, managed, sig, clientCompat, faults>>
 
 LPreparedTimeout ==
     /\ pc = "waitPrepared"
     /\ pc' = "kill"
-    /\ UNCHANGED <<rpc, pend, active, lastCommit, snap, deadline, cur, dirty, lost, proc, adm, mode, managed, sig, faults>>
+    /\ UNCHANGED <<rpc, pend, active, lastCommit, snap, deadline, cur, dirty, lost, proc, adm, mode, managed, sig, clientCompat, faults>>
 
 (* markPrepared and commitTrial throw once the deadline has passed, and    *)
 (* runTrial has no handler around them.                                    *)
@@ -150,7 +154,7 @@ LMarkPrepared ==
     /\ IF deadline
        THEN pc' = "dead" /\ UNCHANGED pend
        ELSE pend' = "prepared" /\ pc' = "commit"
-    /\ UNCHANGED <<rpc, active, lastCommit, snap, deadline, cur, dirty, lost, proc, adm, mode, managed, sig, faults>>
+    /\ UNCHANGED <<rpc, active, lastCommit, snap, deadline, cur, dirty, lost, proc, adm, mode, managed, sig, clientCompat, faults>>
 
 LCommit ==
     /\ pc = "commit"
@@ -159,39 +163,39 @@ LCommit ==
             /\ UNCHANGED <<pend, active, lastCommit, snap>>
        ELSE /\ pend' = "none" /\ active' = "T" /\ lastCommit' = "committed" /\ snap' = FALSE
             /\ pc' = "signal"
-    /\ UNCHANGED <<rpc, deadline, cur, dirty, lost, proc, adm, mode, managed, sig, faults>>
+    /\ UNCHANGED <<rpc, deadline, cur, dirty, lost, proc, adm, mode, managed, sig, clientCompat, faults>>
 
 LSignal ==
     /\ pc = "signal"
     /\ sig' = TRUE /\ pc' = "waitOpen"
-    /\ UNCHANGED <<rpc, pend, active, lastCommit, snap, deadline, cur, dirty, lost, proc, adm, mode, managed, faults>>
+    /\ UNCHANGED <<rpc, pend, active, lastCommit, snap, deadline, cur, dirty, lost, proc, adm, mode, managed, clientCompat, faults>>
 
 LOpened ==
     /\ pc = "waitOpen" /\ proc = "T" /\ adm = "open"
     /\ pc' = "done"
-    /\ UNCHANGED <<rpc, pend, active, lastCommit, snap, deadline, cur, dirty, lost, proc, adm, mode, managed, sig, faults>>
+    /\ UNCHANGED <<rpc, pend, active, lastCommit, snap, deadline, cur, dirty, lost, proc, adm, mode, managed, sig, clientCompat, faults>>
 
 (* "committed its trial but did not open for calls": the launcher exits.   *)
 LOpenTimeout ==
     /\ pc = "waitOpen"
     /\ pc' = "dead"
-    /\ UNCHANGED <<rpc, pend, active, lastCommit, snap, deadline, cur, dirty, lost, proc, adm, mode, managed, sig, faults>>
+    /\ UNCHANGED <<rpc, pend, active, lastCommit, snap, deadline, cur, dirty, lost, proc, adm, mode, managed, sig, clientCompat, faults>>
 
 LKill ==
     /\ pc = "kill"
     /\ Stop /\ pc' = "stopTerm"
-    /\ UNCHANGED <<rpc, pend, active, lastCommit, snap, deadline, cur, dirty, lost, managed, sig, faults>>
+    /\ UNCHANGED <<rpc, pend, active, lastCommit, snap, deadline, cur, dirty, lost, managed, sig, clientCompat, faults>>
 
 LStopTerm ==
     /\ pc = "stopTerm"
     /\ Stop /\ pc' = "bootout2"
-    /\ UNCHANGED <<rpc, pend, active, lastCommit, snap, deadline, cur, dirty, lost, managed, sig, faults>>
+    /\ UNCHANGED <<rpc, pend, active, lastCommit, snap, deadline, cur, dirty, lost, managed, sig, clientCompat, faults>>
 
 LBootout2 ==
     /\ pc = "bootout2"
     /\ Stop /\ managed' = FALSE
     /\ pc' = IF Fixed("activateBeforeRollback") THEN "activateFrom" ELSE "rollback"
-    /\ UNCHANGED <<rpc, pend, active, lastCommit, snap, deadline, cur, dirty, lost, sig, faults>>
+    /\ UNCHANGED <<rpc, pend, active, lastCommit, snap, deadline, cur, dirty, lost, sig, clientCompat, faults>>
 
 Rollback ==
     /\ pend' = "none" /\ lastCommit' = "rolled_back" /\ snap' = FALSE
@@ -201,18 +205,18 @@ LRollback ==
     /\ pc = "rollback"
     /\ IF pend # "none" THEN Rollback ELSE UNCHANGED journal
     /\ pc' = IF Fixed("activateBeforeRollback") THEN "startFrom" ELSE "activateFrom"
-    /\ UNCHANGED <<rpc, active, deadline, cur, proc, adm, mode, managed, sig, faults>>
+    /\ UNCHANGED <<rpc, active, deadline, cur, proc, adm, mode, managed, sig, clientCompat, faults>>
 
 LActivateFrom ==
     /\ pc = "activateFrom"
     /\ cur' = "F"
     /\ pc' = IF Fixed("activateBeforeRollback") THEN "rollback" ELSE "startFrom"
-    /\ UNCHANGED <<rpc, pend, active, lastCommit, snap, deadline, dirty, lost, proc, adm, mode, managed, sig, faults>>
+    /\ UNCHANGED <<rpc, pend, active, lastCommit, snap, deadline, dirty, lost, proc, adm, mode, managed, sig, clientCompat, faults>>
 
 LStartFrom ==
     /\ pc = "startFrom"
     /\ managed' = TRUE /\ Boot(cur) /\ pc' = "done"
-    /\ UNCHANGED <<rpc, active, deadline, cur, sig, faults>>
+    /\ UNCHANGED <<rpc, active, deadline, cur, sig, clientCompat, faults>>
 
 Launcher ==
     \/ LStage \/ LBegin \/ LStopOld \/ LBootout \/ LSnapshot \/ LActivateTo \/ LStartCand
@@ -229,42 +233,42 @@ Launcher ==
 
 AfterRecovery == IF Fixed("recoverRestarts") THEN "restart" ELSE "done"
 
-RStart ==
+HealerTick ==
+    /\ Fixed("healerTimer")
     /\ pc = "dead" /\ rpc = "idle"
-    /\ rpc' = IF pend # "none" THEN "stop"
-              ELSE IF Fixed("recoverRestarts") /\ ~managed THEN "restart"
-              ELSE "done"
-    /\ UNCHANGED <<pc, pend, active, lastCommit, snap, deadline, cur, dirty, lost, proc, adm, mode, managed, sig, faults>>
+    /\ (pend # "none" \/ (Fixed("recoverRestarts") /\ ~managed))
+    /\ rpc' = IF pend # "none" THEN "stop" ELSE "restart"
+    /\ UNCHANGED <<pc, pend, active, lastCommit, snap, deadline, cur, dirty, lost, proc, adm, mode, managed, sig, clientCompat, faults>>
 
 RStop ==
     /\ rpc = "stop"
     /\ Stop /\ rpc' = "bootout"
-    /\ UNCHANGED <<pc, pend, active, lastCommit, snap, deadline, cur, dirty, lost, managed, sig, faults>>
+    /\ UNCHANGED <<pc, pend, active, lastCommit, snap, deadline, cur, dirty, lost, managed, sig, clientCompat, faults>>
 
 RBootout ==
     /\ rpc = "bootout"
     /\ Stop /\ managed' = FALSE
     /\ rpc' = IF Fixed("activateBeforeRollback") THEN "activate" ELSE "rollback"
-    /\ UNCHANGED <<pc, pend, active, lastCommit, snap, deadline, cur, dirty, lost, sig, faults>>
+    /\ UNCHANGED <<pc, pend, active, lastCommit, snap, deadline, cur, dirty, lost, sig, clientCompat, faults>>
 
 RRollback ==
     /\ rpc = "rollback"
     /\ IF pend # "none" THEN Rollback ELSE UNCHANGED journal
     /\ rpc' = IF Fixed("activateBeforeRollback") THEN AfterRecovery ELSE "activate"
-    /\ UNCHANGED <<pc, active, deadline, cur, proc, adm, mode, managed, sig, faults>>
+    /\ UNCHANGED <<pc, active, deadline, cur, proc, adm, mode, managed, sig, clientCompat, faults>>
 
 RActivate ==
     /\ rpc = "activate"
     /\ cur' = active
     /\ rpc' = IF Fixed("activateBeforeRollback") THEN "rollback" ELSE AfterRecovery
-    /\ UNCHANGED <<pc, pend, active, lastCommit, snap, deadline, dirty, lost, proc, adm, mode, managed, sig, faults>>
+    /\ UNCHANGED <<pc, pend, active, lastCommit, snap, deadline, dirty, lost, proc, adm, mode, managed, sig, clientCompat, faults>>
 
 RRestart ==
     /\ rpc = "restart"
     /\ managed' = TRUE /\ Boot(cur) /\ rpc' = "done"
-    /\ UNCHANGED <<pc, active, deadline, cur, sig, faults>>
+    /\ UNCHANGED <<pc, active, deadline, cur, sig, clientCompat, faults>>
 
-Recovery == RStart \/ RStop \/ RBootout \/ RRollback \/ RActivate \/ RRestart
+Recovery == RStop \/ RBootout \/ RRollback \/ RActivate \/ RRestart
 
 -----------------------------------------------------------------------------
 (* Daemon and environment.                                                  *)
@@ -278,7 +282,7 @@ DSignal ==
     /\ IF proc = "T" /\ mode = "waiting" /\ ~deadline /\ lastCommit = "committed"
        THEN adm' = "open" /\ mode' = "normal"
        ELSE UNCHANGED <<adm, mode>>
-    /\ UNCHANGED <<pc, rpc, pend, active, lastCommit, snap, deadline, cur, dirty, lost, proc, managed, faults>>
+    /\ UNCHANGED <<pc, rpc, pend, active, lastCommit, snap, deadline, cur, dirty, lost, proc, managed, clientCompat, faults>>
 
 (* awaitCommit times out at the deadline.  The original code then leaves   *)
 (* admission closed for the life of the process; commitFromJournal keeps   *)
@@ -286,27 +290,37 @@ DSignal ==
 DTimeout ==
     /\ proc = "T" /\ mode = "waiting" /\ deadline
     /\ mode' = IF Fixed("commitFromJournal") THEN "polling" ELSE "gaveUp"
-    /\ UNCHANGED <<pc, rpc, pend, active, lastCommit, snap, deadline, cur, dirty, lost, proc, adm, managed, sig, faults>>
+    /\ UNCHANGED <<pc, rpc, pend, active, lastCommit, snap, deadline, cur, dirty, lost, proc, adm, managed, sig, clientCompat, faults>>
 
 DPoll ==
     /\ proc = "T" /\ mode = "polling" /\ pend = "none" /\ lastCommit = "committed"
     /\ adm' = "open" /\ mode' = "normal"
-    /\ UNCHANGED <<pc, rpc, pend, active, lastCommit, snap, deadline, cur, dirty, lost, proc, managed, sig, faults>>
+    /\ UNCHANGED <<pc, rpc, pend, active, lastCommit, snap, deadline, cur, dirty, lost, proc, managed, sig, clientCompat, faults>>
 
 DWork ==
     /\ adm = "open" /\ pend # "none" /\ snap /\ ~dirty
     /\ dirty' = TRUE
-    /\ UNCHANGED <<pc, rpc, pend, active, lastCommit, snap, deadline, cur, lost, proc, adm, mode, managed, sig, faults>>
+    /\ UNCHANGED <<pc, rpc, pend, active, lastCommit, snap, deadline, cur, lost, proc, adm, mode, managed, sig, clientCompat, faults>>
 
 Respawn ==
     /\ managed /\ proc = "none"
     /\ Boot(cur)
-    /\ UNCHANGED <<pc, rpc, active, deadline, cur, managed, sig, faults>>
+    /\ UNCHANGED <<pc, rpc, active, deadline, cur, managed, sig, clientCompat, faults>>
 
 Tick ==
     /\ pc # "idle" /\ ~deadline
     /\ deadline' = TRUE
-    /\ UNCHANGED <<pc, rpc, pend, active, lastCommit, snap, cur, dirty, lost, proc, adm, mode, managed, sig, faults>>
+    /\ UNCHANGED <<pc, rpc, pend, active, lastCommit, snap, cur, dirty, lost, proc, adm, mode, managed, sig, clientCompat, faults>>
+
+ClientConnectStale ==
+    /\ pc = "idle" /\ rpc = "idle" /\ pend = "none" /\ proc = "F" /\ clientCompat
+    /\ clientCompat' = FALSE
+    /\ UNCHANGED <<pc, rpc, pend, active, lastCommit, snap, deadline, cur, dirty, lost, proc, adm, mode, managed, sig, faults>>
+
+ClientUpgrade ==
+    /\ ~clientCompat
+    /\ clientCompat' = TRUE
+    /\ UNCHANGED <<pc, rpc, pend, active, lastCommit, snap, deadline, cur, dirty, lost, proc, adm, mode, managed, sig, faults>>
 
 LauncherBusy == pc \notin {"idle", "done", "dead"}
 RecoveryBusy == rpc \notin {"idle", "done"}
@@ -314,29 +328,29 @@ RecoveryBusy == rpc \notin {"idle", "done"}
 LauncherCrash ==
     /\ faults < MaxFaults /\ LauncherBusy
     /\ pc' = "dead" /\ faults' = faults + 1
-    /\ UNCHANGED <<rpc, pend, active, lastCommit, snap, deadline, cur, dirty, lost, proc, adm, mode, managed, sig>>
+    /\ UNCHANGED <<rpc, pend, active, lastCommit, snap, deadline, cur, dirty, lost, proc, adm, mode, managed, sig, clientCompat>>
 
 RecoveryCrash ==
     /\ faults < MaxFaults /\ RecoveryBusy
     /\ rpc' = "idle" /\ faults' = faults + 1
-    /\ UNCHANGED <<pc, pend, active, lastCommit, snap, deadline, cur, dirty, lost, proc, adm, mode, managed, sig>>
+    /\ UNCHANGED <<pc, pend, active, lastCommit, snap, deadline, cur, dirty, lost, proc, adm, mode, managed, sig, clientCompat>>
 
 DaemonCrash ==
     /\ faults < MaxFaults /\ proc # "none"
     /\ Stop /\ faults' = faults + 1
-    /\ UNCHANGED <<pc, rpc, pend, active, lastCommit, snap, deadline, cur, dirty, lost, managed, sig>>
+    /\ UNCHANGED <<pc, rpc, pend, active, lastCommit, snap, deadline, cur, dirty, lost, managed, sig, clientCompat>>
 
 LoseSignal ==
     /\ faults < MaxFaults /\ sig
     /\ sig' = FALSE /\ faults' = faults + 1
-    /\ UNCHANGED <<pc, rpc, pend, active, lastCommit, snap, deadline, cur, dirty, lost, proc, adm, mode, managed>>
+    /\ UNCHANGED <<pc, rpc, pend, active, lastCommit, snap, deadline, cur, dirty, lost, proc, adm, mode, managed, clientCompat>>
 
 Reboot ==
     /\ faults < MaxFaults
     /\ Stop /\ managed' = TRUE /\ sig' = FALSE /\ faults' = faults + 1
     /\ pc' = IF LauncherBusy THEN "dead" ELSE pc
     /\ rpc' = IF RecoveryBusy THEN "idle" ELSE rpc
-    /\ UNCHANGED <<pend, active, lastCommit, snap, deadline, cur, dirty, lost>>
+    /\ UNCHANGED <<pend, active, lastCommit, snap, deadline, cur, dirty, lost, clientCompat>>
 
 Faults == LauncherCrash \/ RecoveryCrash \/ DaemonCrash \/ LoseSignal \/ Reboot
 
@@ -345,15 +359,16 @@ Finished ==
     /\ UNCHANGED vars
 
 Next ==
-    \/ Launcher \/ Recovery
+    \/ Launcher \/ HealerTick \/ Recovery
     \/ DSignal \/ DTimeout \/ DPoll \/ DWork \/ Respawn \/ Tick
+    \/ ClientConnectStale \/ ClientUpgrade
     \/ Faults \/ Finished
 
 Spec ==
     /\ Init /\ [][Next]_vars
-    /\ WF_vars(Launcher) /\ WF_vars(Recovery)
+    /\ WF_vars(Launcher) /\ WF_vars(HealerTick) /\ WF_vars(Recovery)
     /\ WF_vars(DSignal) /\ WF_vars(DTimeout) /\ WF_vars(DPoll)
-    /\ WF_vars(Respawn) /\ WF_vars(Tick)
+    /\ WF_vars(Respawn) /\ WF_vars(Tick) /\ WF_vars(ClientUpgrade)
 
 -----------------------------------------------------------------------------
 TypeOK ==
@@ -361,7 +376,10 @@ TypeOK ==
     /\ active \in {"F", "T"} /\ cur \in {"F", "T"} /\ proc \in {"none", "F", "T"}
     /\ lastCommit \in {"none", "committed", "rolled_back"}
     /\ adm \in {"open", "closed"} /\ mode \in {"normal", "waiting", "polling", "gaveUp"}
+    /\ clientCompat \in BOOLEAN
     /\ (proc = "none" => adm = "closed")
+
+NoStrandedClient == (proc = "T" /\ adm = "open") => clientCompat
 
 (* A rollback never discards work that a daemon accepted after the         *)
 (* snapshot was taken.                                                     *)

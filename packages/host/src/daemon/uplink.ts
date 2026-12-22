@@ -22,6 +22,7 @@ import { answerInlineDecision } from "../inline-decisions.ts";
 import type { HostLayout } from "../layout.ts";
 import { startPolicyDistribution } from "../policy-distribution.ts";
 import type { HostPolicy } from "../policy-host.ts";
+import type { PrPoller } from "../pr-poller.ts";
 import { startProviderReplication } from "../provider-replication.ts";
 import type { ProviderKeys } from "../sandbox-provider-keys.ts";
 import type { ChannelPublisherService, LocalBlobStoreService } from "../session.ts";
@@ -74,6 +75,7 @@ export const startDaemonEdgeUplink = ({
 	policy,
 	providerKeys,
 	publisher,
+	prPoller,
 }: {
 	readonly options: DaemonRuntimeOptions;
 	readonly layout: HostLayout;
@@ -96,6 +98,7 @@ export const startDaemonEdgeUplink = ({
 	readonly policy: HostPolicy;
 	readonly providerKeys: ProviderKeys;
 	readonly publisher: ChannelPublisherService;
+	readonly prPoller?: typeof PrPoller.Service;
 }) =>
 	Effect.gen(function* () {
 		const missionHome = missions.home;
@@ -222,6 +225,21 @@ export const startDaemonEdgeUplink = ({
 				: {}),
 			...(uplinkCfg.resolveHostWebhookCredentials !== undefined
 				? { resolveHostWebhookCredentials: uplinkCfg.resolveHostWebhookCredentials }
+				: {}),
+			...(prPoller !== undefined
+				? {
+						onWebhookEvent: (draft) =>
+							draft.provider === "github"
+								? prPoller
+										.accelerateFromEvent({
+											provider: draft.provider,
+											type: draft.type,
+											externalId: draft.externalId,
+											typed: draft.typed,
+										})
+										.pipe(Effect.asVoid)
+								: Effect.void,
+					}
 				: {}),
 		});
 		const createdUplink = { ...hostUplink, arriving: arrivals.arriving };

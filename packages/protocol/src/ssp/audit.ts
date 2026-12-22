@@ -42,6 +42,7 @@ const LedgerUsageTotals = {
 export const auditContracts = {
 	"audit.export.record": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		directLocalOnly: true,
 		params: args({
 			scope: Schema.Union([
@@ -55,12 +56,14 @@ export const auditContracts = {
 	},
 	"audit.purge": {
 		mutation: true,
+		replay: "unsafe_no_retry",
 		directLocalOnly: true,
 		params: args({ before: IsoDate }),
 		result: stored({ segments: NonNegInt, throughSeq: NonNegInt }),
 	},
 	"audit.query": {
 		mutation: false,
+		replay: "safe",
 		params: args({
 			thread: Schema.optionalKey(ThreadIdString),
 			project: Schema.optionalKey(ProjectIdString),
@@ -102,11 +105,13 @@ export const auditContracts = {
 	},
 	"audit.explain": {
 		mutation: false,
+		replay: "safe",
 		params: args({ seq: NonNegInt }),
 		result: stored({ seq: NonNegInt, explanation: Schema.String }),
 	},
 	"audit.verify": {
 		mutation: false,
+		replay: "safe",
 		params: args({
 			checkpoints: Schema.optionalKey(
 				Schema.Array(
@@ -123,6 +128,7 @@ export const auditContracts = {
 	},
 	"audit.checkpoints": {
 		mutation: false,
+		replay: "safe",
 		params: args({
 			afterSeq: Schema.optionalKey(NonNegInt),
 			limit: Schema.optionalKey(
@@ -142,6 +148,7 @@ export const auditContracts = {
 	},
 	"ledger.query": {
 		mutation: false,
+		replay: "safe",
 		params: args({
 			scope: Schema.Union([
 				args({ kind: Schema.Literal("account") }),
@@ -221,6 +228,7 @@ export const auditContracts = {
 	},
 	"keys.threads": {
 		mutation: false,
+		replay: "safe",
 		params: args({
 			threads: Schema.optionalKey(
 				Schema.Array(

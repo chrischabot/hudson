@@ -131,6 +131,10 @@ export function dialHubSsp(options: HubRelayOptions): SspByteDialer {
 									NOISE_MAX_PLAINTEXT_BYTES,
 									hello.limits.maxRecord - NOISE_TAG_BYTES,
 								);
+								if (limit <= 0) {
+									finish("Hub record limit too small");
+									return;
+								}
 								for (let offset = 0; offset < copy.byteLength; offset += limit) {
 									const record = await Effect.runPromise(
 										active.seal(copy.subarray(offset, offset + limit)),

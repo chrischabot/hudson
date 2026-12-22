@@ -1,4 +1,3 @@
-import { join } from "node:path";
 import { encodeUlidAt } from "@hudson/channels/profiles";
 import {
 	type CatalogueServiceOptions,
@@ -6,11 +5,7 @@ import {
 	runAdmission,
 	webFetchToCatalogueHttp,
 } from "@hudson/inference/catalogue";
-import {
-	computeTokenId,
-	makeProtectedSessionStore,
-	type RedactedProtectedSession,
-} from "@hudson/inference/credstore";
+import { computeTokenId, type RedactedProtectedSession } from "@hudson/inference/credstore";
 import {
 	makeRefreshCoordinator,
 	makeSignOutCoordinator,
@@ -66,6 +61,7 @@ import { makeHostUtilities } from "./host-utilities.ts";
 import type { HostIdentityRecord } from "./identity.ts";
 import { makePlanCapacity } from "./inference-capacity.ts";
 import { makeHostCustody } from "./inference-custody.ts";
+import { openHostInferenceSessionStore } from "./inference-keychain.ts";
 import { makeInferenceTransfer, type TransferUplink } from "./inference-transfer.ts";
 import { type HostStoreWorkerService, kvPrefixBounds } from "./store.ts";
 import { utilityModel } from "./thread-title.ts";
@@ -112,6 +108,7 @@ interface HostInferenceOptions {
 	catalogueCredential?: CatalogueServiceOptions["credential"];
 	accountId?: string;
 	uplink?: TransferUplink;
+	sessionBackend?: "private-files" | "keychain";
 }
 
 const PROFILE_PREFIX = "inference_profile:";
@@ -169,12 +166,12 @@ export function openHostInference(
 ) {
 	return Effect.gen(function* () {
 		const { hostId } = identity;
-		const sessionStore = yield* makeProtectedSessionStore({
-			mode: "private-files",
-			directory: join(home, "inference", "sessions"),
-			stopAt: home,
-			useProcessLock: false,
-		});
+		const sessionStore = yield* openHostInferenceSessionStore(
+			store,
+			home,
+			hostId,
+			options.sessionBackend,
+		);
 		const custody = yield* makeHostCustody({
 			db: store.sqlExecutor,
 			hostId,

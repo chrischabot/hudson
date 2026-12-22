@@ -24,10 +24,42 @@ export function stepRetryPhase(
 	return Effect.gen(function* () {
 		const { deps } = ctx;
 		const { task, checkpoint } = input;
-		const wakeNowMs = yield* Clock.currentTimeMillis;
+		let wakeNowMs = yield* Clock.currentTimeMillis;
+
+		if (checkpoint.inferenceHold !== undefined && deps.provider.waitForHold) {
+			const hold = yield* deps.provider.waitForHold({ reason: checkpoint.inferenceHold });
+			wakeNowMs = yield* Clock.currentTimeMillis;
+			if (hold.held) {
+				const keepSleeping: TurnRetryCheckpoint = {
+					...checkpoint,
+					untilMs: wakeNowMs + 5_000,
+				};
+				yield* deps.journal
+					.commitBatch(
+						[
+							{
+								_tag: "TransitionTask",
+								taskId: task.id,
+								status: "sleeping",
+								phase: "retry",
+								wakeAtMs: keepSleeping.untilMs,
+								wakeKey: null,
+								checkpointJson: JSON.stringify(keepSleeping),
+								updatedMs: wakeNowMs,
+							},
+						],
+						() => undefined,
+					)
+					.pipe(Effect.mapError(mapJournalError));
+				return undefined;
+			}
+		}
+
 		const nextPrepare: TurnPrepareCheckpoint = {
 			phase: "prepare",
-			attempt: checkpoint.attempt + (checkpoint.admissionHold ? 0 : 1),
+			attempt:
+				checkpoint.attempt +
+				(checkpoint.admissionHold || checkpoint.inferenceHold !== undefined ? 0 : 1),
 			...(checkpoint.compacted === true ? { compacted: true } : {}),
 			...(checkpoint.overflow === true ? { overflow: true } : {}),
 		};

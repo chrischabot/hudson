@@ -1,6 +1,5 @@
 import { computeDraftConflictSignature, makeSyntheticThreadKey } from "@hudson/client";
 import type { ComposerWhenBusy } from "@hudson/elements";
-import type { SspMethodName } from "@hudson/protocol/ssp";
 import { mintUuidv7Sync } from "@hudson/shared/identity";
 import {
 	buildContinuePacket,
@@ -49,6 +48,32 @@ export function createControllerThreadActions(runtime: ShellControllerRuntime) {
 	} = runtime;
 	const manage = createThreadManage(runtime);
 	const submitLock = Semaphore.makeUnsafe(1);
+	const ensureThread = (id: string, hostId: string, title: string) => {
+		if (state.workspace.threads[id] !== undefined) return;
+		state.workspace = {
+			...state.workspace,
+			threads: {
+				...state.workspace.threads,
+				[id]: createThreadViewData({
+					threadId: id,
+					hostId,
+					title,
+					rows: [],
+					composerWhenBusy: whenBusyFor(state.workspace.settings),
+				}),
+			},
+		};
+		notify();
+	};
+	const patchThread = (id: string, fn: (t: ThreadViewData) => ThreadViewData) => {
+		const cur = state.workspace.threads[id];
+		if (!cur) return;
+		state.workspace = {
+			...state.workspace,
+			threads: { ...state.workspace.threads, [id]: fn(cur) },
+		};
+		notify();
+	};
 
 	const submitComposer = (threadId: string, whenBusy: ComposerWhenBusy) =>
 		Effect.gen(function* () {
@@ -95,7 +120,13 @@ export function createControllerThreadActions(runtime: ShellControllerRuntime) {
 					attachments,
 					speed: thread?.composerSpeed,
 				});
-				const { commit } = yield* persistence.withTransaction(
+				const foregroundToken = {
+					windowId: options.windowId ?? "win-1",
+					routeHref: state.historySnap.current.parsed.pathname,
+					draftRevision: draftRev,
+				};
+				yield* receipts.setForeground(foregroundToken);
+				const { commit, tracked } = yield* persistence.withTransaction(
 					Effect.gen(function* () {
 						const first = yield* receipts.submitFirstThreadDraft({
 							clientIntentId: nextIntentId("first-thread"),
@@ -105,11 +136,7 @@ export function createControllerThreadActions(runtime: ShellControllerRuntime) {
 							draftRevision: draftRev,
 							expectedConflictSignature: conflictSig,
 							payload: createPayload,
-							foreground: {
-								windowId: options.windowId ?? "win-1",
-								routeHref: state.historySnap.current.parsed.pathname,
-								draftRevision: draftRev,
-							},
+							foreground: foregroundToken,
 						});
 						yield* receipts.submitDurableIntent({
 							clientIntentId: nextIntentId("first-thread-submit"),
@@ -123,69 +150,39 @@ export function createControllerThreadActions(runtime: ShellControllerRuntime) {
 						return first;
 					}),
 				);
-				const currentNew =
-					state.workspace.threads._new_ ??
-					createThreadViewData({
-						threadId: "_new_",
-						hostId,
-						title: "Start a new thread",
-						rows: [],
-						composerWhenBusy: whenBusyFor(state.workspace.settings),
-					});
-				state.workspace = {
-					...state.workspace,
-					threads: {
-						...state.workspace.threads,
-						_new_: {
-							...currentNew,
-							composerDraft: "",
-							composerAttachments: [],
-							composerSpeed: undefined,
-							lastReceipt: commit.receipt,
-							lastReceiptStatus: commit.receipt.status,
-							lastActionError: undefined,
-						},
-					},
-				};
-				notify();
+				ensureThread("_new_", hostId, "Start a new thread");
+				patchThread("_new_", (cur) => ({
+					...cur,
+					composerDraft: "",
+					composerAttachments: [],
+					composerSpeed: undefined,
+					lastReceipt: commit.receipt,
+					lastReceiptStatus: commit.receipt.status,
+					lastActionError: undefined,
+				}));
 				yield* flushOutbox;
+				const outcome = yield* runtime
+					.getController()
+					.resolveFirstThreadOutcome(tracked, commit.requestId, commit.receipt.targetKey);
+				if (outcome?.action === "navigate")
+					ensureThread(outcome.createdId, hostId, text.slice(0, 80));
 				return commit;
 			}
 			const confirmedObjective = options.confirmObjective?.(threadId, text);
 			if (confirmedObjective === null) return null;
-			const sent = state.workspace.threads[threadId];
-			if (sent !== undefined) {
-				state.workspace = {
-					...state.workspace,
-					threads: {
-						...state.workspace.threads,
-						[threadId]: {
-							...sent,
-							composerDraft: "",
-							composerAttachments: [],
-							composerSpeed: undefined,
-						},
-					},
-				};
-				notify();
-			}
-			const restoreDraft = Effect.sync(() => {
-				const cur = state.workspace.threads[threadId];
-				if (cur === undefined) return;
-				const typed = cur.composerDraft.trim();
-				state.workspace = {
-					...state.workspace,
-					threads: {
-						...state.workspace.threads,
-						[threadId]: {
-							...cur,
-							composerDraft: typed ? `${text}\n${cur.composerDraft}` : text,
-							composerAttachments: [...attachments, ...cur.composerAttachments],
-						},
-					},
-				};
-				notify();
-			});
+			patchThread(threadId, (t) => ({
+				...t,
+				composerDraft: "",
+				composerAttachments: [],
+				composerSpeed: undefined,
+			}));
+			const restoreDraft = Effect.sync(() =>
+				patchThread(threadId, (cur) => ({
+					...cur,
+					composerDraft: cur.composerDraft.trim() ? `${text}\n${cur.composerDraft}` : text,
+					composerAttachments: [...attachments, ...cur.composerAttachments],
+				})),
+			);
 			const decision = options.captureDecision?.(threadId, text);
 			const attempt = decision && options.onDecisionSave ? mintUuidv7Sync() : undefined;
 			if (attempt) options.onDecisionSave?.(attempt, undefined);
@@ -222,44 +219,31 @@ export function createControllerThreadActions(runtime: ShellControllerRuntime) {
 				),
 			);
 			if (attempt) options.onDecisionSave?.(attempt, commit.requestId);
+			const makeQueuedItem = () => ({
+				requestId: commit.requestId,
+				mode: whenBusy,
+				text,
+				attachments: [...attachments],
+				author: { kind: "owner" as const, deviceId: options.windowId ?? "local" },
+				status: "queued" as const,
+				at: state.workspace.nowMs,
+			});
+			const appendQueued = (cur: ThreadViewData, q: ReturnType<typeof makeQueuedItem>) => [
+				...cur.composerQueuedInputs.filter((item) => item.requestId !== q.requestId),
+				q,
+			];
 			const wasRunning = state.workspace.threads[threadId]?.running === true;
-			const queuedItem =
-				!decision && wasRunning
-					? {
-							requestId: commit.requestId,
-							mode: whenBusy,
-							text,
-							attachments: [...attachments],
-							author: { kind: "owner" as const, deviceId: options.windowId ?? "local" },
-							status: "queued" as const,
-							at: state.workspace.nowMs,
-						}
-					: undefined;
+			const queuedItem = !decision && wasRunning ? makeQueuedItem() : undefined;
 			if (state.workspace.threads[threadId] !== undefined) {
-				const cur = state.workspace.threads[threadId];
-				state.workspace = {
-					...state.workspace,
-					threads: {
-						...state.workspace.threads,
-						[threadId]: {
-							...cur,
-							...(queuedItem !== undefined
-								? {
-										composerQueuedInputs: [
-											...cur.composerQueuedInputs.filter(
-												(item) => item.requestId !== queuedItem.requestId,
-											),
-											queuedItem,
-										],
-									}
-								: {}),
-							lastReceipt: commit.receipt,
-							lastReceiptStatus: commit.receipt.status,
-							lastActionError: undefined,
-						},
-					},
-				};
-				notify();
+				patchThread(threadId, (cur) => ({
+					...cur,
+					...(queuedItem !== undefined
+						? { composerQueuedInputs: appendQueued(cur, queuedItem) }
+						: {}),
+					lastReceipt: commit.receipt,
+					lastReceiptStatus: commit.receipt.status,
+					lastActionError: undefined,
+				}));
 				yield* runtime.refreshUiReceipts();
 			}
 			yield* saveComposerDraft(threadId, state.workspace.threads[threadId]?.composerDraft ?? "");
@@ -275,29 +259,10 @@ export function createControllerThreadActions(runtime: ShellControllerRuntime) {
 					(rec) => rec.requestId === commit.requestId && rec.status === "queued",
 				);
 				if (stillQueued) {
-					const cur = state.workspace.threads[threadId];
-					state.workspace = {
-						...state.workspace,
-						threads: {
-							...state.workspace.threads,
-							[threadId]: {
-								...cur,
-								composerQueuedInputs: [
-									...cur.composerQueuedInputs.filter((item) => item.requestId !== commit.requestId),
-									{
-										requestId: commit.requestId,
-										mode: whenBusy,
-										text,
-										attachments: [...attachments],
-										author: { kind: "owner" as const, deviceId: options.windowId ?? "local" },
-										status: "queued" as const,
-										at: state.workspace.nowMs,
-									},
-								],
-							},
-						},
-					};
-					notify();
+					patchThread(threadId, (cur) => ({
+						...cur,
+						composerQueuedInputs: appendQueued(cur, makeQueuedItem()),
+					}));
 				}
 			}
 			return commit;
@@ -315,21 +280,11 @@ export function createControllerThreadActions(runtime: ShellControllerRuntime) {
 					: snap.windowEndEntryId + 1;
 			const range = { startEntryId: start, endEntryId: start + size - 1 };
 			const loaded = yield* Effect.exit(fetchThreadPage(snap.hostId, threadId, range));
-			const thread = state.workspace.threads[threadId];
 			if (Exit.isFailure(loaded)) {
-				if (thread !== undefined) {
-					state.workspace = {
-						...state.workspace,
-						threads: {
-							...state.workspace.threads,
-							[threadId]: {
-								...thread,
-								lastActionError: "The host could not load this part of the thread.",
-							},
-						},
-					};
-					notify();
-				}
+				patchThread(threadId, (t) => ({
+					...t,
+					lastActionError: "The host could not load this part of the thread.",
+				}));
 				return;
 			}
 			const next = yield* projection.setWindow(range.startEntryId, range.endEntryId);
@@ -355,15 +310,8 @@ export function createControllerThreadActions(runtime: ShellControllerRuntime) {
 			}
 			const thread = state.workspace.threads[threadId];
 			if (thread === undefined) return null;
-			const setThread = (patch: Partial<ThreadViewData>) => {
-				const current = state.workspace.threads[threadId];
-				if (current === undefined) return;
-				state.workspace = {
-					...state.workspace,
-					threads: { ...state.workspace.threads, [threadId]: { ...current, ...patch } },
-				};
-				notify();
-			};
+			const setThread = (patch: Partial<ThreadViewData>) =>
+				patchThread(threadId, (current) => ({ ...current, ...patch }));
 			const hostId = normalizeSspDigestId("host_", thread.hostId);
 			const sspThreadId = normalizeSspUlidId("thr_", thread.threadId);
 			const run = threadRuns.get(threadId) ?? { user: 0, end: 0, failedEnd: 0 };
@@ -404,15 +352,22 @@ export function createControllerThreadActions(runtime: ShellControllerRuntime) {
 				});
 				return null;
 			}
-			const packet: Effect.Effect<
-				{ readonly method: SspMethodName; readonly params: unknown },
-				unknown
+			const basePkt = {
+				hostId,
+				threadId: sspThreadId,
+				...(conversationId !== undefined ? { conversationId } : {}),
+			};
+			const pktEff: Effect.Effect<
+				{
+					readonly method: Parameters<typeof decodeStrictSspParams>[0];
+					readonly params: unknown;
+				},
+				unknown,
+				never
 			> =
 				action === "regenerate"
 					? buildRegeneratePacket({
-							hostId,
-							threadId: sspThreadId,
-							...(conversationId !== undefined ? { conversationId } : {}),
+							...basePkt,
 							targetOpenerEntryId: entryId,
 							turnOpenedByInput: true,
 							turnSettled: !thread.running,
@@ -421,9 +376,7 @@ export function createControllerThreadActions(runtime: ShellControllerRuntime) {
 						})
 					: action === "rewind"
 						? buildRewindPacket({
-								hostId,
-								threadId: sspThreadId,
-								...(conversationId !== undefined ? { conversationId } : {}),
+								...basePkt,
 								entryId,
 								checkpointMode: actionOptions?.restoreFiles
 									? "workspace_and_conversation"
@@ -436,35 +389,30 @@ export function createControllerThreadActions(runtime: ShellControllerRuntime) {
 							})
 						: action === "fork"
 							? buildForkPacket({
-									hostId,
-									threadId: sspThreadId,
+									...basePkt,
 									entryId,
 									title: forkTitle,
 									workspace: "shared",
 								})
 							: action === "interrupt"
 								? buildInterruptPacket({
-										hostId,
-										threadId: sspThreadId,
+										...basePkt,
 										runId: run.user,
 										queuePolicy: "keep",
 									})
 								: buildContinuePacket({
-										hostId,
-										threadId: sspThreadId,
+										...basePkt,
 										lastFailedRunId: String(run.failedEnd || run.end),
 										stopReason: "recoverable_failure",
 										threadRunning: thread.running,
 										isNewestRun: true,
 									});
 			const builtExit = yield* Effect.exit(
-				packet.pipe(
-					Effect.flatMap((pkt) =>
-						Effect.map(decodeStrictSspParams(pkt.method, pkt.params), (params) => ({
-							method: pkt.method,
-							params,
-						})),
-					),
+				Effect.flatMap(pktEff, (pkt) =>
+					Effect.map(decodeStrictSspParams(pkt.method, pkt.params), (params) => ({
+						method: pkt.method,
+						params,
+					})),
 				),
 			);
 			if (Exit.isFailure(builtExit)) {
@@ -484,12 +432,18 @@ export function createControllerThreadActions(runtime: ShellControllerRuntime) {
 				targetKey: `${built.method}:${threadId}`,
 				payload: built.params,
 			});
-			setThread({
-				pendingAction: undefined,
-				lastReceipt: commit.receipt,
-				lastReceiptStatus: commit.receipt.status,
-				lastActionError: undefined,
-			});
+			const setReceipt = (
+				r: typeof commit.receipt,
+				lastActionError: string | undefined,
+				extra?: Partial<ThreadViewData>,
+			) =>
+				setThread({
+					lastReceipt: r,
+					lastReceiptStatus: r.status,
+					lastActionError,
+					...extra,
+				});
+			setReceipt(commit.receipt, undefined, { pendingAction: undefined });
 			yield* flushOutbox;
 			const settledReceipt = yield* persistence.getUiReceipt(
 				scope,
@@ -499,31 +453,37 @@ export function createControllerThreadActions(runtime: ShellControllerRuntime) {
 			);
 			if (settledReceipt !== null) {
 				let detail: Record<string, unknown> = {};
-				if (settledReceipt.detailJson) {
-					try {
-						const parsed = JSON.parse(settledReceipt.detailJson) as unknown;
-						if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
-							detail = parsed as Record<string, unknown>;
-						}
-					} catch {}
-				}
+				try {
+					const parsed = settledReceipt.detailJson
+						? (JSON.parse(settledReceipt.detailJson) as unknown)
+						: null;
+					if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+						detail = parsed as Record<string, unknown>;
+					}
+				} catch {}
 				if (settledReceipt.status === "rejected") {
-					setThread({
-						lastReceipt: settledReceipt,
-						lastReceiptStatus: settledReceipt.status,
-						lastActionError:
-							typeof detail.reason === "string" ? detail.reason : "Action was refused by host.",
-					});
+					setReceipt(
+						settledReceipt,
+						typeof detail.reason === "string" ? detail.reason : "Action was refused by host.",
+					);
 				} else if (settledReceipt.status === "applied") {
-					setThread({
-						lastReceipt: settledReceipt,
-						lastReceiptStatus: settledReceipt.status,
-						lastActionError: undefined,
-						...(typeof detail.conversationId === "number"
+					setReceipt(
+						settledReceipt,
+						undefined,
+						typeof detail.conversationId === "number"
 							? { conversationId: String(detail.conversationId) }
-							: {}),
-					});
+							: undefined,
+					);
 					const ctrl = runtime.getController();
+					const reloadEntries = (targetId: string) =>
+						Effect.gen(function* () {
+							const entries = yield* Effect.exit(
+								fetchThreadPage(hostId, targetId, { startEntryId: 1, endEntryId: 200 }),
+							);
+							if (Exit.isSuccess(entries) && entries.value.length > 0) {
+								yield* ctrl.ingestThreadEntries(targetId, entries.value);
+							}
+						});
 					if (
 						(action === "rewind" && actionOptions?.continueFromHere !== true) ||
 						action === "regenerate"
@@ -547,48 +507,23 @@ export function createControllerThreadActions(runtime: ShellControllerRuntime) {
 							}
 							threadRuns.set(threadId, { user: lastUser, end: lastUser, failedEnd: 0 });
 						}
-						if (action === "rewind" && typeof detail.text === "string" && detail.text.length > 0) {
-							const latest = state.workspace.threads[threadId];
-							if (latest !== undefined && latest.composerDraft.length === 0) {
-								setThread({ composerDraft: detail.text });
-							}
+						if (
+							action === "rewind" &&
+							typeof detail.text === "string" &&
+							detail.text.length > 0 &&
+							state.workspace.threads[threadId]?.composerDraft.length === 0
+						) {
+							setThread({ composerDraft: detail.text });
 						}
-						if (action === "regenerate") {
-							const reloaded = yield* Effect.exit(
-								fetchThreadPage(hostId, threadId, { startEntryId: 1, endEntryId: 200 }),
-							);
-							if (Exit.isSuccess(reloaded) && reloaded.value.length > 0) {
-								yield* ctrl.ingestThreadEntries(threadId, reloaded.value);
-							}
-						}
+						if (action === "regenerate") yield* reloadEntries(threadId);
 					} else if (
 						action === "fork" &&
 						typeof detail.thread === "string" &&
 						detail.thread.length > 0
 					) {
 						const forkedId = detail.thread;
-						if (state.workspace.threads[forkedId] === undefined) {
-							state.workspace = {
-								...state.workspace,
-								threads: {
-									...state.workspace.threads,
-									[forkedId]: createThreadViewData({
-										threadId: forkedId,
-										hostId: thread.hostId,
-										title: forkTitle,
-										rows: [],
-										composerWhenBusy: whenBusyFor(state.workspace.settings),
-									}),
-								},
-							};
-							notify();
-						}
-						const forkedEntries = yield* Effect.exit(
-							fetchThreadPage(hostId, forkedId, { startEntryId: 1, endEntryId: 200 }),
-						);
-						if (Exit.isSuccess(forkedEntries) && forkedEntries.value.length > 0) {
-							yield* ctrl.ingestThreadEntries(forkedId, forkedEntries.value);
-						}
+						ensureThread(forkedId, thread.hostId, forkTitle);
+						yield* reloadEntries(forkedId);
 						yield* ctrl.navigate(`/t/${forkedId}`);
 					}
 				}
@@ -602,14 +537,7 @@ export function createControllerThreadActions(runtime: ShellControllerRuntime) {
 			const pending = thread?.pendingAction;
 			if (thread === undefined || pending === undefined) return null;
 			if (!confirmed) {
-				state.workspace = {
-					...state.workspace,
-					threads: {
-						...state.workspace.threads,
-						[threadId]: { ...thread, pendingAction: undefined },
-					},
-				};
-				notify();
+				patchThread(threadId, (t) => ({ ...t, pendingAction: undefined }));
 				return null;
 			}
 			return yield* runThreadAction(threadId, pending.kind, {
@@ -623,37 +551,25 @@ export function createControllerThreadActions(runtime: ShellControllerRuntime) {
 		Effect.gen(function* () {
 			const thread = state.workspace.threads[threadId];
 			if (thread === undefined) return;
-			const ctrl = runtime.getController();
 			switch (action.kind) {
-				case "copy": {
-					yield* Effect.tryPromise(() =>
-						globalThis.navigator?.clipboard
-							? globalThis.navigator.clipboard.writeText(action.text)
-							: Promise.resolve(),
-					).pipe(Effect.ignore);
-					yield* toaster.add({
-						id: `copy:${action.rowKey}:${++state.actionSeq}`,
-						title: "Copied answer",
-						type: "default",
-						timeout: 2500,
-						priority: "low",
-					});
-					return;
-				}
+				case "copy":
 				case "copy-code": {
-					const copied = yield* Effect.tryPromise(() =>
-						globalThis.navigator?.clipboard
-							? globalThis.navigator.clipboard.writeText(action.code)
-							: Promise.reject(new Error("Clipboard unavailable")),
+					const isCopy = action.kind === "copy";
+					const copied = yield* Effect.tryPromise(
+						() =>
+							globalThis.navigator?.clipboard?.writeText(isCopy ? action.text : action.code) ??
+							Promise.reject(),
 					).pipe(
 						Effect.as(true),
-						Effect.orElseSucceed(() => false),
+						Effect.orElseSucceed(() => isCopy),
 					);
 					yield* toaster.add({
-						id: `copy-code:${++state.actionSeq}`,
-						title: copied ? "Copied code" : "Couldn't copy code",
-						...(copied ? {} : { description: "The browser blocked clipboard access." }),
-						type: copied ? "default" : "error",
+						id: isCopy
+							? `copy:${action.rowKey}:${++state.actionSeq}`
+							: `copy-code:${++state.actionSeq}`,
+						title: isCopy ? "Copied answer" : copied ? "Copied code" : "Couldn't copy code",
+						...(!isCopy && !copied ? { description: "The browser blocked clipboard access." } : {}),
+						type: isCopy || copied ? "default" : "error",
 						timeout: 2500,
 						priority: "low",
 					});
@@ -665,17 +581,17 @@ export function createControllerThreadActions(runtime: ShellControllerRuntime) {
 				case "continue":
 					yield* runThreadAction(threadId, action.kind, { rowKey: action.rowKey });
 					return;
-				case "retry": {
-					const row = thread.rows.find((item) => item.key === action.rowKey);
-					if (row?.kind !== "user" || row.text.trim().length === 0) return;
-					ctrl.updateWorkspace((prev) => {
-						const current = prev.threads[threadId];
-						if (current === undefined) return prev;
-						return {
-							...prev,
-							threads: { ...prev.threads, [threadId]: { ...current, composerDraft: row.text } },
-						};
-					});
+				case "retry":
+				case "suggested-reply": {
+					const draft =
+						action.kind === "retry"
+							? (() => {
+									const row = thread.rows.find((item) => item.key === action.rowKey);
+									return row?.kind === "user" ? row.text : "";
+								})()
+							: action.reply;
+					if (draft.trim().length === 0) return;
+					patchThread(threadId, (t) => ({ ...t, composerDraft: draft }));
 					yield* submitComposer(threadId, "steer");
 					return;
 				}
@@ -696,39 +612,14 @@ export function createControllerThreadActions(runtime: ShellControllerRuntime) {
 						(item) => item.kind === "notice" && item.checkpointId === action.checkpointId,
 					);
 					if (idx < 0) return;
-					let entryId: number | undefined;
-					for (let i = idx; i >= 0; i -= 1) {
-						const candidate = thread.rows[i];
-						if (candidate?.kind === "user" && candidate.entryId !== undefined) {
-							entryId = candidate.entryId;
-							break;
-						}
-					}
-					if (entryId === undefined) {
-						const row = thread.rows[idx];
-						entryId = row !== undefined ? extractRowEntryId(row) : undefined;
-					}
+					const userRow = thread.rows
+						.slice(0, idx + 1)
+						.findLast((c) => c.kind === "user" && c.entryId !== undefined);
+					const row = thread.rows[idx];
+					const entryId =
+						userRow?.kind === "user" ? userRow.entryId : row ? extractRowEntryId(row) : undefined;
 					if (entryId === undefined) return;
-					yield* runThreadAction(threadId, "rewind", {
-						entryId,
-						restoreFiles: true,
-					});
-					return;
-				}
-				case "suggested-reply": {
-					if (action.reply.trim().length === 0) return;
-					ctrl.updateWorkspace((prev) => {
-						const current = prev.threads[threadId];
-						if (current === undefined) return prev;
-						return {
-							...prev,
-							threads: {
-								...prev.threads,
-								[threadId]: { ...current, composerDraft: action.reply },
-							},
-						};
-					});
-					yield* submitComposer(threadId, "steer");
+					yield* runThreadAction(threadId, "rewind", { entryId, restoreFiles: true });
 					return;
 				}
 			}

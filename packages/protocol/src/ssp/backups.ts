@@ -18,6 +18,7 @@ import { blobPartCount, type SspMethodContract } from "./primitives.ts";
 export const backupsContracts = {
 	"blob.get": {
 		mutation: false,
+		replay: "safe",
 		params: args({
 			hash: Sha256Hex,
 			offset: Schema.optionalKey(NonNegInt),
@@ -52,6 +53,7 @@ export const backupsContracts = {
 	},
 	"blob.put.begin": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			hash: Sha256Hex,
 			size: NonNegInt,
@@ -64,12 +66,19 @@ export const backupsContracts = {
 	},
 	"blob.put.part": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ hash: Sha256Hex, offset: NonNegInt }),
 		result: stored({}),
 	},
-	"blob.put.end": { mutation: true, params: args({ hash: Sha256Hex }), result: stored({}) },
+	"blob.put.end": {
+		mutation: true,
+		replay: "idempotent_receipt",
+		params: args({ hash: Sha256Hex }),
+		result: stored({}),
+	},
 	"thread.export": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		directLocalOnly: true,
 		params: args({
 			threadId: ThreadIdString,
@@ -84,6 +93,7 @@ export const backupsContracts = {
 	},
 	"thread.import": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		directLocalOnly: true,
 		params: Schema.Union([
 			args({
@@ -100,6 +110,7 @@ export const backupsContracts = {
 	},
 	"account.erase": {
 		mutation: true,
+		replay: "unsafe_no_retry",
 		directLocalOnly: true,
 		params: args({ accountId: AccountIdString, confirm: Schema.Literal(true) }),
 		result: stored({
@@ -112,6 +123,7 @@ export const backupsContracts = {
 	},
 	"host.trash.purge": {
 		mutation: true,
+		replay: "unsafe_no_retry",
 		directLocalOnly: true,
 		params: args({}),
 		result: stored({
@@ -125,6 +137,7 @@ export const backupsContracts = {
 	},
 	"recovery.snapshot.read": {
 		mutation: false,
+		replay: "safe",
 		params: args({
 			threadId: ThreadIdString,
 			epoch: IntAboveZero,
@@ -141,6 +154,7 @@ export const backupsContracts = {
 	},
 	"thread.export.file": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ threadId: ThreadIdString, format: Schema.Literals(["archive", "jsonl"]) }),
 		result: stored({
 			hash: Sha256Hex,

@@ -4,10 +4,11 @@ import { makeAccountHandlers } from "./account.ts";
 import { makeAgentHandlers } from "./agents.ts";
 import { makeAuditHandlers } from "./audit.ts";
 import { makeBlobHandlers } from "./blob.ts";
+import { makeBriefHandlers } from "./brief.ts";
 import { makeCapabilityHandlers } from "./capability.ts";
 import { makeChannelsHandlers } from "./channels.ts";
 import { makeCommerceHandlers } from "./commerce.ts";
-import { ownerOnly, type SspDeps, type SspHandler } from "./context.ts";
+import { ownerOnly, type SspDeps, type SspHandler, SspStoreContext } from "./context.ts";
 import { makeContinuityHandlers } from "./continuity.ts";
 import { makeControlHandlers } from "./control.ts";
 import { makeCoverageHandlers } from "./coverage.ts";
@@ -18,18 +19,34 @@ import { makeDiagnosticsHandlers, observeSspHandlers } from "./diagnostics.ts";
 import { makeDocumentHandlers } from "./document.ts";
 import { makeEnvironmentsHandlers } from "./environments.ts";
 import { makeEventsHandlers } from "./events.ts";
+import { makeExternalShareHandlers } from "./external-share.ts";
 import { makeHarnessHandlers } from "./harness.ts";
 import { makeHostHandlers } from "./host.ts";
+import { makeHostHistoryHandlers } from "./host-history.ts";
 import { makeInboxHandlers } from "./inbox.ts";
 import { makeInferenceHandlers } from "./inference.ts";
 import { makeInstructionHandlers } from "./instruction.ts";
 import { makeInteractionHandlers } from "./interaction.ts";
 import { makeMcpHandlers } from "./mcp.ts";
+import { makeMediaHandlers } from "./media.ts";
+import {
+	authorizeMemberSspCall,
+	seedDirectThreadMemberAcl,
+	wrapMemberDirectoryPageHandler,
+	wrapMemberInteractionListHandler,
+	wrapMemberSspHandler,
+	wrapMemberThreadListHandler,
+	wrapMemberThreadSearchHandler,
+} from "./member-acl.ts";
 import { makeMembershipHandlers } from "./membership.ts";
 import { makeModelPolicyHandlers } from "./model-policy.ts";
+import { makeOnboardingHandlers } from "./onboarding.ts";
+import { makePagesHandlers } from "./pages.ts";
 import { makePaymentsHandlers } from "./payments.ts";
 import { makePolicyHandlers } from "./policy.ts";
+import { makePrDashboardHandlers } from "./pr-dashboard.ts";
 import { makeProjectHandlers } from "./project.ts";
+import { makeProposalHandlers } from "./proposal.ts";
 import { makePushHandlers } from "./push.ts";
 import { makeRecoveryHandlers } from "./recovery.ts";
 import { makeRefusalHandlers } from "./refusals.ts";
@@ -39,13 +56,19 @@ import { makeRoomHandlers } from "./room.ts";
 import { makeRtcHandlers } from "./rtc.ts";
 import { makeSettingsHandlers } from "./settings.ts";
 import { makeSharedHandlers } from "./shared.ts";
+import { makeSimulatorHandlers } from "./simulator.ts";
 import { makeSpacesHandlers } from "./spaces.ts";
 import { makeSpeechHandlers } from "./speech.ts";
 import { makeSshHandlers } from "./ssh.ts";
 import { makeStudioHandlers } from "./studio.ts";
+import { makeTeamSharingHandlers } from "./team-sharing.ts";
 import { makeTerminalHandlers } from "./terminal.ts";
 import { makeThreadHandlers } from "./thread.ts";
+import { makeThreadDiffHandlers } from "./thread-diff.ts";
+import { makeThreadForkHandlers } from "./thread-fork.ts";
 import { makeThreadLifecycleHandlers } from "./thread-lifecycle.ts";
+import { makeThreadPlacementHandlers } from "./thread-placement.ts";
+import { makeThreadTurnsHandlers } from "./thread-turns.ts";
 import { makeToolsSettingsHandlers } from "./tools-settings.ts";
 import { makeWorkspaceHandlers } from "./workspace.ts";
 
@@ -127,56 +150,116 @@ const redactThreadGetResult = (result: unknown): unknown => {
 
 const enforceSspOwnership = (
 	handlers: ReadonlyMap<string, SspHandler>,
-	localHostId: string,
-): ReadonlyMap<string, SspHandler> =>
-	new Map(
+	deps: SspDeps,
+): ReadonlyMap<string, SspHandler> => {
+	const localHostId = deps.identity.hostId;
+	return new Map(
 		[...handlers].map(([method, handler]) => {
 			if (!MEMBER_ALLOWED_SSP_METHODS.has(method)) return [method, ownerOnly(handler)];
 			if (method === "thread.create") {
-				const ownerGuarded = ownerOnly(handler);
+				const seeded = (call: Parameters<SspHandler>[0]) =>
+					handler(call).pipe(
+						Effect.flatMap((result) => seedDirectThreadMemberAcl(deps, result, call.req)),
+					);
+				const ownerSeeded = ownerOnly(seeded);
 				return [
 					method,
 					(call) =>
 						requiresOwnerForThreadCreate(call.params, localHostId)
-							? ownerGuarded(call)
-							: handler(call),
+							? ownerSeeded(call)
+							: seeded(call),
 				];
 			}
 			if (method === "blob.get") {
 				const ownerGuarded = ownerOnly(handler);
+				const memberGuarded = wrapMemberSspHandler(deps, "blob.get", handler);
 				return [
 					method,
-					(call) => (requiresOwnerForBlobGet(call.params) ? ownerGuarded(call) : handler(call)),
+					(call) =>
+						requiresOwnerForBlobGet(call.params) ? ownerGuarded(call) : memberGuarded(call),
+				];
+			}
+			if (method === "workspace.read") {
+				return [method, wrapMemberSspHandler(deps, "workspace.read", handler)];
+			}
+			if (method === "workspace.search") {
+				return [method, wrapMemberSspHandler(deps, "workspace.read", handler)];
+			}
+			if (method === "thread.submit") {
+				const memberGuarded = wrapMemberSspHandler(deps, "thread.submit", handler);
+				return [
+					method,
+					(call) =>
+						!call.req.isOwnerSocket &&
+						call.params.threadId === undefined &&
+						typeof call.params.thread === "string"
+							? authorizeMemberSspCall(
+									deps,
+									{ ...call, params: { ...call.params, threadId: call.params.thread } },
+									"thread.submit",
+								).pipe(Effect.andThen(handler(call)))
+							: memberGuarded(call),
 				];
 			}
 			if (method === "thread.get") {
+				const memberGuarded = wrapMemberSspHandler(deps, "thread.read", handler);
 				return [
 					method,
 					(call) =>
 						call.req.isOwnerSocket
 							? handler(call)
-							: Effect.map(handler(call), redactThreadGetResult),
+							: Effect.map(memberGuarded(call), redactThreadGetResult),
 				];
+			}
+			if (method === "thread.timers.list") {
+				return [method, wrapMemberSspHandler(deps, "thread.read", handler)];
+			}
+			if (method === "interaction.list") {
+				return [method, wrapMemberInteractionListHandler(deps, handler)];
+			}
+			if (method === "log.entries") {
+				return [method, wrapMemberSspHandler(deps, "log.entries", handler)];
+			}
+			if (method === "thread.list") {
+				return [method, wrapMemberThreadListHandler(deps, handler)];
+			}
+			if (method === "directory.page") {
+				return [method, wrapMemberDirectoryPageHandler(deps, handler)];
+			}
+			if (method === "thread.search") {
+				return [method, wrapMemberThreadSearchHandler(deps, handler)];
 			}
 			return [method, handler];
 		}),
 	);
+};
 
 const composeSspHandlers = (deps: SspDeps): ReadonlyMap<string, SspHandler> =>
 	composeHandlers([
 		makeHostHandlers(deps),
+		makeHostHistoryHandlers(deps),
 		makeAgentHandlers(deps),
 		makeDeviceHandlers(deps),
 		makeDiagnosticsHandlers(deps),
 		makeAuditHandlers(deps),
 		makeThreadHandlers(deps),
 		makeThreadLifecycleHandlers(deps),
+		makeThreadDiffHandlers(deps),
+		makeThreadForkHandlers(deps, deps.forkOfferStore),
+		makeThreadPlacementHandlers(deps),
+		makeThreadTurnsHandlers(deps),
 		makeDeliveryHandlers(deps),
 		makeInteractionHandlers(deps),
 		makeProjectHandlers(deps),
+		makePrDashboardHandlers(deps),
+		makeProposalHandlers(deps),
+		makeOnboardingHandlers(deps),
 		makeAccountHandlers(deps),
 		makeInboxHandlers(deps),
+		makeBriefHandlers(deps),
+		makePagesHandlers(deps),
 		makeEventsHandlers(deps),
+		makeExternalShareHandlers(deps),
 		makeChannelsHandlers(deps),
 		makeReviewHandlers(deps),
 		makeRoomHandlers(deps),
@@ -185,6 +268,7 @@ const composeSspHandlers = (deps: SspDeps): ReadonlyMap<string, SspHandler> =>
 		makeHarnessHandlers(deps),
 		makeCapabilityHandlers(deps),
 		makeMcpHandlers(deps),
+		makeMediaHandlers(deps),
 		deps.terminals ?? makeTerminalHandlers(deps),
 		makeMembershipHandlers(deps),
 		makePushHandlers(deps),
@@ -193,7 +277,9 @@ const composeSspHandlers = (deps: SspDeps): ReadonlyMap<string, SspHandler> =>
 		makeRecoveryHandlers(deps),
 		makeSpacesHandlers(deps),
 		makeSharedHandlers(deps),
+		makeSimulatorHandlers(deps),
 		makeStudioHandlers(deps),
+		makeTeamSharingHandlers(deps),
 		makeDocumentHandlers(deps),
 		makeInstructionHandlers(deps),
 		makeInferenceHandlers(deps),
@@ -213,8 +299,15 @@ const composeSspHandlers = (deps: SspDeps): ReadonlyMap<string, SspHandler> =>
 		makeRefusalHandlers(),
 	]);
 
-export const makeSspHandlers = (deps: SspDeps): ReadonlyMap<string, SspHandler> =>
-	observeSspHandlers(
+export const makeSspHandlers = (deps: SspDeps): ReadonlyMap<string, SspHandler> => {
+	const secured = observeSspHandlers(
 		deps.telemetry,
-		enforceSspOwnership(composeSspHandlers(deps), deps.identity.hostId),
+		enforceSspOwnership(composeSspHandlers(deps), deps),
 	);
+	return new Map(
+		[...secured].map(([method, handler]) => [
+			method,
+			(call) => handler(call).pipe(Effect.provideService(SspStoreContext, deps.store)),
+		]),
+	);
+};

@@ -14,6 +14,12 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import {
+	type ArtifactPageStoragePort,
+	type ArtifactProtocolService,
+	createArtifactProtocolService,
+} from "./artifact-protocol.ts";
+import type { AttachedArtifactWorldPayload, BrowserNativeViewDriver } from "./browser-view.ts";
+import {
 	type ApplySignedUpdateWithRollbackInput,
 	applySignedUpdateWithRollback,
 	auditElectronV1Fuses,
@@ -95,6 +101,12 @@ export interface DesktopMainCoordinatorOptions {
 	readonly observedFuses?: Partial<Record<DesktopV1FuseName, boolean>>;
 	readonly assetProbe?: PackagedAssetProbe;
 	readonly customHandlers?: Partial<Record<DesktopIpcInvokeChannel, DesktopIpcHandler>>;
+	readonly artifactProtocol?: ArtifactProtocolService | undefined;
+	readonly pageStorage?: ArtifactPageStoragePort | undefined;
+	readonly browserDriver?: BrowserNativeViewDriver | undefined;
+	readonly onAttachArtifact?:
+		| ((artifact: AttachedArtifactWorldPayload) => Promise<void> | void)
+		| undefined;
 	readonly initialQuitPreferences?: DesktopQuitPreferences;
 	readonly onQuitPreferencesChange?: (prefs: DesktopQuitPreferences) => void;
 	readonly acquireSingleInstanceLock?: () => boolean;
@@ -117,6 +129,7 @@ export interface DesktopFirstRun {
 export interface DesktopMainCoordinatorService {
 	readonly router: DesktopIpcRouterService;
 	readonly connector: DesktopUtilityConnectorService;
+	readonly artifactProtocol: ArtifactProtocolService;
 	readonly singleInstanceAcquired: boolean;
 	readonly start: () => Effect.Effect<
 		{
@@ -225,11 +238,22 @@ export function createDesktopMainCoordinator(
 				return record;
 			});
 
+		const artifactProtocol =
+			options.artifactProtocol ??
+			(yield* createArtifactProtocolService({
+				...(options.pageStorage !== undefined ? { storage: options.pageStorage } : {}),
+			}));
+
 		const defaultHandlers = createDefaultDesktopIpcHandlers({
 			version: options.version,
 			channel: options.channel,
 			os: options.os,
 			daemon,
+			artifactProtocol,
+			...(options.browserDriver !== undefined ? { browserDriver: options.browserDriver } : {}),
+			...(options.onAttachArtifact !== undefined
+				? { onAttachArtifact: options.onAttachArtifact }
+				: {}),
 			onQuitPreferencesChange: (prefs) => {
 				Effect.runSync(Ref.set(quitPrefsRef, prefs));
 				options.onQuitPreferencesChange?.(prefs);
@@ -263,6 +287,7 @@ export function createDesktopMainCoordinator(
 		return {
 			router,
 			connector,
+			artifactProtocol,
 			singleInstanceAcquired,
 
 			start: () =>

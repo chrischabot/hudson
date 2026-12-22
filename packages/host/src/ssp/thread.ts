@@ -1,19 +1,17 @@
-import { existsSync, lstatSync, realpathSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { canonicalJson } from "@hudson/protocol/canonical";
 import type { HarnessKind } from "@hudson/protocol/harness-models";
-import { InferenceProfileId, isThreadRef, ThreadId } from "@hudson/protocol/ids";
+import { InferenceProfileId, ThreadId } from "@hudson/protocol/ids";
 import type { SspParams } from "@hudson/protocol/ssp";
 import type { SqlValue } from "@hudson/shared/sql";
 import { threadSummaryFromHostRow } from "@hudson/shared/thread-summary";
-import { PrivatePathError } from "@hudson/store/errors";
-import { assertNoSymlinkChainSync, ensurePrivateDirectorySync } from "@hudson/store/fs";
+import { ensurePrivateDirectorySync } from "@hudson/store/fs";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { asRecord, generateDaemonUlid, mapStoreErr } from "../call-support.ts";
 import { resolveHarnessPlacement } from "../environments.ts";
 import { HostCallError } from "../errors.ts";
 import { admittedHarnesses } from "../harness-auth.ts";
+import { awaitPlacedSubmissionReceipt } from "../inline-decisions.ts";
 import { refuseToolChange } from "../native-seats.ts";
 import { kvPrefixBounds } from "../store.ts";
 import { stageThreadUploads } from "./blob.ts";
@@ -28,171 +26,22 @@ import { placeThread, wakeThreadSandbox } from "./environments.ts";
 import { callThreadRunner } from "./runner-call.ts";
 import { decodeSspParams } from "./settings.ts";
 import { forkThread } from "./thread-fork.ts";
+import {
+	resolveThreadDirectory,
+	transcriptText,
+	validateSafeThreadId,
+} from "./thread-lifecycle.ts";
 
-const validateSafeThreadId = (raw: unknown): Effect.Effect<string, HostCallError> =>
-	isThreadRef(raw)
-		? Effect.succeed(raw)
-		: Effect.fail(
-				new HostCallError({
-					code: "invalid",
-					message: "Invalid threadId",
-				}),
-			);
-
-const resolveCanonicalPathWithMissing = (
-	targetPath: string,
-): {
-	readonly ancestor: string;
-	readonly canonicalAncestor: string;
-	readonly fsRoot: string;
-	readonly resolved: string;
-} => {
-	const candidate = resolve(targetPath);
-	const fsRoot = parse(candidate).root;
-	let ancestor = candidate;
-	const missingSegments: string[] = [];
-	while (ancestor !== fsRoot && !lstatSync(ancestor, { throwIfNoEntry: false })) {
-		missingSegments.unshift(basename(ancestor));
-		ancestor = dirname(ancestor);
-	}
-	const canonicalAncestor = realpathSync(ancestor);
-	return {
-		ancestor,
-		canonicalAncestor,
-		fsRoot,
-		resolved: join(canonicalAncestor, ...missingSegments),
-	};
+declare const PauseReleaseBrand: unique symbol;
+type PauseReleaseWitness = {
+	readonly [PauseReleaseBrand]: true;
+	readonly threadId: string;
+	readonly placementEpoch: number;
+	readonly hostStopEpoch: number;
+	readonly threadStopEpoch: number;
 };
 
-const resolveThreadDirectory = (
-	threadsDir: string,
-	threadId: string,
-	rawDirectoryPath: unknown,
-	isOwnerSocket: boolean,
-): Effect.Effect<{ readonly dirPath: string; readonly threadsRoot: string }, HostCallError> =>
-	Effect.try({
-		try: () => {
-			if (lstatSync(threadsDir, { throwIfNoEntry: false })?.isSymbolicLink()) {
-				throw new HostCallError({
-					code: "invalid",
-					message: "Invalid threads directory",
-				});
-			}
-			const { resolved: threadsRoot } = resolveCanonicalPathWithMissing(threadsDir);
-			const threadsPrefix = threadsRoot.endsWith(sep) ? threadsRoot : `${threadsRoot}${sep}`;
-			const defaultDir = resolve(threadsRoot, threadId);
-			if (dirname(defaultDir) !== threadsRoot) {
-				throw new HostCallError({
-					code: "invalid",
-					message: "Invalid thread directory",
-				});
-			}
-			if (rawDirectoryPath === undefined) {
-				return { dirPath: defaultDir, threadsRoot };
-			}
-			if (!isOwnerSocket) {
-				throw new HostCallError({
-					code: "not_authorised",
-					message: "Custom directoryPath requires the local owner socket",
-				});
-			}
-			if (
-				typeof rawDirectoryPath !== "string" ||
-				rawDirectoryPath.length === 0 ||
-				rawDirectoryPath.includes("\0") ||
-				!isAbsolute(rawDirectoryPath)
-			) {
-				throw new HostCallError({
-					code: "invalid",
-					message: "Invalid directoryPath",
-				});
-			}
-			const rawSegments = rawDirectoryPath.split(/[\\/]/u);
-			if (rawSegments.some((seg) => seg === "." || seg === "..")) {
-				throw new HostCallError({
-					code: "invalid",
-					message: "directoryPath must reside inside threads directory",
-				});
-			}
-			const { ancestor, canonicalAncestor, fsRoot, resolved } =
-				resolveCanonicalPathWithMissing(rawDirectoryPath);
-			if (resolved === threadsRoot || !resolved.startsWith(threadsPrefix)) {
-				throw new HostCallError({
-					code: "invalid",
-					message: "directoryPath must reside inside threads directory",
-				});
-			}
-			const rel = relative(threadsRoot, resolved);
-			if (
-				rel.length === 0 ||
-				rel.split(sep).some((seg) => seg === "" || seg === "." || seg === "..")
-			) {
-				throw new HostCallError({
-					code: "invalid",
-					message: "directoryPath must reside inside threads directory",
-				});
-			}
-			if (existsSync(threadsRoot)) {
-				let boundary: string | undefined;
-				let cursor = ancestor;
-				for (;;) {
-					const st = lstatSync(cursor, { throwIfNoEntry: false });
-					if (st && !st.isSymbolicLink() && realpathSync(cursor) === threadsRoot) {
-						boundary = cursor;
-						break;
-					}
-					if (cursor === fsRoot) break;
-					const parent = dirname(cursor);
-					if (parent === cursor) break;
-					cursor = parent;
-				}
-				if (boundary === undefined) {
-					throw new HostCallError({
-						code: "invalid",
-						message: "directoryPath must reside inside threads directory",
-					});
-				}
-				assertNoSymlinkChainSync(ancestor, boundary);
-			} else {
-				const canonicalPrefix = canonicalAncestor.endsWith(sep)
-					? canonicalAncestor
-					: `${canonicalAncestor}${sep}`;
-				if (canonicalAncestor !== threadsRoot && !threadsRoot.startsWith(canonicalPrefix)) {
-					throw new HostCallError({
-						code: "invalid",
-						message: "directoryPath must reside inside threads directory",
-					});
-				}
-				assertNoSymlinkChainSync(ancestor);
-			}
-			return { dirPath: resolved, threadsRoot };
-		},
-		catch: (error) => {
-			if (error instanceof HostCallError) return error;
-			if (error instanceof PrivatePathError) {
-				return new HostCallError({
-					code: "invalid",
-					message: error.message,
-				});
-			}
-			return new HostCallError({
-				code: "invalid",
-				message: "directoryPath must reside inside threads directory",
-			});
-		},
-	});
-
-const transcriptText = (value: unknown): string => {
-	if (typeof value === "string") return value;
-	if (Array.isArray(value)) return value.map(transcriptText).filter(Boolean).join("\n");
-	if (value && typeof value === "object") {
-		const record = value as Record<string, unknown>;
-		if (typeof record.text === "string") return record.text;
-		if (record.content !== undefined) return transcriptText(record.content);
-		if (record.model !== undefined) return transcriptText(record.model);
-	}
-	return "";
-};
+const LIFTABLE_THREAD_SUSPENSIONS = new Set(["suspended", "crash_loop", "user"]);
 
 export const makeThreadHandlers = (deps: SspDeps): SspHandlers => {
 	const {
@@ -369,15 +218,7 @@ export const makeThreadHandlers = (deps: SspDeps): SspHandlers => {
 				.write(
 					(tx, txNowMs) => {
 						tx.run(
-							`INSERT INTO threads (
-													thread_id, account_id, project_id, staff_id, kind, lifecycle,
-													title, title_source, role, harness, model_id, directory_path,
-													placement_state, placement_epoch, writer_epoch, host_id,
-													moved_to_host_id, active_conversation_id, last_entry_id,
-													pinned, pin_order_key, summary_rev, published_rev,
-													interactive_score, crash_count, crash_window_start_ms, retry_after_ms,
-													summary_json, created_ms, updated_ms
-												) VALUES (?, ?, ?, ?, ?, 'live', ?, ?, ?, ?, ?, ?, 'here', 1, 0, ?, NULL, 1, 0, 0, NULL, 1, 0, 0, 0, NULL, NULL, '{}', ?, ?)`,
+							`INSERT INTO threads (thread_id, account_id, project_id, staff_id, kind, lifecycle, title, title_source, role, harness, model_id, directory_path, placement_state, placement_epoch, writer_epoch, host_id, moved_to_host_id, active_conversation_id, last_entry_id, pinned, pin_order_key, summary_rev, published_rev, interactive_score, crash_count, crash_window_start_ms, retry_after_ms, summary_json, created_ms, updated_ms) VALUES (?, ?, ?, ?, ?, 'live', ?, ?, ?, ?, ?, ?, 'here', 1, 0, ?, NULL, 1, 0, 0, NULL, 1, 0, 0, 0, NULL, NULL, '{}', ?, ?)`,
 							threadId,
 							accountId,
 							projectId,
@@ -451,14 +292,10 @@ export const makeThreadHandlers = (deps: SspDeps): SspHandlers => {
 	const admitThreadInput: SspHandler = ({ req, params, nowMs, reqId }) =>
 		Effect.gen(function* () {
 			const threadId = String(params.thread ?? params.threadId ?? "");
-			if (!threadId) {
+			if (!threadId)
 				return yield* Effect.fail(
-					new HostCallError({
-						code: "invalid",
-						message: `${req.method} requires threadId`,
-					}),
+					new HostCallError({ code: "invalid", message: `${req.method} requires threadId` }),
 				);
-			}
 			const threadRow = yield* store
 				.read((tx) =>
 					tx.get<{ readonly placement_epoch: number; readonly directory_path: string }>(
@@ -527,12 +364,22 @@ export const makeThreadHandlers = (deps: SspDeps): SspHandlers => {
 				},
 				{ nowMs },
 			);
+			const placed = yield* awaitPlacedSubmissionReceipt(deps, {
+				method: req.method,
+				threadId,
+				directoryPath: threadRow.directory_path,
+				requestId: reqId,
+				deliveryId: admitted.delivery.delivery_id,
+				deliveryState: admitted.delivery.state,
+				nowMs,
+			});
 			return {
 				threadId,
 				deliveryId: admitted.delivery.delivery_id,
 				submissionId: admitted.delivery.delivery_id,
 				duplicate: admitted.duplicate,
-				state: admitted.delivery.state,
+				state: placed !== undefined ? "settled" : admitted.delivery.state,
+				...(placed !== undefined ? placed : {}),
 			};
 		});
 	const threadSubmit = contracted(admitThreadInput);
@@ -543,23 +390,191 @@ export const makeThreadHandlers = (deps: SspDeps): SspHandlers => {
 				...params,
 				requestId: reqId,
 			});
-	const threadContinue: SspHandler = (call) =>
+	const continueThread = (
+		call: Parameters<SspHandler>[0],
+		threadId: string,
+		emptyResult: boolean,
+	) =>
 		Effect.gen(function* () {
-			const threadId = String(call.params.thread ?? call.params.threadId ?? "");
-			yield* store
-				.write((tx, txNowMs) => {
-					tx.run(
-						"UPDATE threads SET retry_after_ms = NULL, crash_count = 0, updated_ms = ? WHERE thread_id = ?",
-						txNowMs,
+			const preflight = yield* store
+				.read((tx) => {
+					const row = tx.get<{
+						readonly placement_state: string;
+						readonly placement_epoch: number;
+						readonly project_id: string | null;
+						readonly lifecycle: string;
+					}>(
+						"SELECT placement_state, placement_epoch, project_id, lifecycle FROM threads WHERE thread_id = ?",
 						threadId,
 					);
-					tx.run("DELETE FROM suspensions WHERE scope = 'thread' AND target = ?", threadId);
+					if (!row || row.lifecycle === "deleted" || row.placement_state !== "here") {
+						return {
+							ok: false as const,
+							code: "unknown_thread" as const,
+							message: "Thread is unavailable here",
+						};
+					}
+					const threadSuspensions = tx
+						.all<{ readonly reason: string }>(
+							"SELECT reason FROM suspensions WHERE scope = 'thread' AND target = ?",
+							threadId,
+						)
+						.map((r) => r.reason);
+					if (threadSuspensions.includes("damaged")) {
+						return {
+							ok: false as const,
+							code: "fenced" as const,
+							message: "Thread is quarantined (damaged)",
+						};
+					}
+					if (
+						tx.get(
+							"SELECT 1 FROM suspensions WHERE scope = 'host' AND target = '*' AND reason <> 'disk_pressure' LIMIT 1",
+						) ||
+						(row.project_id !== null &&
+							tx.get(
+								"SELECT 1 FROM suspensions WHERE scope = 'project' AND target = ? LIMIT 1",
+								row.project_id,
+							))
+					) {
+						return {
+							ok: false as const,
+							code: "fenced" as const,
+							message: "Host or project is suspended",
+						};
+					}
+					const nonLiftable = threadSuspensions.filter((r) => !LIFTABLE_THREAD_SUSPENSIONS.has(r));
+					if (nonLiftable.length > 0 && nonLiftable.length === threadSuspensions.length) {
+						return {
+							ok: false as const,
+							code: "fenced" as const,
+							message: `Thread is suspended (${nonLiftable[0]})`,
+						};
+					}
+					const hostStopEpoch =
+						tx.get<{ readonly revision: number }>(
+							"SELECT revision FROM kv WHERE key = 'host:stop_epoch'",
+						)?.revision ?? 0;
+					const threadStopEpoch =
+						tx.get<{ readonly revision: number }>(
+							"SELECT revision FROM kv WHERE key = ?",
+							`thread_stop_epoch:${threadId}`,
+						)?.revision ?? 0;
+					return {
+						ok: true as const,
+						placementEpoch: row.placement_epoch,
+						hostStopEpoch,
+						threadStopEpoch,
+					};
 				})
 				.pipe(Effect.mapError(mapStoreErr));
-			return yield* callThreadRunner(deps, threadId, "thread.continue", {
+			if (!preflight.ok) {
+				return yield* Effect.fail(
+					new HostCallError({ code: preflight.code, message: preflight.message }),
+				);
+			}
+			const runnerResult = yield* callThreadRunner(deps, threadId, "thread.continue", {
 				requestId: call.reqId,
 			});
+			const witness = {
+				threadId,
+				placementEpoch: preflight.placementEpoch,
+				hostStopEpoch: preflight.hostStopEpoch,
+				threadStopEpoch: preflight.threadStopEpoch,
+			} as PauseReleaseWitness;
+			const releasedDeliveries = yield* store
+				.write((tx, txNowMs) => {
+					const row = tx.get<{
+						readonly placement_state: string;
+						readonly placement_epoch: number;
+						readonly project_id: string | null;
+						readonly lifecycle: string;
+					}>(
+						"SELECT placement_state, placement_epoch, project_id, lifecycle FROM threads WHERE thread_id = ?",
+						witness.threadId,
+					);
+					if (
+						!row ||
+						row.lifecycle === "deleted" ||
+						row.placement_state !== "here" ||
+						row.placement_epoch !== witness.placementEpoch
+					) {
+						throw new HostCallError({
+							code: "stale_owner",
+							message: "Thread placement changed during thread.continue",
+						});
+					}
+					const liveHostEpoch =
+						tx.get<{ readonly revision: number }>(
+							"SELECT revision FROM kv WHERE key = 'host:stop_epoch'",
+						)?.revision ?? 0;
+					const liveThreadEpoch =
+						tx.get<{ readonly revision: number }>(
+							"SELECT revision FROM kv WHERE key = ?",
+							`thread_stop_epoch:${witness.threadId}`,
+						)?.revision ?? 0;
+					if (
+						liveHostEpoch !== witness.hostStopEpoch ||
+						liveThreadEpoch !== witness.threadStopEpoch
+					) {
+						throw new HostCallError({
+							code: "fenced",
+							message: "Stop epoch superseded during thread.continue",
+						});
+					}
+					if (
+						tx.get(
+							"SELECT 1 FROM suspensions WHERE scope = 'thread' AND target = ? AND reason = 'damaged' LIMIT 1",
+							witness.threadId,
+						) ||
+						tx.get(
+							"SELECT 1 FROM suspensions WHERE scope = 'host' AND target = '*' AND reason <> 'disk_pressure' LIMIT 1",
+						) ||
+						(row.project_id !== null &&
+							tx.get(
+								"SELECT 1 FROM suspensions WHERE scope = 'project' AND target = ? LIMIT 1",
+								row.project_id,
+							))
+					) {
+						throw new HostCallError({
+							code: "fenced",
+							message: "Suspension active during thread.continue",
+						});
+					}
+					tx.run(
+						"DELETE FROM suspensions WHERE scope = 'thread' AND target = ? AND reason IN ('suspended', 'crash_loop', 'user')",
+						witness.threadId,
+					);
+					tx.run(
+						"UPDATE threads SET retry_after_ms = NULL, crash_count = 0, summary_rev = summary_rev + 1, updated_ms = ? WHERE thread_id = ?",
+						txNowMs,
+						witness.threadId,
+					);
+					const remainingPause = tx.get(
+						"SELECT 1 FROM suspensions WHERE scope = 'thread' AND target = ? LIMIT 1",
+						witness.threadId,
+					);
+					if (remainingPause) return 0;
+					return tx.run(
+						"UPDATE deliveries SET state = 'pending', hold_reason = NULL, updated_ms = ? WHERE thread_id = ? AND state = 'held' AND hold_reason = 'suspended'",
+						txNowMs,
+						witness.threadId,
+					).changes;
+				})
+				.pipe(
+					Effect.catchTag("HostStoreError", (err) =>
+						Effect.fail(err.cause instanceof HostCallError ? err.cause : mapStoreErr(err)),
+					),
+				);
+			if (releasedDeliveries > 0) triggerDeliveryWake();
+			return emptyResult ? {} : runnerResult;
 		});
+	const threadContinue: SspHandler = contracted((call) =>
+		continueThread(call, String((call.params as SspParams<"thread.continue">).thread), false),
+	);
+	const threadResume: SspHandler = contracted((call) =>
+		continueThread(call, String((call.params as SspParams<"thread.resume">).threadId), true),
+	);
 	const threadArchive: SspHandler = contracted(({ req, params, nowMs }) =>
 		Effect.gen(function* () {
 			const { threadId } = params as SspParams<"thread.archive">;
@@ -856,24 +871,17 @@ export const makeThreadHandlers = (deps: SspDeps): SspHandlers => {
 						),
 					)
 					.pipe(Effect.mapError(mapStoreErr));
-				if (!threadRow) {
+				if (!threadRow)
 					return yield* Effect.fail(
-						new HostCallError({
-							code: "unknown_thread",
-							message: `Thread ${threadId} not found`,
-						}),
+						new HostCallError({ code: "unknown_thread", message: `Thread ${threadId} not found` }),
 					);
-				}
 				const admitted = yield* deliveries
 					.admit({
 						threadId,
 						requestId: reqId,
 						kind: "abort",
 						sender: { type: "device", id: identity.principalId },
-						payload: {
-							by: { type: "device", id: identity.principalId },
-							queue,
-						},
+						payload: { by: { type: "device", id: identity.principalId }, queue },
 						placementEpoch: threadRow.placement_epoch,
 						interactive: true,
 					})
@@ -882,7 +890,7 @@ export const makeThreadHandlers = (deps: SspDeps): SspHandlers => {
 				return { status: "queued", deliveryId: admitted.delivery.delivery_id };
 			}),
 		"thread.continue": threadContinue,
-		"thread.resume": threadContinue,
+		"thread.resume": threadResume,
 		"thread.archive": threadArchive,
 		"thread.unarchive": threadArchive,
 		"thread.delete": ({ params, nowMs, reqId }) =>
@@ -893,14 +901,10 @@ export const makeThreadHandlers = (deps: SspDeps): SspHandlers => {
 					(typeof params.placementEpoch !== "number" ||
 						!Number.isSafeInteger(params.placementEpoch) ||
 						params.placementEpoch < 0)
-				) {
+				)
 					return yield* Effect.fail(
-						new HostCallError({
-							code: "invalid",
-							message: "Invalid placementEpoch",
-						}),
+						new HostCallError({ code: "invalid", message: "Invalid placementEpoch" }),
 					);
-				}
 				const threadRow = yield* store
 					.read((tx) =>
 						tx.get<{ readonly placement_epoch: number }>(
@@ -909,14 +913,10 @@ export const makeThreadHandlers = (deps: SspDeps): SspHandlers => {
 						),
 					)
 					.pipe(Effect.mapError(mapStoreErr));
-				if (!threadRow) {
+				if (!threadRow)
 					return yield* Effect.fail(
-						new HostCallError({
-							code: "unknown_thread",
-							message: `Thread ${threadId} not found`,
-						}),
+						new HostCallError({ code: "unknown_thread", message: `Thread ${threadId} not found` }),
 					);
-				}
 				const expectedPlacementEpoch =
 					typeof params.placementEpoch === "number"
 						? params.placementEpoch
@@ -930,13 +930,13 @@ export const makeThreadHandlers = (deps: SspDeps): SspHandlers => {
 							.fenceThread(threadId, Number.MAX_SAFE_INTEGER)
 							.pipe(Effect.mapError(mapStoreErr)),
 					publishTombstone: (tid, epoch) =>
-						Effect.sync(() => {
+						Effect.sync(() =>
 							publisher.publish(
 								"host:threads",
 								{ kind: "thread.deleted", threadId: tid, placementEpoch: epoch },
 								{ nowMs },
-							);
-						}),
+							),
+						),
 				});
 				return { task: reqId, ...receipt };
 			}),
@@ -945,25 +945,21 @@ export const makeThreadHandlers = (deps: SspDeps): SspHandlers => {
 				const { threadId, pinned, pinOrderKey: requestedKey } = params as SspParams<"thread.pin">;
 				const pinOrderKey = requestedKey ?? (pinned ? String(nowMs) : null);
 				const changed = yield* store
-					.write((tx, txNowMs) => {
-						const res = tx.run(
-							"UPDATE threads SET pinned = ?, pin_order_key = ?, summary_rev = summary_rev + 1, updated_ms = ? WHERE thread_id = ?",
-							pinned ? 1 : 0,
-							pinOrderKey,
-							txNowMs,
-							threadId,
-						);
-						return res.changes > 0;
-					})
+					.write(
+						(tx, txNowMs) =>
+							tx.run(
+								"UPDATE threads SET pinned = ?, pin_order_key = ?, summary_rev = summary_rev + 1, updated_ms = ? WHERE thread_id = ?",
+								pinned ? 1 : 0,
+								pinOrderKey,
+								txNowMs,
+								threadId,
+							).changes > 0,
+					)
 					.pipe(Effect.mapError(mapStoreErr));
-				if (!changed) {
+				if (!changed)
 					return yield* Effect.fail(
-						new HostCallError({
-							code: "unknown_thread",
-							message: `Thread ${threadId} not found`,
-						}),
+						new HostCallError({ code: "unknown_thread", message: `Thread ${threadId} not found` }),
 					);
-				}
 				publisher.publish(
 					"host:threads",
 					{ kind: "thread.pinned", threadId, pinned, pinOrderKey },
@@ -976,24 +972,20 @@ export const makeThreadHandlers = (deps: SspDeps): SspHandlers => {
 			Effect.gen(function* () {
 				const { threadId, title } = params as SspParams<"thread.rename">;
 				const changed = yield* store
-					.write((tx, txNowMs) => {
-						const res = tx.run(
-							"UPDATE threads SET title = ?, title_source = 'user', summary_rev = summary_rev + 1, updated_ms = ? WHERE thread_id = ?",
-							title,
-							txNowMs,
-							threadId,
-						);
-						return res.changes > 0;
-					})
+					.write(
+						(tx, txNowMs) =>
+							tx.run(
+								"UPDATE threads SET title = ?, title_source = 'user', summary_rev = summary_rev + 1, updated_ms = ? WHERE thread_id = ?",
+								title,
+								txNowMs,
+								threadId,
+							).changes > 0,
+					)
 					.pipe(Effect.mapError(mapStoreErr));
-				if (!changed) {
+				if (!changed)
 					return yield* Effect.fail(
-						new HostCallError({
-							code: "unknown_thread",
-							message: `Thread ${threadId} not found`,
-						}),
+						new HostCallError({ code: "unknown_thread", message: `Thread ${threadId} not found` }),
 					);
-				}
 				publisher.publish("host:threads", { kind: "thread.renamed", threadId, title }, { nowMs });
 				return { threadId, title };
 			}),
@@ -1001,14 +993,10 @@ export const makeThreadHandlers = (deps: SspDeps): SspHandlers => {
 		"thread.visit": ({ params, nowMs }) =>
 			Effect.gen(function* () {
 				const threadId = String(params.threadId ?? "");
-				if (!threadId) {
+				if (!threadId)
 					return yield* Effect.fail(
-						new HostCallError({
-							code: "invalid",
-							message: "thread.visit requires threadId",
-						}),
+						new HostCallError({ code: "invalid", message: "thread.visit requires threadId" }),
 					);
-				}
 				const visitedAtMs =
 					typeof params.at === "number" && Number.isSafeInteger(params.at) ? params.at : nowMs;
 				yield* store

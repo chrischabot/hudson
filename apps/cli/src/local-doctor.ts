@@ -1,4 +1,4 @@
-import { existsSync, constants as fsConstants, readFileSync } from "node:fs";
+import { existsSync, constants as fsConstants, lstatSync, readFileSync } from "node:fs";
 import {
 	access,
 	lstat,
@@ -14,8 +14,10 @@ import {
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { type HostLayout, resolveHostLayout } from "@hudson/host/layout";
+import { settleDefaultProvidersFromEnv } from "@hudson/inference/provider-settlement";
 import { processExitCodes } from "@hudson/protocol/exit-codes";
 import { ThreadId } from "@hudson/protocol/ids";
+import type { OnboardDoctorResult, OnboardDoctorStepRow } from "@hudson/protocol/ssp/onboarding";
 import { tryFlock } from "@hudson/store/lock";
 import {
 	CANONICAL_DOCTOR_CATEGORIES,
@@ -53,11 +55,9 @@ interface PackagedToolboxResolution {
 }
 
 export function resolveHudsonHomeFromEnv(env: NodeJS.ProcessEnv = process.env): string {
-	const explicit = env.HUDSON_HOME;
-	if (explicit !== undefined && explicit.trim().length > 0) {
-		return resolve(explicit.trim());
-	}
-	const home = env.HOME && env.HOME.trim().length > 0 ? env.HOME.trim() : homedir();
+	const explicit = env.HUDSON_HOME?.trim();
+	if (explicit) return resolve(explicit);
+	const home = env.HOME?.trim() || homedir();
 	return resolve(home, ".hudson");
 }
 
@@ -89,10 +89,7 @@ function defaultIsPidAlive(pid: number): boolean {
 		process.kill(pid, 0);
 		return true;
 	} catch (error) {
-		if (error !== null && typeof error === "object" && "code" in error && error.code === "EPERM") {
-			return true;
-		}
-		return false;
+		return error !== null && typeof error === "object" && "code" in error && error.code === "EPERM";
 	}
 }
 
@@ -698,4 +695,103 @@ export async function verifyOfflineEmptyPathPackagedSmoke(options: {
 		helperChecks,
 		daemonContinuityVerified,
 	};
+}
+
+const onboardRow = (
+	step: OnboardDoctorStepRow["step"],
+	status: OnboardDoctorStepRow["status"],
+	detail: string,
+	command?: string,
+): OnboardDoctorStepRow => ({
+	step,
+	status,
+	optional: step === "github",
+	detail,
+	...(command ? { command } : {}),
+});
+
+async function probeOnboardGh(workspacePath: string | undefined): Promise<OnboardDoctorStepRow> {
+	const ghPath = Bun.which("gh");
+	if (ghPath === null)
+		return onboardRow("github", "warn", "GitHub CLI not installed.", "gh auth login");
+	if (
+		workspacePath &&
+		lstatSync(ghPath, { throwIfNoEntry: false })?.isSymbolicLink() &&
+		ghPath.startsWith(resolve(workspacePath))
+	) {
+		return onboardRow("github", "fail", "Refusing symlinked gh inside workspace.");
+	}
+	try {
+		const proc = Bun.spawn([ghPath, "repo", "view", "cli/cli", "--json", "nameWithOwner"], {
+			stdin: "ignore",
+			stdout: "pipe",
+			stderr: "pipe",
+			timeout: 10_000,
+		});
+		return (await proc.exited) === 0
+			? onboardRow("github", "ok", "GitHub CLI authenticated.")
+			: onboardRow("github", "warn", "GitHub CLI not authenticated.", "gh auth login");
+	} catch {
+		return onboardRow("github", "warn", "GitHub CLI probe failed.", "gh auth login");
+	}
+}
+
+export async function collectOnboardDoctorReport(
+	options: { readonly environment?: NodeJS.ProcessEnv; readonly workspace?: string } = {},
+): Promise<OnboardDoctorResult> {
+	const env = options.environment ?? process.env;
+	const layout = resolveHostLayout(resolveHudsonHomeFromEnv(env));
+	const settled = settleDefaultProvidersFromEnv({ env });
+	const wp = options.workspace ?? env.HUDSON_WORKSPACE;
+	const providerNames = settled.settled.map((s) => s.preset.label).join(", ");
+	const modelProvider = settled.hasUsableProvider
+		? onboardRow("modelProvider", "ok", `Detected ${providerNames}.`)
+		: onboardRow(
+				"modelProvider",
+				"fail",
+				"No model provider configured.",
+				"hudson onboard provider openai --key-env OPENAI_API_KEY",
+			);
+	const github = await probeOnboardGh(wp);
+	const workspace =
+		wp !== undefined && existsSync(wp)
+			? onboardRow("workspace", "ok", `Workspace ${wp} ready.`)
+			: onboardRow("workspace", "fail", "Workspace missing.", "hudson onboard workspace .");
+	const firstSession = existsSync(layout.threadsDir)
+		? onboardRow("firstSession", "ok", "Thread directory initialized.")
+		: onboardRow(
+				"firstSession",
+				"warn",
+				"No session created yet.",
+				'hudson thread new --title "First session"',
+			);
+	const rows = [modelProvider, github, workspace, firstSession];
+	const ready =
+		modelProvider.status === "ok" && workspace.status === "ok" && firstSession.status === "ok";
+	return {
+		ready,
+		steps: { modelProvider, github, workspace, firstSession },
+		rows,
+		commands: rows.flatMap((r) => (r.command ? [r.command] : [])),
+	};
+}
+
+export async function runOnboardDoctor(
+	args: readonly string[],
+	options: LocalDoctorOptions = {},
+): Promise<number> {
+	const output = options.output ?? ((line: string) => process.stdout.write(`${line}\n`));
+	const envOpt = options.environment ? { environment: options.environment } : {};
+	const report = await collectOnboardDoctorReport(envOpt);
+	const json = args.includes("--json");
+	if (json) output(JSON.stringify(report));
+	else {
+		for (const r of report.rows) {
+			const cmd = r.command ? `  ${r.command}` : "";
+			output(`${r.status.toUpperCase()}  ${r.step}  ${r.detail}${cmd}`);
+		}
+	}
+	return (json && !args.includes("--strict")) || report.ready
+		? processExitCodes.clean
+		: processExitCodes.failed;
 }

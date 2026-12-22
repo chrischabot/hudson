@@ -18,7 +18,10 @@ import * as Effect from "effect/Effect";
 import { type CarrierFetch, resolveTelegramMediaUrl, resolveWhatsAppMediaUrl } from "./adapters.ts";
 import type { GatewayAttachment } from "./algebra.ts";
 import type { StagedAttachmentRef } from "./delivery.ts";
+import { sniffMediaMimeType } from "./media-sniffer.ts";
 import { ChannelError, encodeUlidAt } from "./profiles.ts";
+
+export { sniffMediaMimeType };
 
 export const CHANNEL_MEDIA_MAX_BYTES = 25 * 1024 * 1024;
 export const CHANNEL_MEDIA_TICKET_MAX_LIFETIME_MS = 300_000;
@@ -174,52 +177,6 @@ function validateMediaLocator(
 		);
 	}
 	return Effect.void;
-}
-
-function bytesMatch(bytes: Uint8Array, offset: number, expected: readonly number[]): boolean {
-	if (bytes.length < offset + expected.length) return false;
-	for (let i = 0; i < expected.length; i++) {
-		if (bytes[offset + i] !== expected[i]) return false;
-	}
-	return true;
-}
-
-export function sniffMediaMimeType(bytes: Uint8Array): string {
-	if (bytesMatch(bytes, 0, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return "image/png";
-	if (bytesMatch(bytes, 0, [0xff, 0xd8, 0xff])) return "image/jpeg";
-	if (
-		bytesMatch(bytes, 0, [0x47, 0x49, 0x46, 0x38, 0x37, 0x61]) ||
-		bytesMatch(bytes, 0, [0x47, 0x49, 0x46, 0x38, 0x39, 0x61])
-	) {
-		return "image/gif";
-	}
-	if (
-		bytesMatch(bytes, 0, [0x52, 0x49, 0x46, 0x46]) &&
-		bytesMatch(bytes, 8, [0x57, 0x45, 0x42, 0x50])
-	) {
-		return "image/webp";
-	}
-	if (bytesMatch(bytes, 0, [0x25, 0x50, 0x44, 0x46, 0x2d])) return "application/pdf";
-	if (bytesMatch(bytes, 0, [0x4f, 0x67, 0x67, 0x53])) return "audio/ogg";
-	if (
-		bytesMatch(bytes, 0, [0x52, 0x49, 0x46, 0x46]) &&
-		bytesMatch(bytes, 8, [0x57, 0x41, 0x56, 0x45])
-	) {
-		return "audio/wav";
-	}
-	if (
-		bytesMatch(bytes, 0, [0x49, 0x44, 0x33]) ||
-		(bytes.length >= 2 && bytes[0] === 0xff && ((bytes[1] ?? 0) & 0xe0) === 0xe0)
-	) {
-		return "audio/mpeg";
-	}
-	if (bytesMatch(bytes, 4, [0x66, 0x74, 0x79, 0x70])) {
-		if (bytesMatch(bytes, 8, [0x4d, 0x34, 0x41, 0x20])) return "audio/mp4";
-		return "video/mp4";
-	}
-	if (bytesMatch(bytes, 0, [0x1a, 0x45, 0xdf, 0xa3])) return "video/webm";
-	if (bytesMatch(bytes, 0, [0x50, 0x4b, 0x03, 0x04])) return "application/zip";
-	return "application/octet-stream";
 }
 
 export function mediaObjectKey(accountId: string, hash: string): string {

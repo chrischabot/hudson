@@ -1,0 +1,13 @@
+{
+	"name": "@hudson/healer",
+	"private": true,
+	"type": "module",
+	"sideEffects": false,
+	"exports": {
+		".": "./src/main.ts"
+	},
+	"dependencies": {
+		"@hudson/protocol": "workspace:*",
+		"effect": "catalog:"
+	}
+}

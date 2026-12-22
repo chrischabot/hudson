@@ -45,6 +45,7 @@ const HostSuspensionRow = stored({
 export const hostContracts = {
 	"host.identity": {
 		mutation: false,
+		replay: "safe",
 		params: args({}),
 		result: stored({
 			hostId: HostIdString,
@@ -60,6 +61,7 @@ export const hostContracts = {
 	},
 	"host.status": {
 		mutation: false,
+		replay: "safe",
 		params: args({}),
 		result: stored({
 			hostId: HostIdString,
@@ -89,11 +91,13 @@ export const hostContracts = {
 	},
 	"host.halt": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ reason: Schema.optionalKey(NonEmptyText) }),
 		result: stored({ halted: Schema.Literal(true), reason: NonEmptyText }),
 	},
 	"host.remove": {
 		mutation: true,
+		replay: "unsafe_no_retry",
 		params: args({
 			dryRun: Schema.optionalKey(Schema.Boolean),
 			confirmLiveThreads: Schema.optionalKey(Schema.Boolean),
@@ -118,12 +122,14 @@ export const hostContracts = {
 	},
 	"rtc.offer": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		feature: "rtc",
 		params: args({ attempt: NonEmptyText, sdp: Schema.String }),
 		result: stored({ sdp: Schema.String }),
 	},
 	"rtc.candidate": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		feature: "rtc",
 		params: args({
 			attempt: NonEmptyText,
@@ -134,17 +140,20 @@ export const hostContracts = {
 	},
 	"rtc.cancel": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		feature: "rtc",
 		params: args({ attempt: NonEmptyText }),
 		result: stored({}),
 	},
 	"host.config.apply": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ revision: Schema.String, sha256: Sha256Hex, relay: OptionalRelay }),
 		result: stored({}),
 	},
 	"host.update": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			version: Schema.String,
 			sha256: Sha256Hex,
@@ -156,16 +165,29 @@ export const hostContracts = {
 	},
 	"host.drain": {
 		mutation: true,
-		params: args({ reason: Schema.String, toHost: Schema.optionalKey(HostIdString) }),
-		result: stored({}),
+		replay: "idempotent_receipt",
+		params: args({
+			reason: Schema.optionalKey(NonEmptyText),
+			toHost: Schema.optionalKey(HostIdString),
+			timeoutMs: Schema.optionalKey(NonNegInt),
+		}),
+		result: stored({
+			draining: Schema.Literal(true),
+			paused: Schema.Literal(true),
+			reason: NonEmptyText,
+			toHost: Schema.NullOr(HostIdString),
+			activeRunners: NonNegInt,
+		}),
 	},
 	"host.power": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ event: Schema.Literals(["suspend", "resume"]) }),
 		result: stored({}),
 	},
 	"host.removal.inspect": {
 		mutation: false,
+		replay: "safe",
 		directLocalOnly: true,
 		params: args({ home: NonEmptyText, channel: NonEmptyText, installedBy: NonEmptyText }),
 		result: stored({
@@ -178,6 +200,7 @@ export const hostContracts = {
 	},
 	"host.removal.prepare": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		directLocalOnly: true,
 		params: args({ home: NonEmptyText, channel: NonEmptyText, installedBy: NonEmptyText }),
 		result: stored({
@@ -192,10 +215,29 @@ export const hostContracts = {
 			departure: Schema.String,
 		}),
 	},
-	"host.pause": { mutation: true, params: args({}), result: stored({}) },
-	"host.resume": { mutation: true, params: args({}), result: stored({}) },
+	"host.pause": {
+		mutation: true,
+		replay: "idempotent_receipt",
+		params: args({ reason: Schema.optionalKey(NonEmptyText) }),
+		result: stored({
+			ok: Schema.Literal(true),
+			paused: Schema.Literal(true),
+			reason: NonEmptyText,
+		}),
+	},
+	"host.resume": {
+		mutation: true,
+		replay: "idempotent_receipt",
+		params: args({}),
+		result: stored({
+			ok: Schema.Literal(true),
+			paused: Schema.Literal(false),
+			halted: Schema.Literal(false),
+		}),
+	},
 	"host.logs": {
 		mutation: false,
+		replay: "safe",
 		params: args({
 			hostId: Schema.optionalKey(NonEmptyText),
 			threadId: Schema.optionalKey(ThreadIdString),
@@ -206,6 +248,7 @@ export const hostContracts = {
 	},
 	"host.add": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: Schema.Union([
 			args({
 				mode: Schema.Literal("ssh"),
@@ -245,6 +288,7 @@ export const hostContracts = {
 	},
 	"host.list": {
 		mutation: false,
+		replay: "safe",
 		params: args({}),
 		result: stored({
 			hosts: Schema.Array(
@@ -259,6 +303,7 @@ export const hostContracts = {
 	},
 	"host.detail": {
 		mutation: false,
+		replay: "safe",
 		params: args({ host: Schema.optionalKey(NonEmptyText) }),
 		result: stored({
 			name: NonEmptyText,
@@ -270,6 +315,7 @@ export const hostContracts = {
 	},
 	"host.prompt.list": {
 		mutation: false,
+		replay: "safe",
 		params: args({ waitMs: Schema.optionalKey(NonNegInt) }),
 		result: stored({
 			prompts: Schema.Array(
@@ -286,6 +332,7 @@ export const hostContracts = {
 	},
 	"host.prompt.answer": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			promptId: NonEmptyText,
 			answer: Schema.optionalKey(Schema.String),
@@ -295,17 +342,20 @@ export const hostContracts = {
 	},
 	"host.route": {
 		mutation: false,
+		replay: "safe",
 		directLocalOnly: true,
 		params: args({ host: NonEmptyText }),
 		result: stored({ name: NonEmptyText, route: Schema.Array(Schema.String) }),
 	},
 	"host.enrol": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ enrolment: Schema.Record(Schema.String, Schema.Unknown) }),
 		result: stored({ epoch: IntAboveZero, expiresAtMs: NonNegInt, parentLink: NonEmptyText }),
 	},
 	"environment.list": {
 		mutation: false,
+		replay: "safe",
 		params: args({}),
 		result: stored({
 			modes: Schema.Array(Schema.String),
@@ -317,12 +367,14 @@ export const hostContracts = {
 	},
 	"host.env.refresh": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		directLocalOnly: true,
 		params: args({}),
 		result: stored({ captured: Schema.Boolean }),
 	},
 	"host.resolveDependent": {
 		mutation: false,
+		replay: "safe",
 		localTransportOnly: true,
 		params: args({ hostId: HostIdString }),
 		result: stored({
@@ -361,6 +413,7 @@ export const hostContracts = {
 	},
 	"host.addresses": {
 		mutation: false,
+		replay: "safe",
 		params: args({}),
 		result: stored({
 			addresses: Schema.Array(
@@ -372,11 +425,13 @@ export const hostContracts = {
 	},
 	"push.vapid": {
 		mutation: false,
+		replay: "safe",
 		params: args({}),
 		result: stored({ publicKey: Base64UrlString.pipe(Schema.check(Schema.isMinLength(43))) }),
 	},
 	"push.subscribe": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			subId: Schema.String.pipe(Schema.check(Schema.isPattern(/^sub_[A-Za-z0-9_-]{8,64}$/u))),
 			transport: Schema.Literals(["webpush", "apns"]),
@@ -387,6 +442,7 @@ export const hostContracts = {
 	},
 	"room.open": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		directLocalOnly: true,
 		params: args({
 			scope: NonEmptyText,
@@ -397,12 +453,14 @@ export const hostContracts = {
 	},
 	"room.directory": {
 		mutation: false,
+		replay: "safe",
 		directLocalOnly: true,
 		params: args({ account: Schema.optionalKey(NonEmptyText) }),
 		result: stored({ seats: Schema.Array(Schema.Json) }),
 	},
 	"room.verifyOrigin": {
 		mutation: false,
+		replay: "safe",
 		directLocalOnly: true,
 		params: args({
 			scope: Schema.Union([
@@ -417,6 +475,7 @@ export const hostContracts = {
 	},
 	"room.answer": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args(ExecutiveAnswer.fields),
 		result: stored({ kind: InlineAnswerOutcome }),
 	},

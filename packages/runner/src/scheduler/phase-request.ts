@@ -5,7 +5,7 @@ import type { ThreadTaskRow } from "@hudson/store/journal";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import { investigatorAssignment } from "../investigator.ts";
-import type { RunnerError, TurnRequestCheckpoint } from "../types.ts";
+import { RunnerError, type TurnRequestCheckpoint } from "../types.ts";
 import { composeTurnPromptAndCompact } from "./compaction.ts";
 import {
 	commitFinishTurn,
@@ -198,7 +198,14 @@ export function stepRequestPhase(
 			const msg =
 				row.kind === "user" && deps.readAttachmentBlob !== undefined
 					? yield* hydrateUserAttachments(row, deps.readAttachmentBlob)
-					: entryRowToInferenceMessage(row, !investigation || Boolean(origins.get(row.id)?.length));
+					: entryRowToInferenceMessage(
+							row,
+							!investigation || Boolean(origins.get(row.id)?.length),
+							{
+								currentPrefixEpoch: contextState.nextEpoch,
+								currentProvider: deps.provider.provider,
+							},
+						);
 			if (!msg) continue;
 			rawMessageEntries.push({
 				entryId: row.id,
@@ -218,7 +225,7 @@ export function stepRequestPhase(
 						: msg,
 			});
 		}
-		const appContextDocs = yield* deps.journal
+		const rawAppContextDocs = yield* deps.journal
 			.read((tx) =>
 				tx.all<{ readonly family_key: string; readonly payload_json: string }>(
 					`SELECT d.family_key, r.payload_json
@@ -234,18 +241,14 @@ export function stepRequestPhase(
 				),
 			)
 			.pipe(Effect.catch(() => Effect.succeed([])));
-		for (const doc of appContextDocs) {
-			const parsed = parseJsonObject(doc.payload_json);
-			if (typeof parsed.text === "string" && parsed.text.length > 0) {
-				rawMessageEntries.push({
-					entryId: 0,
-					message: {
-						role: "developer",
-						content: `[MCP App context ${doc.family_key}]\n${parsed.text}`,
-					},
-				});
-			}
-		}
+		const appContextDocs = rawAppContextDocs
+			.map((doc) => {
+				const parsed = parseJsonObject(doc.payload_json);
+				const text = typeof parsed.text === "string" ? parsed.text : "";
+				return { familyKey: doc.family_key, text };
+			})
+			.filter((doc) => doc.text.length > 0);
+		let requestMemo: TurnRunMemo = memo;
 		if (
 			!deps.attestDreamContext &&
 			!contextState.legacyDerived &&
@@ -254,10 +257,91 @@ export function stepRequestPhase(
 			task.created_ms > (privacy?.activatedMs ?? forgetWatermark) &&
 			(!privacy || privacy.epoch === 0)
 		) {
-			rawMessageEntries.push({
-				entryId: 0,
-				message: { role: "user", content: memo.handoffText },
-			});
+			const handoffText = memo.handoffText;
+			const nowMs = yield* Clock.currentTimeMillis;
+			const nextMemoWithoutHandoff: TurnRunMemo = {
+				turnsExecuted: memo.turnsExecuted,
+				...(memo.firstEntryId !== undefined ? { firstEntryId: memo.firstEntryId } : {}),
+				...(memo.answerEntryId !== undefined ? { answerEntryId: memo.answerEntryId } : {}),
+				...(memo.outcome !== undefined ? { outcome: memo.outcome } : {}),
+				...(memo.reason !== undefined ? { reason: memo.reason } : {}),
+				...(memo.lastResponseId !== undefined ? { lastResponseId: memo.lastResponseId } : {}),
+				...(memo.partialAttemptCounter !== undefined
+					? { partialAttemptCounter: memo.partialAttemptCounter }
+					: {}),
+			};
+			const committedHandoff = yield* deps.journal
+				.commitBatch(
+					[
+						{
+							_tag: "AppendEntry",
+							conversationId,
+							kind: "user",
+							turnId: task.id,
+							byTaskId: task.id,
+							createdMs: nowMs,
+							payloadJson: JSON.stringify({
+								v: 1,
+								kind: "user",
+								handoff: true,
+								text: handoffText,
+							}),
+							searchText: handoffText,
+						},
+						{
+							_tag: "TransitionTask",
+							taskId: task.id,
+							status: "running",
+							phase: "request",
+							memoJson: JSON.stringify(nextMemoWithoutHandoff),
+							updatedMs: nowMs,
+						},
+					],
+					(applied) => {
+						const out = applied.outcomes[0];
+						return out && out._tag === "AppendEntry" ? out.entryId : 0;
+					},
+				)
+				.pipe(Effect.mapError(mapJournalError));
+			if (committedHandoff._tag === "PartialPrefix") {
+				return yield* Effect.fail(
+					new RunnerError({
+						code: "storage_failed",
+						message: `Failed to persist handoff entry: ${committedHandoff.reason.message}`,
+					}),
+				);
+			}
+			const handoffEntryId = committedHandoff.value;
+			requestMemo = nextMemoWithoutHandoff;
+			if (handoffEntryId > 0) {
+				rawMessageEntries.push({
+					entryId: handoffEntryId,
+					message: { role: "user", content: handoffText },
+				});
+				if (effectiveCutoff > 0 && handoffEntryId > effectiveCutoff) {
+					effectiveCutoff = handoffEntryId;
+					const updatedReqCheckpoint: TurnRequestCheckpoint = {
+						...checkpoint,
+						attempt: effectiveAttempt,
+						cutoffEntryId: effectiveCutoff,
+					};
+					yield* deps.journal
+						.commitBatch(
+							[
+								{
+									_tag: "TransitionTask",
+									taskId: task.id,
+									status: "running",
+									phase: "request",
+									checkpointJson: JSON.stringify(updatedReqCheckpoint),
+									updatedMs: nowMs,
+								},
+							],
+							() => undefined,
+						)
+						.pipe(Effect.mapError(mapJournalError));
+				}
+			}
 		}
 
 		const composed = yield* composeTurnPromptAndCompact(ctx, {
@@ -265,7 +349,7 @@ export function stepRequestPhase(
 			task,
 			checkpoint,
 			turnInput,
-			memo,
+			memo: requestMemo,
 			effectiveAttempt,
 			codemodeEnabled,
 			exposedTools,
@@ -276,6 +360,7 @@ export function stepRequestPhase(
 			contextState,
 			promptProvenance,
 			rawMessageEntries,
+			appContextDocs,
 		});
 		if (composed.kind === "break") {
 			return undefined;
@@ -311,7 +396,7 @@ export function stepRequestPhase(
 			task,
 			activeTaskId,
 			checkpoint,
-			memo,
+			memo: requestMemo,
 			effectiveAttempt,
 			finalRequest,
 			promptProvenance,
@@ -321,25 +406,16 @@ export function stepRequestPhase(
 			return undefined;
 		}
 
-		const nextMemoClean: TurnRunMemo =
-			memo.handoffText !== undefined
-				? {
-						turnsExecuted: memo.turnsExecuted,
-						...(memo.firstEntryId !== undefined ? { firstEntryId: memo.firstEntryId } : {}),
-						...(memo.answerEntryId !== undefined ? { answerEntryId: memo.answerEntryId } : {}),
-						...(memo.outcome !== undefined ? { outcome: memo.outcome } : {}),
-					}
-				: memo;
-
 		yield* fenced(
 			commitModelResponse(deps, {
 				opsReceiptsOnly: ops,
 				...(promptProvenance ? { promptProvenance } : {}),
+				prefixEpoch: finalRequest.prefixEpoch ?? contextState.nextEpoch,
 				task,
 				conversationId,
 				attempt: effectiveAttempt,
 				response: streamRes.response,
-				memo: nextMemoClean,
+				memo: requestMemo,
 			}),
 		);
 		return undefined;

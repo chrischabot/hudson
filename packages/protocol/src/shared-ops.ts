@@ -114,12 +114,23 @@ const SharedRequest = Schema.Union([
 ]);
 export type SharedRequest = typeof SharedRequest.Type;
 
+export const SharedPageMediaType = Schema.Literals([
+	"image/png",
+	"image/jpeg",
+	"image/webp",
+	"image/gif",
+	"text/plain",
+	"text/html",
+	"application/pdf",
+]);
+export type SharedPageMediaType = typeof SharedPageMediaType.Type;
+
 export const SharedPage = Schema.Struct({
 	digest: Hex64,
 	name: NonEmptyText,
 	title: NonEmptyText,
 	kind: ArtifactKind,
-	mediaType: NonEmptyText,
+	mediaType: SharedPageMediaType,
 	bytes: NonNegInt,
 	data: Schema.NullOr(Schema.String),
 });

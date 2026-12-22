@@ -1,8 +1,7 @@
-import { dlopen, FFIType } from "bun:ffi";
 import { Buffer } from "node:buffer";
-import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
+import { closeSync, fstatSync, readSync } from "node:fs";
 import { realpath } from "node:fs/promises";
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { JsonObject, JsonValue } from "@hudson/protocol/canonical";
 import {
 	base64UrlEncode,
@@ -11,6 +10,8 @@ import {
 	randomBytes,
 	sha256,
 } from "@hudson/protocol/crypto";
+import { PrivatePathError } from "@hudson/store/errors";
+import { checkForbiddenRepoSegment, openWorkspaceFileNoFollowFd } from "@hudson/store/fs";
 import type { RedactorService } from "@hudson/telemetry/redact";
 import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
@@ -77,108 +78,7 @@ const DENIED_CREDENTIAL_SEGMENTS: ReadonlySet<string> = new Set([
 const DENIED_CREDENTIAL_NAME_RE =
 	/^\.env(?:$|\.)|\.(?:pem|key|p12|tfvars)$|\.keychain|^id_(?:rsa|ed25519|ed25519_sk|ecdsa|ecdsa_sk|dsa)(?:\.|$)/iu;
 
-const OPENAT_O_RDONLY = constants.O_RDONLY ?? 0;
-const OPENAT_O_NONBLOCK = constants.O_NONBLOCK ?? (process.platform === "darwin" ? 0x0004 : 0x0800);
-const OPENAT_O_NOFOLLOW =
-	constants.O_NOFOLLOW ?? (process.platform === "darwin" ? 0x0100 : 0x20000);
-const OPENAT_O_DIRECTORY =
-	constants.O_DIRECTORY ?? (process.platform === "darwin" ? 0x100000 : 0x10000);
-const OPENAT_O_CLOEXEC = (constants as Record<string, number | undefined>).O_CLOEXEC ?? 0;
-
-interface PosixOpenatSymbols {
-	readonly openat: (dirfd: number, path: Uint8Array, flags: number) => number;
-	readonly close: (fd: number) => number;
-}
-
-let cachedPosixOpenat: PosixOpenatSymbols | undefined;
-
-function loadPosixOpenat(): PosixOpenatSymbols {
-	if (cachedPosixOpenat !== undefined) return cachedPosixOpenat;
-	const candidates =
-		process.platform === "darwin"
-			? ["libSystem.B.dylib"]
-			: ["libc.so.6", "libc.so", "libc.musl-x86_64.so.1", "libc.musl-aarch64.so.1"];
-	let lastError: unknown;
-	for (const libName of candidates) {
-		try {
-			const lib = dlopen(libName, {
-				openat: {
-					args: [FFIType.i32, FFIType.cstring, FFIType.i32],
-					returns: FFIType.i32,
-				},
-				close: {
-					args: [FFIType.i32],
-					returns: FFIType.i32,
-				},
-			});
-			cachedPosixOpenat = {
-				openat: (dirfd, path, flags) => lib.symbols.openat(dirfd, path, flags),
-				close: (fd) => lib.symbols.close(fd),
-			};
-			return cachedPosixOpenat;
-		} catch (error) {
-			lastError = error;
-		}
-	}
-	throw new RunnerError({
-		code: "storage_failed",
-		message: `Failed to load POSIX openat from libc: ${lastError instanceof Error ? lastError.message : String(lastError)}`,
-	});
-}
-
-export function openWorkspaceFileNoFollowFd(
-	realRoot: string,
-	segments: readonly string[],
-	writeExisting = false,
-): number {
-	const posix = loadPosixOpenat();
-	const dirFlags = OPENAT_O_RDONLY | OPENAT_O_DIRECTORY | OPENAT_O_CLOEXEC;
-	const stepDirFlags = OPENAT_O_RDONLY | OPENAT_O_NOFOLLOW | OPENAT_O_DIRECTORY | OPENAT_O_CLOEXEC;
-	const leafFileFlags =
-		(writeExisting ? constants.O_WRONLY : OPENAT_O_RDONLY) |
-		OPENAT_O_NOFOLLOW |
-		OPENAT_O_NONBLOCK |
-		OPENAT_O_CLOEXEC;
-
-	let curFd = openSync(realRoot, dirFlags | OPENAT_O_NOFOLLOW);
-	try {
-		if (!fstatSync(curFd).isDirectory()) {
-			throw new RunnerError({
-				code: "wrong_target",
-				message: "Workspace root is not a directory",
-			});
-		}
-		for (let i = 0; i < segments.length; i++) {
-			const segment = segments[i];
-			if (!segment || segment === "." || segment === ".." || segment.includes("\0")) {
-				throw new RunnerError({ code: "wrong_target", message: "Invalid asset path" });
-			}
-			const cPath = Buffer.from(`${segment}\0`, "utf8");
-			const isLeaf = i === segments.length - 1;
-			const nextFd = posix.openat(curFd, cPath, isLeaf ? leafFileFlags : stepDirFlags);
-			closeSync(curFd);
-			curFd = -1;
-			if (nextFd < 0) {
-				throw new RunnerError({
-					code: "wrong_target",
-					message: "Symlinks and non-regular files are not permitted",
-				});
-			}
-			curFd = nextFd;
-		}
-		const resultFd = curFd;
-		curFd = -1;
-		return resultFd;
-	} finally {
-		if (curFd >= 0) {
-			try {
-				closeSync(curFd);
-			} catch {
-				// workaround(fd-close): ignore close errors during error unwind
-			}
-		}
-	}
-}
+export { openWorkspaceFileNoFollowFd };
 
 const textEncoder = new TextEncoder();
 const frontmatterPattern = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/u;
@@ -298,6 +198,15 @@ export function readSafeWorkspaceAsset(
 				new RunnerError({ code: "wrong_target", message: "Path escapes workspace boundary" }),
 			);
 		}
+		for (let i = 0; i < segments.length; i++) {
+			const forbidden = checkForbiddenRepoSegment(
+				segments[i] as string,
+				join(root, ...segments.slice(0, i)),
+			);
+			if (forbidden !== undefined) {
+				return yield* Effect.fail(new RunnerError({ code: "wrong_target", message: forbidden }));
+			}
+		}
 
 		// invariant(01 §2.1): walk every path segment strictly fd-by-fd with POSIX openat(O_NOFOLLOW) anchored at canonical workspaceRoot to prevent parent-symlink TOCTOU escapes.
 		return yield* Effect.acquireUseRelease(
@@ -305,6 +214,12 @@ export function readSafeWorkspaceAsset(
 				try: () => openWorkspaceFileNoFollowFd(realRoot, segments),
 				catch: (error) => {
 					if (error instanceof RunnerError) return error;
+					if (error instanceof PrivatePathError) {
+						return new RunnerError({
+							code: "wrong_target",
+							message: error.message,
+						});
+					}
 					return new RunnerError({
 						code: "storage_failed",
 						message: error instanceof Error ? error.message : String(error),

@@ -10,16 +10,22 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import { estimateTokens } from "../result.ts";
+import { sanitizeToolSchema } from "../schema-hygiene.ts";
 import {
+	ALL_FIXED_TOOL_NAMES,
 	ORDINARY_RESIDENT_TOOL_LIMIT,
 	RESIDENT_DECLARATIONS_MAX_TOKENS,
 	type RegisteredTool,
 	TOOL_SCHEMA_MAX_BYTES,
 	TOOL_SIGNATURE_MAX_CHARS,
+	type ToolExecutionResult,
 	ToolRegistry,
 	ToolRegistryError,
 	type ToolRegistryService,
 } from "../types.ts";
+
+const FIXED_TOOL_NAME_SET: ReadonlySet<string> = new Set<string>(ALL_FIXED_TOOL_NAMES);
+
 import { createAllFixedTools } from "./factory.ts";
 import { isPlainRecord } from "./shared.ts";
 import type {
@@ -89,11 +95,14 @@ function assertClosedObjectSchemas(
 }
 
 export function toInferenceToolDefinition(tool: RegisteredTool): InferenceToolDefinition {
+	const parameters = FIXED_TOOL_NAME_SET.has(tool.name)
+		? tool.parameters
+		: sanitizeToolSchema(tool.parameters).schema;
 	return {
 		kind: tool.kind ?? "function",
 		name: tool.name,
 		description: tool.description,
-		parameters: tool.parameters,
+		parameters,
 		...(tool.strict !== undefined ? { strict: tool.strict } : { strict: false }),
 		...(tool.grammar !== undefined ? { grammar: tool.grammar } : {}),
 	};
@@ -322,6 +331,26 @@ function formatSchemaIssues(toolName: string, issues: readonly JsonSchemaIssue[]
 	return `Invalid arguments for ${toolName}: ${summary}`;
 }
 
+function withRepairNotes(
+	result: ToolExecutionResult,
+	notes: readonly string[],
+): ToolExecutionResult {
+	if (notes.length === 0) return result;
+	const noteText = notes.map((note) => `Note: ${note}`).join("\n");
+	const existingNotes = Array.isArray(result.details?.repairNotes)
+		? result.details.repairNotes
+		: [];
+	return {
+		...result,
+		content: [...result.content, { type: "text", text: noteText }],
+		...(result.fullText !== undefined ? { fullText: `${result.fullText}\n${noteText}` } : {}),
+		details: {
+			...result.details,
+			repairNotes: [...existingNotes, ...notes],
+		},
+	};
+}
+
 function buildSnapshot(
 	epoch: number,
 	tools: readonly RegisteredTool[],
@@ -517,8 +546,10 @@ export function makeToolRegistry(
 					}
 
 					const validatedArgs = isPlainRecord(validation.value) ? validation.value : repaired.value;
-					if (name !== "tool_search" && name !== "call_tool")
-						return yield* entry.tool.execute(validatedArgs, ctx);
+					if (name !== "tool_search" && name !== "call_tool") {
+						const result = yield* entry.tool.execute(validatedArgs, ctx);
+						return withRepairNotes(result, repaired.notes);
+					}
 					const deferredTools = [...snap.entries.values()]
 						.map((candidate) => candidate.tool)
 						.filter((tool) => tool.policy.deferred === true);
@@ -526,17 +557,20 @@ export function makeToolRegistry(
 						name === "call_tool" && typeof validatedArgs.name === "string"
 							? deferredTools.find((tool) => tool.name === validatedArgs.name)
 							: undefined;
-					if (target)
-						return yield* service.invoke(
+					if (target) {
+						const result = yield* service.invoke(
 							target.name,
 							isPlainRecord(validatedArgs.arguments) ? validatedArgs.arguments : {},
 							ctx,
 						);
-					return yield* entry.tool.execute(validatedArgs, {
+						return withRepairNotes(result, repaired.notes);
+					}
+					const result = yield* entry.tool.execute(validatedArgs, {
 						...ctx,
 						deferredTools,
 						canCallTool: snap.entries.has("call_tool"),
 					});
+					return withRepairNotes(result, repaired.notes);
 				}),
 
 			installBatch: (additionalTools, installOpts) =>

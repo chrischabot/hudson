@@ -416,7 +416,7 @@ export function recoverHostCatalogue(params: {
 							nowMs,
 						);
 					});
-					yield* conn.checkpoint("TRUNCATE");
+					yield* conn.close;
 				}),
 			).pipe(
 				Effect.mapError(

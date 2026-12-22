@@ -1,5 +1,5 @@
 ## exec_command [function]
-Run a shell command. Returns an output preview (full saved) or session_id. Exit notifies. Use await, avoid polling.
+Run shell command; returns output preview or session_id (exit notifies; use await, do not poll).
 {
   "type": "object",
   "properties": {
@@ -40,7 +40,7 @@ Run a shell command. Returns an output preview (full saved) or session_id. Exit 
 }
 
 ## write_stdin [function]
-Send stdin and read output. Empty chars waits. terminate stops.
+Write stdin / read output (empty waits; terminate stops).
 {
   "type": "object",
   "properties": {
@@ -71,7 +71,7 @@ Send stdin and read output. Empty chars waits. terminate stops.
 }
 
 ## apply_patch [custom]
-Atomic V4A edits (*** Begin/End Patch, Add|Update|Delete File, @@, -/+). Keeps BOM/EOL.
+V4A patch (Begin/End Patch, Add|Update|Delete File, @@, -/+). Keeps BOM/EOL.
 {
   "type": "object",
   "properties": {
@@ -86,7 +86,7 @@ Atomic V4A edits (*** Begin/End Patch, Add|Update|Delete File, @@, -/+). Keeps B
 }
 
 ## read [function]
-Read files, dirs, images or PDF info. 1-based offset (negative from end) and Unicode column.
+Read files/dirs/images/PDFs; 1-based offset/column or byte_offset.
 {
   "type": "object",
   "properties": {
@@ -95,6 +95,10 @@ Read files, dirs, images or PDF info. 1-based offset (negative from end) and Uni
     },
     "offset": {
       "type": "integer"
+    },
+    "byte_offset": {
+      "type": "integer",
+      "minimum": 0
     },
     "column": {
       "type": "integer",
@@ -118,6 +122,10 @@ Read files, dirs, images or PDF info. 1-based offset (negative from end) and Uni
           "offset": {
             "type": "integer"
           },
+          "byte_offset": {
+            "type": "integer",
+            "minimum": 0
+          },
           "limit": {
             "type": "integer",
             "minimum": 1,
@@ -135,7 +143,7 @@ Read files, dirs, images or PDF info. 1-based offset (negative from end) and Uni
 }
 
 ## grep [function]
-Ripgrep up to 8 patterns respecting .gitignore. Returns path:line:text.
+Ripgrep <=8 patterns (.gitignore) -> path:line:text.
 {
   "type": "object",
   "properties": {
@@ -180,13 +188,18 @@ Ripgrep up to 8 patterns respecting .gitignore. Returns path:line:text.
     },
     "hidden": {
       "type": "boolean"
+    },
+    "timeout_s": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 60
     }
   },
   "additionalProperties": false
 }
 
 ## tool_search [function]
-Find tools by keyword, "+required" or "select:a,b". Continue with next_offset.
+Find tools by query, "+req" or "select:a,b"; next_offset pages.
 {
   "type": "object",
   "properties": {
@@ -213,7 +226,7 @@ Find tools by keyword, "+required" or "select:a,b". Continue with next_offset.
 }
 
 ## await [function]
-Sleep until targets (exec sessions, helpers, wait:false questions) finish, timeout (default 24h; aborts unfinished Mission targets), or message arrives. Re-await remainder after any/n.
+Wait on targets/messages or sleep; 24h default aborts unfinished Mission targets. Re-await after any/n.
 {
   "type": "object",
   "properties": {

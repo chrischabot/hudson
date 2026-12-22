@@ -19,13 +19,15 @@ const ContainerHostState = stored({
 
 const SandboxActionContract = {
 	mutation: true,
+	replay: "idempotent_receipt",
 	params: args({ sandboxId: SandboxIdString }),
 	result: stored({}),
-};
+} satisfies SspMethodContract;
 
 export const environmentsContracts = {
 	"sandbox.preflight": {
 		mutation: false,
+		replay: "safe",
 		params: args({ spec: SandboxSpec, profileId: InferenceProfileIdString }),
 		result: stored({
 			keptBy: Schema.String,
@@ -65,6 +67,7 @@ export const environmentsContracts = {
 	"sandbox.reclaim": SandboxActionContract,
 	"sandbox.resize": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			sandboxId: SandboxIdString,
 			expectEpoch: IntAboveZero,
@@ -78,6 +81,7 @@ export const environmentsContracts = {
 	},
 	"sandbox.provider.replica": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			provider: NonEmptyText,
 			sourceRevision: IntAboveZero,
@@ -89,16 +93,19 @@ export const environmentsContracts = {
 	},
 	"sandbox.provider.remove": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ provider: NonEmptyText }),
 		result: stored({}),
 	},
 	"sandbox.provider.set": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ provider: NonEmptyText, key: NonEmptyText }),
 		result: stored({ key: Schema.optionalKey(Schema.Never) }),
 	},
 	"container.engines": {
 		mutation: false,
+		replay: "safe",
 		params: args({}),
 		result: stored({
 			engines: Schema.Array(
@@ -119,6 +126,7 @@ export const environmentsContracts = {
 	},
 	"container.create": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			name: Schema.String.pipe(Schema.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9_.-]*$/u))),
 			engine: Schema.Literals(["docker", "apple"]),
@@ -152,11 +160,13 @@ export const environmentsContracts = {
 	},
 	"container.start": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ containerHostId: ContainerHostIdString }),
 		result: ContainerHostState,
 	},
 	"container.stop": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			containerHostId: ContainerHostIdString,
 			liveCommands: Schema.optionalKey(Schema.Literals(["wait", "stop"])),
@@ -165,6 +175,7 @@ export const environmentsContracts = {
 	},
 	"container.recreate": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			containerHostId: ContainerHostIdString,
 			changes: Schema.optionalKey(
@@ -203,6 +214,7 @@ export const environmentsContracts = {
 	},
 	"container.destroy": {
 		mutation: true,
+		replay: "unsafe_no_retry",
 		params: args({
 			containerHostId: ContainerHostIdString,
 			threads: Schema.optionalKey(NonEmptyText),

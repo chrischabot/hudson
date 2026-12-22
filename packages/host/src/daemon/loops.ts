@@ -1,21 +1,40 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import type { DreamCoordinatorService } from "@hudson/project/memory-dream";
 import type { IdentityFactoryService } from "@hudson/shared/identity";
+import { runArchiveMaintenanceBatch } from "@hudson/store/entry-archive";
+import { tryAcquireFileLockSync } from "@hudson/store/lock";
+import { openSqliteDatabase } from "@hudson/store/sqlite";
 import * as Clock from "effect/Clock";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import type * as Fiber from "effect/Fiber";
 import type * as Scope from "effect/Scope";
-import type { RunAdmissionService } from "../admission.ts";
+import { type RunAdmissionService, registerIdleLoopWake } from "../admission.ts";
 import { makeCalendarFeed } from "../calendar-feed.ts";
 import { asRecord } from "../call-support.ts";
+import { runHostDreamSweep } from "../daemon-dream.ts";
+import type { DeliveryLedgerService } from "../deliveries.ts";
+import { getErrorRouterForStore } from "../error-router.ts";
 import type { makeEventTools } from "../event-tools.ts";
+import type { GatewayOutageMonitorService } from "../gateway-outage-monitor.ts";
 import type { HostOutbox } from "../host-outbox.ts";
 import type { HostIdentityRecord } from "../identity.ts";
+import type { HostInference } from "../inference.ts";
+import type { HostLayout } from "../layout.ts";
+import type { PowerInhibitorService } from "../power-inhibitor.ts";
+import type { PrPoller } from "../pr-poller.ts";
 import { makeIdleRunnerSweep } from "../runner-idle.ts";
 import type { RpSocketListenerHandle, RunnerSupervisorService } from "../runners.ts";
 import type { HostSchedulerService } from "../scheduler.ts";
 import type { ChannelPublisherService } from "../session.ts";
 import { DEFAULT_SOURCE_RENEWAL_INTERVAL_MS, makeSourceRenewal } from "../source-renewal.ts";
 import type { HostStoreWorkerService } from "../store.ts";
+import type { TeamSharingService } from "../team-sharing/index.ts";
+import { makeHostTeamDispatchContext } from "../team-sharing-hooks.ts";
+import type { WorktreeReaper } from "../worktree-reaper.ts";
 import {
 	DEFAULT_DELIVERY_POLL_INTERVAL_MS,
 	DEFAULT_DISK_PRESSURE_INTERVAL_MS,
@@ -52,6 +71,15 @@ export const startDaemonBackgroundLoops = ({
 	runSchedulerTickOnce,
 	rooms,
 	wakes,
+	layout,
+	gatewayOutageMonitor,
+	prPoller,
+	worktreeReaper,
+	powerInhibitor,
+	dreamCoordinator,
+	teamSharing,
+	deliveries,
+	inference,
 }: {
 	readonly options: DaemonRuntimeOptions;
 	readonly store: HostStoreWorkerService;
@@ -72,9 +100,19 @@ export const startDaemonBackgroundLoops = ({
 	readonly runSchedulerTickOnce: DaemonRuntimeHandle["runSchedulerTickOnce"];
 	readonly rooms: DaemonRoomCoordinator;
 	readonly wakes: DaemonWakes;
+	readonly layout?: HostLayout;
+	readonly gatewayOutageMonitor?: GatewayOutageMonitorService;
+	readonly prPoller?: typeof PrPoller.Service;
+	readonly worktreeReaper?: typeof WorktreeReaper.Service;
+	readonly powerInhibitor?: PowerInhibitorService;
+	readonly dreamCoordinator?: DreamCoordinatorService;
+	readonly teamSharing?: TeamSharingService;
+	readonly deliveries?: DeliveryLedgerService;
+	readonly inference?: HostInference;
 }): Effect.Effect<TrackedDaemonFibers, never, Scope.Scope> =>
 	Effect.gen(function* () {
 		const missionHome = missions.home;
+		const errorRouter = getErrorRouterForStore(store, { publisher });
 		const outboxFiber = yield* Effect.forkScoped(
 			Effect.forever(
 				Effect.gen(function* () {
@@ -132,12 +170,114 @@ export const startDaemonBackgroundLoops = ({
 								? Effect.void
 								: runners
 										.enforceReconnectDeadlines()
-										.pipe(Effect.andThen(watchdog.pulse()), Effect.ignore),
+										.pipe(
+											Effect.andThen(watchdog.pulse()),
+											Effect.andThen(
+												powerInhibitor
+													? powerInhibitor.syncAdmission(admission).pipe(Effect.ignore)
+													: Effect.void,
+											),
+											Effect.ignore,
+										),
 						),
 					),
 				),
 			),
 		);
+		if (worktreeReaper) {
+			yield* rooms.repeat(
+				worktreeReaper.sweepNow.pipe(
+					Effect.tapError((err) =>
+						Effect.logWarning(`Worktree reaper sweep failed: ${String(err)}`),
+					),
+					Effect.ignore,
+				),
+				3_600_000,
+			);
+		}
+		if (prPoller) {
+			yield* prPoller.startPollLoop({ isShutdown: wakes.isShutdown });
+		}
+		if (teamSharing) {
+			const teamHooks = makeHostTeamDispatchContext({
+				store,
+				deliveries,
+				publisher,
+				triggerDeliveryWake: wakes.delivery.trigger,
+				checkoutRoot: layout?.home ?? process.cwd(),
+			});
+			yield* rooms.repeat(
+				teamHooks
+					.refreshMeta()
+					.pipe(Effect.andThen(teamSharing.carrierAdapter.pollRelayOnce(teamHooks)), Effect.ignore),
+				60_000,
+			);
+		}
+		if (dreamCoordinator) {
+			yield* Effect.forkScoped(
+				Effect.sleep(Duration.millis(5_000)).pipe(
+					Effect.andThen(
+						Effect.forever(
+							Effect.gen(function* () {
+								if (!wakes.isShutdown()) {
+									yield* runHostDreamSweep({ store, identity, dreamCoordinator, inference });
+								}
+								yield* Effect.sleep(Duration.millis(3_600_000));
+							}),
+						),
+					),
+				),
+			);
+		}
+		if (layout) {
+			yield* Effect.forkScoped(
+				Effect.sleep(Duration.millis(5_000)).pipe(
+					Effect.andThen(
+						Effect.forever(
+							Effect.gen(function* () {
+								if (!wakes.isShutdown()) {
+									const resting = yield* store
+										.read((tx) =>
+											tx.all<{ readonly thread_id: string; readonly directory_path: string }>(
+												`SELECT t.thread_id, t.directory_path FROM threads t
+												 WHERE t.placement_state = 'here' AND t.lifecycle <> 'deleted'
+												 AND NOT EXISTS (SELECT 1 FROM runners r WHERE r.thread_id = t.thread_id AND r.state = 'connected')
+												 LIMIT 8`,
+											),
+										)
+										.pipe(Effect.orElseSucceed(() => []));
+									for (const row of resting) {
+										if (wakes.isShutdown()) break;
+										const dbPath = join(row.directory_path, "thread.sqlite");
+										if (!existsSync(dbPath)) continue;
+										const lock = tryAcquireFileLockSync(
+											join(row.directory_path, "thread.lock"),
+											"exclusive",
+										);
+										if (!lock) continue;
+										try {
+											yield* Effect.scoped(
+												openSqliteDatabase(dbPath, "safe", { create: false }).pipe(
+													Effect.flatMap((connection) =>
+														runArchiveMaintenanceBatch(connection).pipe(
+															Effect.tap(() => connection.close),
+														),
+													),
+												),
+											).pipe(Effect.ignore);
+										} finally {
+											lock.release();
+										}
+									}
+								}
+								yield* Effect.sleep(Duration.millis(600_000));
+							}).pipe(Effect.ignore),
+						),
+					),
+				),
+			);
+		}
+		void gatewayOutageMonitor;
 
 		const diskPressureFiber = yield* Effect.forkScoped(
 			Effect.forever(
@@ -229,9 +369,60 @@ export const startDaemonBackgroundLoops = ({
 					);
 			},
 		});
-		yield* rooms.repeat(
-			Effect.suspend(() => (wakes.isShutdown() ? Effect.void : idleRunners)),
-			1_000,
+		let idleWake = yield* Deferred.make<void>();
+		registerIdleLoopWake(store, () => {
+			Deferred.doneUnsafe(idleWake, Exit.void);
+		});
+		yield* Effect.addFinalizer(() =>
+			Effect.sync(() => {
+				Deferred.doneUnsafe(idleWake, Exit.void);
+			}),
+		);
+		const nextIdleWaitMs = Effect.gen(function* () {
+			const settings: Record<string, unknown> = yield* store.getKv("host:settings").pipe(
+				Effect.map(asRecord),
+				Effect.orElseSucceed(() => ({}) as Record<string, unknown>),
+			);
+			const rawWithout = settings["runner.idleWithoutSubscribersMs"];
+			const rawWith = settings["runner.idleWithSubscribersMs"];
+			const withoutSubsMs = typeof rawWithout === "number" && rawWithout >= 0 ? rawWithout : 60_000;
+			const withSubsMs = typeof rawWith === "number" && rawWith >= 0 ? rawWith : 600_000;
+			const rows = yield* store
+				.read((tx) =>
+					tx.all<{
+						readonly thread_id: string;
+						readonly idle_since: number;
+						readonly has_work: number;
+					}>(
+						`SELECT r.thread_id, max(r.started_ms, coalesce((SELECT max(d.updated_ms) FROM deliveries d WHERE d.thread_id = r.thread_id), 0)) AS idle_since,
+						 EXISTS(SELECT 1 FROM deliveries d WHERE d.thread_id = r.thread_id AND d.state IN ('pending', 'handed')) AS has_work
+						 FROM runners r WHERE r.mode = 'work' AND r.state = 'connected'`,
+					),
+				)
+				.pipe(Effect.orElseSucceed(() => []));
+			if (rows.length === 0) return Math.max(25, Math.min(60_000, withoutSubsMs));
+			const now = yield* Clock.currentTimeMillis;
+			let earliest: number | null = null;
+			for (const row of rows) {
+				const after =
+					publisher.watching(`thread:${row.thread_id}`) > 0 ? withSubsMs : withoutSubsMs;
+				const candidate = row.has_work ? now + after : row.idle_since + after;
+				if (earliest === null || candidate < earliest) earliest = candidate;
+			}
+			return earliest === null ? 60_000 : Math.max(25, Math.min(60_000, earliest - now));
+		});
+		yield* Effect.forkScoped(
+			Effect.forever(
+				Effect.gen(function* () {
+					idleWake = yield* Deferred.make<void>();
+					if (!wakes.isShutdown()) {
+						yield* idleRunners.pipe(Effect.ignore);
+					}
+					if (wakes.isShutdown()) return yield* Effect.interrupt;
+					const waitMs = yield* nextIdleWaitMs;
+					yield* Effect.raceFirst(Deferred.await(idleWake), Effect.sleep(Duration.millis(waitMs)));
+				}),
+			).pipe(Effect.ignore),
 		);
 		const schedulerFiber = yield* Effect.forkScoped(
 			options.schedulerIntervalMs !== undefined
@@ -318,6 +509,16 @@ export const startDaemonBackgroundLoops = ({
 												}
 												syncedCalendarScopes.add(scope);
 												return calendarFeed.sync(scope).pipe(
+													Effect.tap(() => errorRouter.withdrawNotice(`calendar:${scope}`)),
+													Effect.tapError((err) =>
+														errorRouter.reportNotice({
+															id: `calendar:${scope}`,
+															category: "channel",
+															title: "Calendar sync failed",
+															message: err instanceof Error ? err.message : String(err),
+															cta: { label: "Check settings", target: "settings:connectors" },
+														}),
+													),
 													Effect.andThen(Clock.currentTimeMillis),
 													Effect.tap((at) =>
 														Effect.sync(() => {

@@ -3,6 +3,7 @@ import type * as Html from "@effect/ui/html/Html";
 import * as Mount from "@effect/ui/Mount";
 import type * as View from "@effect/ui/View";
 import { type CompletionItem, ComposerSurface, ThreadSearchBar } from "@hudson/elements";
+import { RunningWorkIndicator } from "@hudson/elements/conversation";
 import type { ReplySpeed } from "@hudson/protocol/model-roles";
 import {
 	Badge,
@@ -15,7 +16,12 @@ import {
 	renderIcon,
 	type ThemeMode,
 } from "@hudson/ui";
+import * as Effect from "effect/Effect";
+import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import { defaultVoiceState, type ElementsEvent } from "../elements-actions.ts";
+import { decisionDockSlot } from "../inbox/slot.ts";
 import {
 	encodeLiveTailKey,
 	LiveTailLeafComponent,
@@ -93,6 +99,64 @@ export function composerMentions(
 	}));
 }
 
+let quoteMod: typeof import("@hudson/elements/quote-selection") | undefined;
+const loadQuoteMod = (cb: (m: typeof import("@hudson/elements/quote-selection")) => void) => {
+	if (quoteMod) cb(quoteMod);
+	else
+		void import("@hudson/elements/quote-selection").then((m) => {
+			quoteMod = m;
+			cb(m);
+		});
+};
+
+const ThreadQuoteMount = Mount.makeStream(
+	"HudsonThreadQuoteMount",
+	{ args: {} },
+	(node: HTMLElement) =>
+		Stream.callback<string>((queue) => {
+			const abort = new AbortController();
+			node.ownerDocument.addEventListener(
+				"keydown",
+				(ev) => {
+					if (
+						node.dataset.quoteEnabled !== "true" ||
+						!(ev.metaKey || ev.ctrlKey) ||
+						ev.shiftKey ||
+						ev.altKey ||
+						ev.key.toLowerCase() !== "e"
+					)
+						return;
+					ev.preventDefault();
+					loadQuoteMod((m) => {
+						const q = m.extractSelectionQuote(node);
+						if (q) Queue.offerUnsafe(queue, m.formatQuotedSnippet(q));
+					});
+				},
+				{ signal: abort.signal },
+			);
+			return Effect.addFinalizer(() => Effect.sync(() => abort.abort()));
+		}),
+);
+
+const ChatFindHighlightMount = Mount.make(
+	"HudsonChatFind",
+	{ args: { q: Schema.String, i: Schema.Number } },
+	(node: HTMLElement, args, changes) => {
+		const el =
+			node.parentElement?.querySelector<HTMLElement>('[data-slot="message-scroller-viewport"]') ??
+			node;
+		const sync = (next: typeof args) =>
+			!next.q.trim()
+				? quoteMod?.applyChatFindHighlights(el, "", 0)
+				: loadQuoteMod((m) => m.applyChatFindHighlights(el, next.q, next.i));
+		return Effect.acquireUseRelease(
+			Effect.sync(() => sync(args)),
+			() => Stream.runForEach(changes, (next) => Effect.sync(() => sync(next))),
+			() => Effect.sync(() => quoteMod?.applyChatFindHighlights(el, "", 0)),
+		).pipe(Effect.as(Component.noop));
+	},
+);
+
 function renderThreadComposer<Msg>(
 	h: Html.H<Msg>,
 	threadId: string,
@@ -121,6 +185,7 @@ function renderThreadComposer<Msg>(
 					: `Reply to ${agentName}…`,
 		busy: thread?.running ?? false,
 		whenBusy: thread?.composerWhenBusy ?? "steer",
+		tabToQueueEnabled: true,
 		attachments: thread?.composerAttachments ?? [],
 		queuedInputs: thread?.composerQueuedInputs ?? [],
 		voice: thread?.composerVoice ?? defaultVoiceState,
@@ -131,6 +196,7 @@ function renderThreadComposer<Msg>(
 		activeCompletionIndex: thread?.composerCompletionIndex ?? 0,
 		onChange: (next, nextCaret) => callbacks.onComposerChange(threadId, next, nextCaret),
 		onSubmit: (mode) => callbacks.onComposerSubmit(threadId, mode),
+		onQueueTurn: callbacks.onComposerSubmit(threadId, "followUp"),
 		onStopRun: callbacks.onComposerStop(threadId),
 		onSetWhenBusy: (mode) => callbacks.onComposerWhenBusy(threadId, mode),
 		onSelectCompletion: (_item, next, nextCaret) =>
@@ -150,26 +216,17 @@ function renderThreadComposer<Msg>(
 		onRemoveAttachment: (id) => elements({ _tag: "ComposerAttachmentOp", id, op: "remove" }),
 		onRetryAttachment: (id) => elements({ _tag: "ComposerAttachmentOp", id, op: "retry" }),
 		...(callbacks.onElements !== undefined
-			? {
-					onEditQueued: (requestId: string) =>
-						callbacks.onElements?.(threadId, {
-							_tag: "ComposerQueueOp",
-							requestId,
-							op: "edit",
-						}) as Msg,
-					onSendQueuedNow: (requestId: string) =>
-						callbacks.onElements?.(threadId, {
-							_tag: "ComposerQueueOp",
-							requestId,
-							op: "send_now",
-						}) as Msg,
-					onWithdrawQueued: (requestId: string) =>
-						callbacks.onElements?.(threadId, {
-							_tag: "ComposerQueueOp",
-							requestId,
-							op: "withdraw",
-						}) as Msg,
-				}
+			? (() => {
+					const qOp =
+						(op: "edit" | "send_now" | "withdraw") =>
+						(requestId: string): Msg =>
+							callbacks.onElements?.(threadId, { _tag: "ComposerQueueOp", requestId, op }) as Msg;
+					return {
+						onEditQueued: qOp("edit"),
+						onSendQueuedNow: qOp("send_now"),
+						onWithdrawQueued: qOp("withdraw"),
+					};
+				})()
 			: {}),
 		onToggleVoice: elements({ _tag: "ComposerVoice", op: "toggle" }),
 		onGrantVoiceCloudConsent: elements({ _tag: "ComposerVoice", op: "consent" }),
@@ -201,6 +258,7 @@ export function ThreadScreenView<Msg>(
 		readonly instrumentation?: RowRenderInstrumentation;
 		readonly mentions?: readonly CompletionItem[];
 		readonly manage?: { readonly pinned: boolean; readonly archived: boolean };
+		readonly decisionDock?: Parameters<typeof decisionDockSlot<Msg>>[1];
 	},
 ) {
 	if (!options.hydrated) {
@@ -282,11 +340,24 @@ export function ThreadScreenView<Msg>(
 			"data-thread-id": thread.threadId,
 			"data-host-id": options.hostId ?? thread.hostId,
 			"data-running": thread.running ? "true" : "false",
+			"data-quote-enabled": String(options.hydrated),
 			...(thread.threadId === "_new_" ? { "data-new-thread": "true" } : {}),
 			...(thread.lastReceiptStatus !== undefined
 				? { "data-receipt-status": thread.lastReceiptStatus }
 				: {}),
 		})
+		.onMount(
+			ThreadQuoteMount({}).pipe(
+				Mount.map((prefix) => {
+					const draft = thread.composerDraft ?? "";
+					return options.callbacks.onComposerChange(
+						thread.threadId,
+						`${prefix}${draft}`,
+						prefix.length + draft.length,
+					);
+				}),
+			),
+		)
 		.children(
 			h.header.attr("data-slot", "thread-header").children(
 				wayBack(h, options.returnHref, options.callbacks),
@@ -301,6 +372,7 @@ export function ThreadScreenView<Msg>(
 									: "Conversation"),
 					),
 				thread.running ? h.span.attr("data-slot", "running-status").children("Running") : null,
+				RunningWorkIndicator(h, thread.running ? 1 : 0),
 				thread.lastReceiptStatus !== undefined
 					? Badge(h, {
 							variant: "outline",
@@ -435,15 +507,20 @@ export function ThreadScreenView<Msg>(
 					})
 				: null,
 			thread.searchOpen
-				? ThreadSearchBar(h, {
-						query: thread.searchQuery,
-						hits: thread.searchHits,
-						activeIndex: thread.searchActiveIndex,
-						onQueryChange: (q) => options.callbacks.onThreadSearchChange(thread.threadId, q),
-						onNext: options.callbacks.onThreadSearchStep(thread.threadId, "next"),
-						onPrev: options.callbacks.onThreadSearchStep(thread.threadId, "prev"),
-						onClose: options.callbacks.onThreadSearchClose(thread.threadId),
-					})
+				? h.div
+						.attr("data-slot", "thread-search-host")
+						.onMount(ChatFindHighlightMount({ q: thread.searchQuery, i: thread.searchActiveIndex }))
+						.children(
+							ThreadSearchBar(h, {
+								query: thread.searchQuery,
+								hits: thread.searchHits,
+								activeIndex: thread.searchActiveIndex,
+								onQueryChange: (q) => options.callbacks.onThreadSearchChange(thread.threadId, q),
+								onNext: options.callbacks.onThreadSearchStep(thread.threadId, "next"),
+								onPrev: options.callbacks.onThreadSearchStep(thread.threadId, "prev"),
+								onClose: options.callbacks.onThreadSearchClose(thread.threadId),
+							}),
+						)
 				: null,
 			options.intro !== undefined && thread.rows.length === 0 && !thread.running
 				? Empty(h, {
@@ -633,6 +710,9 @@ export function ThreadScreenView<Msg>(
 						title: "Draft updated elsewhere",
 						description: thread.composerDraftConflict,
 					})
+				: null,
+			options.room === true && options.decisionDock
+				? decisionDockSlot(h, options.decisionDock)
 				: null,
 			renderThreadComposer(
 				h,

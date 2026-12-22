@@ -1,6 +1,7 @@
 import type * as Html from "@effect/ui/html/Html";
 import type * as View from "@effect/ui/View";
-import type { ChartKind, UiTone } from "@hudson/shared/ui-catalog";
+import { STAGE_KINDS, type StageKind } from "@hudson/protocol/agents";
+import type { ChartKind, TeamProposalCardProps, UiTone } from "@hudson/shared/ui-catalog";
 import { Badge, Button, Card } from "./primitives.ts";
 
 const GAP_MAP: Readonly<Record<string, string>> = {
@@ -10,31 +11,25 @@ const GAP_MAP: Readonly<Record<string, string>> = {
 	md: "0.75rem",
 	lg: "1.25rem",
 };
-
-const ALIGN_MAP: Readonly<Record<string, string>> = {
+const FLEX_MAP: Readonly<Record<string, string>> = {
 	start: "flex-start",
 	center: "center",
 	end: "flex-end",
 	stretch: "stretch",
-};
-
-const JUSTIFY_MAP: Readonly<Record<string, string>> = {
-	start: "flex-start",
-	center: "center",
-	end: "flex-end",
 	between: "space-between",
 };
 
-interface UiStackProps<Msg, R = never> {
-	readonly direction?: "vertical" | "horizontal" | undefined;
-	readonly gap?: "none" | "xs" | "sm" | "md" | "lg" | undefined;
-	readonly align?: "start" | "center" | "end" | "stretch" | undefined;
-	readonly justify?: "start" | "center" | "end" | "between" | undefined;
-	readonly wrap?: boolean | undefined;
-	readonly children: View.Content<Msg, R> | readonly View.Content<Msg, R>[];
-}
-
-export function UiStack<Msg, R = never>(h: Html.H<Msg>, props: UiStackProps<Msg, R>) {
+export function UiStack<Msg, R = never>(
+	h: Html.H<Msg>,
+	props: {
+		readonly direction?: "vertical" | "horizontal" | undefined;
+		readonly gap?: "none" | "xs" | "sm" | "md" | "lg" | undefined;
+		readonly align?: "start" | "center" | "end" | "stretch" | undefined;
+		readonly justify?: "start" | "center" | "end" | "between" | undefined;
+		readonly wrap?: boolean | undefined;
+		readonly children: View.Content<Msg, R> | readonly View.Content<Msg, R>[];
+	},
+) {
 	const dir = props.direction ?? "vertical";
 	return h.div
 		.attrs({ "data-slot": "ui-stack", "data-direction": dir })
@@ -42,20 +37,21 @@ export function UiStack<Msg, R = never>(h: Html.H<Msg>, props: UiStackProps<Msg,
 			display: "flex",
 			flexDirection: dir === "horizontal" ? "row" : "column",
 			gap: GAP_MAP[props.gap ?? "md"] ?? "0.75rem",
-			alignItems: ALIGN_MAP[props.align ?? "stretch"] ?? "stretch",
-			justifyContent: JUSTIFY_MAP[props.justify ?? "start"] ?? "flex-start",
-			...(props.wrap === true ? { flexWrap: "wrap" } : {}),
+			alignItems: FLEX_MAP[props.align ?? "stretch"] ?? "stretch",
+			justifyContent: FLEX_MAP[props.justify ?? "start"] ?? "flex-start",
+			...(props.wrap ? { flexWrap: "wrap" } : {}),
 		})
 		.children(props.children);
 }
 
-interface UiGridProps<Msg, R = never> {
-	readonly columns?: 1 | 2 | 3 | 4 | undefined;
-	readonly gap?: "none" | "xs" | "sm" | "md" | "lg" | undefined;
-	readonly children: View.Content<Msg, R> | readonly View.Content<Msg, R>[];
-}
-
-export function UiGrid<Msg, R = never>(h: Html.H<Msg>, props: UiGridProps<Msg, R>) {
+export function UiGrid<Msg, R = never>(
+	h: Html.H<Msg>,
+	props: {
+		readonly columns?: 1 | 2 | 3 | 4 | undefined;
+		readonly gap?: "none" | "xs" | "sm" | "md" | "lg" | undefined;
+		readonly children: View.Content<Msg, R> | readonly View.Content<Msg, R>[];
+	},
+) {
 	const columns = props.columns ?? 2;
 	return h.div
 		.attrs({ "data-slot": "ui-grid", "data-columns": String(columns) })
@@ -67,26 +63,24 @@ export function UiGrid<Msg, R = never>(h: Html.H<Msg>, props: UiGridProps<Msg, R
 		.children(props.children);
 }
 
-interface UiHeadingProps {
-	readonly text: string;
-	readonly level?: 1 | 2 | 3 | undefined;
+export function UiHeading<Msg>(
+	h: Html.H<Msg>,
+	props: { readonly text: string; readonly level?: 1 | 2 | 3 | undefined },
+) {
+	return (props.level === 1 ? h.h1 : props.level === 3 ? h.h3 : h.h2)
+		.attr("data-slot", "ui-heading")
+		.children(props.text);
 }
 
-export function UiHeading<Msg>(h: Html.H<Msg>, props: UiHeadingProps) {
-	const level = props.level ?? 2;
-	if (level === 1) return h.h1.attr("data-slot", "ui-heading").children(props.text);
-	if (level === 3) return h.h3.attr("data-slot", "ui-heading").children(props.text);
-	return h.h2.attr("data-slot", "ui-heading").children(props.text);
-}
-
-interface UiTextProps {
-	readonly text: string;
-	readonly tone?: UiTone | undefined;
-	readonly size?: "xs" | "sm" | "base" | undefined;
-	readonly mono?: boolean | undefined;
-}
-
-export function UiText<Msg>(h: Html.H<Msg>, props: UiTextProps) {
+export function UiText<Msg>(
+	h: Html.H<Msg>,
+	props: {
+		readonly text: string;
+		readonly tone?: UiTone | undefined;
+		readonly size?: "xs" | "sm" | "base" | undefined;
+		readonly mono?: boolean | undefined;
+	},
+) {
 	return h.p
 		.attrs({
 			"data-slot": "ui-text",
@@ -97,15 +91,16 @@ export function UiText<Msg>(h: Html.H<Msg>, props: UiTextProps) {
 		.children(props.text);
 }
 
-interface UiMetricProps {
-	readonly label: string;
-	readonly value: string | number;
-	readonly delta?: string | undefined;
-	readonly trend?: "up" | "down" | "neutral" | undefined;
-	readonly detail?: string | undefined;
-}
-
-export function UiMetric<Msg>(h: Html.H<Msg>, props: UiMetricProps) {
+export function UiMetric<Msg>(
+	h: Html.H<Msg>,
+	props: {
+		readonly label: string;
+		readonly value: string | number;
+		readonly delta?: string | undefined;
+		readonly trend?: "up" | "down" | "neutral" | undefined;
+		readonly detail?: string | undefined;
+	},
+) {
 	return h.div
 		.attrs({
 			"data-slot": "ui-metric",
@@ -131,19 +126,18 @@ export function UiMetric<Msg>(h: Html.H<Msg>, props: UiMetricProps) {
 		);
 }
 
-interface UiKeyValueItem {
-	readonly label: string;
-	readonly value: string | number | boolean;
-	readonly mono?: boolean | undefined;
-	readonly badge?: string | undefined;
-}
-
-interface UiKeyValueListProps {
-	readonly items: readonly UiKeyValueItem[];
-	readonly compact?: boolean | undefined;
-}
-
-export function UiKeyValueList<Msg>(h: Html.H<Msg>, props: UiKeyValueListProps) {
+export function UiKeyValueList<Msg>(
+	h: Html.H<Msg>,
+	props: {
+		readonly items: readonly {
+			readonly label: string;
+			readonly value: string | number | boolean;
+			readonly mono?: boolean | undefined;
+			readonly badge?: string | undefined;
+		}[];
+		readonly compact?: boolean | undefined;
+	},
+) {
 	return h.dl
 		.attrs({
 			"data-slot": "ui-key-value-list",
@@ -169,14 +163,15 @@ export function UiKeyValueList<Msg>(h: Html.H<Msg>, props: UiKeyValueListProps) 
 		);
 }
 
-interface UiCodeBlockProps<Msg> {
-	readonly code: string;
-	readonly language?: string | undefined;
-	readonly title?: string | undefined;
-	readonly onCopy?: Msg | undefined;
-}
-
-export function UiCodeBlock<Msg>(h: Html.H<Msg>, props: UiCodeBlockProps<Msg>) {
+export function UiCodeBlock<Msg>(
+	h: Html.H<Msg>,
+	props: {
+		readonly code: string;
+		readonly language?: string | undefined;
+		readonly title?: string | undefined;
+		readonly onCopy?: Msg | undefined;
+	},
+) {
 	return h.figure
 		.attrs({
 			"data-slot": "ui-code-block",
@@ -204,43 +199,36 @@ export function UiCodeBlock<Msg>(h: Html.H<Msg>, props: UiCodeBlockProps<Msg>) {
 		);
 }
 
-interface UiChartDatum {
-	readonly label: string;
-	readonly value: number;
-	readonly series?: string | undefined;
-}
-
-interface UiChartProps {
-	readonly kind: ChartKind;
-	readonly title?: string | undefined;
-	readonly unit?: string | undefined;
-	readonly height?: number | undefined;
-	readonly data: readonly UiChartDatum[];
-}
-
-export function UiChart<Msg>(h: Html.H<Msg>, props: UiChartProps) {
+export function UiChart<Msg>(
+	h: Html.H<Msg>,
+	props: {
+		readonly kind: ChartKind;
+		readonly title?: string | undefined;
+		readonly unit?: string | undefined;
+		readonly height?: number | undefined;
+		readonly data: readonly {
+			readonly label: string;
+			readonly value: number;
+			readonly series?: string | undefined;
+		}[];
+	},
+) {
 	const height = Math.max(120, Math.min(480, props.height ?? 180));
-	const width = 320;
-	const padX = 16;
-	const padY = 16;
-	const plotW = width - padX * 2;
-	const plotH = height - padY * 2;
+	const [width, pad] = [320, 16];
+	const [plotW, plotH] = [width - pad * 2, height - pad * 2];
 	const maxVal = Math.max(1, ...props.data.map((d) => Math.abs(d.value)));
 	const count = Math.max(1, props.data.length);
-	const points = props.data.map((datum, idx) => {
-		const x = count === 1 ? padX + plotW / 2 : padX + (idx / (count - 1)) * plotW;
-		const clamped = Math.max(0, datum.value) / maxVal;
-		const y = padY + plotH - clamped * plotH;
-		return { x, y, datum };
-	});
-	const polylinePoints = points.map((pt) => `${pt.x.toFixed(1)},${pt.y.toFixed(1)}`).join(" ");
+	const points = props.data.map((datum, idx) => ({
+		x: count === 1 ? pad + plotW / 2 : pad + (idx / (count - 1)) * plotW,
+		y: pad + plotH - (Math.max(0, datum.value) / maxVal) * plotH,
+		datum,
+	}));
+	const fixed = (n: number) => n.toFixed(1);
+	const polylinePoints = points.map((pt) => `${fixed(pt.x)},${fixed(pt.y)}`).join(" ");
+	const baseY = fixed(pad + plotH);
 	const areaPath =
 		points.length > 0
-			? `M ${points[0]?.x.toFixed(1) ?? padX} ${(padY + plotH).toFixed(1)} ${points
-					.map((pt) => `L ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`)
-					.join(
-						" ",
-					)} L ${points[points.length - 1]?.x.toFixed(1) ?? padX} ${(padY + plotH).toFixed(1)} Z`
+			? `M ${fixed(points[0]?.x ?? pad)} ${baseY} ${points.map((pt) => `L ${fixed(pt.x)} ${fixed(pt.y)}`).join(" ")} L ${fixed(points[points.length - 1]?.x ?? pad)} ${baseY} Z`
 			: "";
 
 	const chartNodes =
@@ -249,13 +237,11 @@ export function UiChart<Msg>(h: Html.H<Msg>, props: UiChartProps) {
 					const step = plotW / count;
 					const barW = Math.max(6, step * 0.65);
 					const barH = (Math.max(0, datum.value) / maxVal) * plotH;
-					const x = padX + idx * step + (step - barW) / 2;
-					const y = padY + plotH - barH;
 					return h.rect.attrs({
-						x: x.toFixed(1),
-						y: y.toFixed(1),
-						width: barW.toFixed(1),
-						height: Math.max(1, barH).toFixed(1),
+						x: fixed(pad + idx * step + (step - barW) / 2),
+						y: fixed(pad + plotH - barH),
+						width: fixed(barW),
+						height: fixed(Math.max(1, barH)),
 						rx: "2",
 						fill: "var(--chart-1)",
 						"data-slot": "ui-chart-bar",
@@ -297,13 +283,13 @@ export function UiChart<Msg>(h: Html.H<Msg>, props: UiChartProps) {
 		h.ul
 			.attr("data-slot", "ui-chart-legend")
 			.children(
-				props.data.map((datum) =>
+				props.data.map((d) =>
 					h.li
 						.attrs({ "data-slot": "ui-chart-datum", "data-tabular": "true" })
 						.children(
-							h.span.children(datum.label),
+							h.span.children(d.label),
 							h.span.children(
-								props.unit !== undefined ? `${datum.value} ${props.unit}` : String(datum.value),
+								props.unit !== undefined ? `${d.value} ${props.unit}` : String(d.value),
 							),
 						),
 				),
@@ -311,23 +297,19 @@ export function UiChart<Msg>(h: Html.H<Msg>, props: UiChartProps) {
 	);
 }
 
-interface UiStageTrackItem {
-	readonly label: string;
-	readonly state: "done" | "current" | "pending" | "failed" | "cancelled";
-	readonly detail?: string | undefined;
-}
-
-interface UiStageTrackProps {
-	readonly stages: readonly UiStageTrackItem[];
-	readonly compact?: boolean | undefined;
-}
-
-export function UiStageTrack<Msg>(h: Html.H<Msg>, props: UiStageTrackProps) {
+export function UiStageTrack<Msg>(
+	h: Html.H<Msg>,
+	props: {
+		readonly stages: readonly {
+			readonly label: string;
+			readonly state: "done" | "current" | "pending" | "failed" | "cancelled";
+			readonly detail?: string | undefined;
+		}[];
+		readonly compact?: boolean | undefined;
+	},
+) {
 	return h.ol
-		.attrs({
-			"data-slot": "ui-stage-track",
-			...(props.compact === true ? { "data-compact": "true" } : {}),
-		})
+		.attrs({ "data-slot": "ui-stage-track", ...(props.compact ? { "data-compact": "true" } : {}) })
 		.children(
 			props.stages.map((stage) =>
 				h.li
@@ -346,37 +328,30 @@ export function UiStageTrack<Msg>(h: Html.H<Msg>, props: UiStageTrackProps) {
 		);
 }
 
-interface UiTimeSpanBlock {
-	readonly label: string;
-	readonly startPct: number;
-	readonly widthPct: number;
-	readonly tone?: "default" | "brass" | "baize" | "muted" | undefined;
-}
-
-interface UiTimeSpanBarProps {
-	readonly startLabel: string;
-	readonly endLabel: string;
-	readonly blocks: readonly UiTimeSpanBlock[];
-}
-
-export function UiTimeSpanBar<Msg>(h: Html.H<Msg>, props: UiTimeSpanBarProps) {
+export function UiTimeSpanBar<Msg>(
+	h: Html.H<Msg>,
+	props: {
+		readonly startLabel: string;
+		readonly endLabel: string;
+		readonly blocks: readonly {
+			readonly label: string;
+			readonly startPct: number;
+			readonly widthPct: number;
+			readonly tone?: "default" | "brass" | "baize" | "muted" | undefined;
+		}[];
+	},
+) {
+	const pct = (v: number, min: number) => `${Math.max(min, Math.min(100, v))}%`;
 	return h.div.attr("data-slot", "ui-time-span-bar").children(
 		h.div
 			.attr("data-slot", "ui-time-span-track")
 			.style({ position: "relative", height: "1.5rem", width: "100%" })
 			.children(
-				props.blocks.map((block) =>
+				props.blocks.map((b) =>
 					h.div
-						.attrs({
-							"data-slot": "ui-time-span-block",
-							"data-tone": block.tone ?? "default",
-						})
-						.style({
-							position: "absolute",
-							left: `${Math.max(0, Math.min(100, block.startPct))}%`,
-							width: `${Math.max(1, Math.min(100, block.widthPct))}%`,
-						})
-						.children(block.label),
+						.attrs({ "data-slot": "ui-time-span-block", "data-tone": b.tone ?? "default" })
+						.style({ position: "absolute", left: pct(b.startPct, 0), width: pct(b.widthPct, 1) })
+						.children(b.label),
 				),
 			),
 		h.div
@@ -385,17 +360,18 @@ export function UiTimeSpanBar<Msg>(h: Html.H<Msg>, props: UiTimeSpanBarProps) {
 	);
 }
 
-interface UiEmailPreviewProps {
-	readonly from: string;
-	readonly to: readonly string[];
-	readonly cc?: readonly string[] | undefined;
-	readonly subject: string;
-	readonly body: string;
-	readonly state: "draft" | "sent" | "received";
-	readonly timestamp?: string | undefined;
-}
-
-export function UiEmailPreview<Msg>(h: Html.H<Msg>, props: UiEmailPreviewProps) {
+export function UiEmailPreview<Msg>(
+	h: Html.H<Msg>,
+	props: {
+		readonly from: string;
+		readonly to: readonly string[];
+		readonly cc?: readonly string[] | undefined;
+		readonly subject: string;
+		readonly body: string;
+		readonly state: "draft" | "sent" | "received";
+		readonly timestamp?: string | undefined;
+	},
+) {
 	return h.article
 		.attrs({ "data-slot": "ui-email-preview", "data-email-state": props.state })
 		.children(
@@ -420,19 +396,18 @@ export function UiEmailPreview<Msg>(h: Html.H<Msg>, props: UiEmailPreviewProps) 
 		);
 }
 
-interface UiSplitBarSegment {
-	readonly label: string;
-	readonly value: number;
-	readonly displayValue?: string | undefined;
-	readonly tone?: UiTone | undefined;
-}
-
-interface UiSplitBarProps {
-	readonly segments: readonly UiSplitBarSegment[];
-	readonly caption?: string | undefined;
-}
-
-export function UiSplitBar<Msg>(h: Html.H<Msg>, props: UiSplitBarProps) {
+export function UiSplitBar<Msg>(
+	h: Html.H<Msg>,
+	props: {
+		readonly segments: readonly {
+			readonly label: string;
+			readonly value: number;
+			readonly displayValue?: string | undefined;
+			readonly tone?: UiTone | undefined;
+		}[];
+		readonly caption?: string | undefined;
+	},
+) {
 	const total = Math.max(
 		1,
 		props.segments.reduce((acc, seg) => acc + Math.max(0, seg.value), 0),
@@ -442,16 +417,15 @@ export function UiSplitBar<Msg>(h: Html.H<Msg>, props: UiSplitBarProps) {
 			.attr("data-slot", "ui-split-bar-track")
 			.style({ display: "flex", width: "100%", overflow: "hidden" })
 			.children(
-				props.segments.map((seg) => {
-					const pct = (Math.max(0, seg.value) / total) * 100;
-					return h.div
+				props.segments.map((seg) =>
+					h.div
 						.attrs({
 							"data-slot": "ui-split-bar-segment",
 							"data-tone": seg.tone ?? "default",
 							"aria-label": `${seg.label}: ${seg.displayValue ?? seg.value}`,
 						})
-						.style({ width: `${pct.toFixed(2)}%` });
-				}),
+						.style({ width: `${((Math.max(0, seg.value) / total) * 100).toFixed(2)}%` }),
+				),
 			),
 		h.ul
 			.attr("data-slot", "ui-split-bar-legend")
@@ -468,32 +442,36 @@ export function UiSplitBar<Msg>(h: Html.H<Msg>, props: UiSplitBarProps) {
 	);
 }
 
-interface UiGaugeProps {
-	readonly label?: string | undefined;
-	readonly value: number;
-	readonly min?: number | undefined;
-	readonly max?: number | undefined;
-	readonly valueLabel?: string | undefined;
-	readonly leftLabel?: string | undefined;
-	readonly rightLabel?: string | undefined;
-	readonly zones?: number | undefined;
-	readonly tone?: "default" | "brass" | "baize" | "destructive" | undefined;
-}
-
-export function UiGauge<Msg>(h: Html.H<Msg>, props: UiGaugeProps) {
+export function UiGauge<Msg>(
+	h: Html.H<Msg>,
+	props: {
+		readonly label?: string | undefined;
+		readonly value: number;
+		readonly min?: number | undefined;
+		readonly max?: number | undefined;
+		readonly valueLabel?: string | undefined;
+		readonly leftLabel?: string | undefined;
+		readonly rightLabel?: string | undefined;
+		readonly zones?: number | undefined;
+		readonly tone?: "default" | "brass" | "baize" | "destructive" | undefined;
+	},
+) {
 	const min = props.min ?? 0;
 	const max = props.max !== undefined && props.max > min ? props.max : min + 100;
 	const clamped = Math.max(min, Math.min(max, props.value));
-	const ratio = (clamped - min) / (max - min);
-	const zones = Math.max(2, Math.min(6, props.zones ?? 3));
-	const radius = 52;
-	const circumference = Math.PI * radius;
-	const dash = `${(ratio * circumference).toFixed(1)} ${circumference.toFixed(1)}`;
+	const c = Math.PI * 52;
+	const dash = `${(((clamped - min) / (max - min)) * c).toFixed(1)} ${c.toFixed(1)}`;
+	const arc = {
+		d: "M 12 64 A 52 52 0 0 1 116 64",
+		fill: "none",
+		"stroke-width": "8",
+		"stroke-linecap": "round",
+	};
 	return h.div
 		.attrs({
 			"data-slot": "ui-gauge",
 			"data-tone": props.tone ?? "default",
-			"data-zones": String(zones),
+			"data-zones": String(Math.max(2, Math.min(6, props.zones ?? 3))),
 			role: "meter",
 			"aria-valuemin": String(min),
 			"aria-valuemax": String(max),
@@ -514,19 +492,10 @@ export function UiGauge<Msg>(h: Html.H<Msg>, props: UiGaugeProps) {
 					"data-slot": "ui-gauge-svg",
 				})
 				.children(
+					h.path.attrs({ ...arc, stroke: "var(--muted)" }),
 					h.path.attrs({
-						d: "M 12 64 A 52 52 0 0 1 116 64",
-						fill: "none",
-						stroke: "var(--muted)",
-						"stroke-width": "8",
-						"stroke-linecap": "round",
-					}),
-					h.path.attrs({
-						d: "M 12 64 A 52 52 0 0 1 116 64",
-						fill: "none",
+						...arc,
 						stroke: "var(--brand-baize)",
-						"stroke-width": "8",
-						"stroke-linecap": "round",
 						"stroke-dasharray": dash,
 						"data-slot": "ui-gauge-arc",
 					}),
@@ -545,30 +514,30 @@ export function UiGauge<Msg>(h: Html.H<Msg>, props: UiGaugeProps) {
 		);
 }
 
-interface UiCheckGridCell {
-	readonly state: "done" | "missed" | "quiet" | "active";
-	readonly label?: string | undefined;
-}
-
-interface UiCheckGridProps {
-	readonly columns?: number | undefined;
-	readonly headers?: readonly string[] | undefined;
-	readonly cells: readonly UiCheckGridCell[];
-	readonly caption?: string | undefined;
-}
-
-export function UiCheckGrid<Msg>(h: Html.H<Msg>, props: UiCheckGridProps) {
+export function UiCheckGrid<Msg>(
+	h: Html.H<Msg>,
+	props: {
+		readonly columns?: number | undefined;
+		readonly headers?: readonly string[] | undefined;
+		readonly cells: readonly {
+			readonly state: "done" | "missed" | "quiet" | "active";
+			readonly label?: string | undefined;
+		}[];
+		readonly caption?: string | undefined;
+	},
+) {
 	const columns = Math.max(1, Math.min(14, props.columns ?? 7));
+	const gridStyle = { display: "grid", gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` };
 	return h.figure.attr("data-slot", "ui-check-grid").children(
 		props.headers !== undefined && props.headers.length > 0
 			? h.div
 					.attr("data-slot", "ui-check-grid-headers")
-					.style({ display: "grid", gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` })
+					.style(gridStyle)
 					.children(props.headers.map((header) => h.span.children(header)))
 			: null,
 		h.div
 			.attr("data-slot", "ui-check-grid-cells")
-			.style({ display: "grid", gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` })
+			.style(gridStyle)
 			.children(
 				props.cells.map((cell) =>
 					h.span
@@ -586,22 +555,21 @@ export function UiCheckGrid<Msg>(h: Html.H<Msg>, props: UiCheckGridProps) {
 	);
 }
 
-interface UiComparisonOption {
-	readonly label: string;
-	readonly title: string;
-	readonly subtitle?: string | undefined;
-	readonly price?: string | undefined;
-	readonly recommended?: boolean | undefined;
-	readonly highlights?: readonly string[] | undefined;
-	readonly terms?: string | undefined;
-}
-
-interface UiComparisonCardProps {
-	readonly options: readonly UiComparisonOption[];
-	readonly footnote?: string | undefined;
-}
-
-export function UiComparisonCard<Msg>(h: Html.H<Msg>, props: UiComparisonCardProps) {
+export function UiComparisonCard<Msg>(
+	h: Html.H<Msg>,
+	props: {
+		readonly options: readonly {
+			readonly label: string;
+			readonly title: string;
+			readonly subtitle?: string | undefined;
+			readonly price?: string | undefined;
+			readonly recommended?: boolean | undefined;
+			readonly highlights?: readonly string[] | undefined;
+			readonly terms?: string | undefined;
+		}[];
+		readonly footnote?: string | undefined;
+	},
+) {
 	return h.div.attr("data-slot", "ui-comparison-card").children(
 		h.div
 			.attr("data-slot", "ui-comparison-grid")
@@ -617,19 +585,18 @@ export function UiComparisonCard<Msg>(h: Html.H<Msg>, props: UiComparisonCardPro
 						size: "sm",
 						title: opt.title,
 						description: opt.subtitle,
-						children: h.div.attr("data-slot", "ui-comparison-option").children(
-							Badge(h, {
-								variant: opt.recommended === true ? "warning" : "outline",
-								children: opt.label,
-							}),
-							opt.price !== undefined
-								? h.strong.attr("data-tabular", "true").children(opt.price)
-								: null,
-							opt.highlights !== undefined && opt.highlights.length > 0
-								? h.ul.children(opt.highlights.map((item) => h.li.children(item)))
-								: null,
-							opt.terms !== undefined ? h.small.children(opt.terms) : null,
-						),
+						children: h.div
+							.attr("data-slot", "ui-comparison-option")
+							.children(
+								Badge(h, { variant: opt.recommended ? "warning" : "outline", children: opt.label }),
+								opt.price !== undefined
+									? h.strong.attr("data-tabular", "true").children(opt.price)
+									: null,
+								opt.highlights?.length
+									? h.ul.children(opt.highlights.map((item) => h.li.children(item)))
+									: null,
+								opt.terms !== undefined ? h.small.children(opt.terms) : null,
+							),
 					}),
 				),
 			),
@@ -639,13 +606,14 @@ export function UiComparisonCard<Msg>(h: Html.H<Msg>, props: UiComparisonCardPro
 	);
 }
 
-interface UiProvenanceFooterProps {
-	readonly source: string;
-	readonly checkedAt?: string | undefined;
-	readonly note?: string | undefined;
-}
-
-export function UiProvenanceFooter<Msg>(h: Html.H<Msg>, props: UiProvenanceFooterProps) {
+export function UiProvenanceFooter<Msg>(
+	h: Html.H<Msg>,
+	props: {
+		readonly source: string;
+		readonly checkedAt?: string | undefined;
+		readonly note?: string | undefined;
+	},
+) {
 	return h.footer
 		.attr("data-slot", "ui-provenance-footer")
 		.children(
@@ -658,3 +626,172 @@ export function UiProvenanceFooter<Msg>(h: Html.H<Msg>, props: UiProvenanceFoote
 				: null,
 		);
 }
+
+export interface UiTeamProposalCardProps<Msg> {
+	readonly proposal: TeamProposalCardProps;
+	readonly customRoleDraft?: string | undefined;
+	readonly onChangeName?: ((name: string) => Msg) | undefined;
+	readonly onChangeBaseBranch?: ((branch: string) => Msg) | undefined;
+	readonly onChangeRoleStage?: ((roleId: string, stage: StageKind) => Msg) | undefined;
+	readonly onPickRoleAgent?: ((roleId: string) => Msg) | undefined;
+	readonly onRemoveRole?: ((roleId: string) => Msg) | undefined;
+	readonly onCustomRoleDraft?: ((value: string) => Msg) | undefined;
+	readonly onAddCustomRole?: ((slug: string) => Msg) | undefined;
+	readonly onLaunch?: Msg | undefined;
+}
+
+export function UiTeamProposalCard<Msg>(h: Html.H<Msg>, props: UiTeamProposalCardProps<Msg>) {
+	const { proposal } = props;
+	const disabled = proposal.launchDisabled === true || proposal.launched === true;
+	const badge = (text: string | false, variant: "outline" | "secondary" = "outline") =>
+		text ? Badge(h, { variant, children: text }) : null;
+	const tf = (slot: string, label: string, val: string, fn?: (v: string) => Msg, ph?: string) =>
+		fn
+			? h.input
+					.attrs({
+						type: "text",
+						"data-slot": slot,
+						"aria-label": label,
+						...(ph ? { placeholder: ph } : {}),
+					})
+					.value(val)
+					.on("input", ({ value }) => fn(value))
+			: null;
+	const slotBtn = (
+		slot: string,
+		variant: "default" | "secondary" | "outline" | "ghost",
+		children: string,
+		onPress?: Msg,
+	) =>
+		Button(h, {
+			variant,
+			size: slot === "team-proposal-launch" ? "default" : "sm",
+			disabled,
+			...(onPress !== undefined ? { onPress } : {}),
+			children,
+		}).attrs({ "data-slot": slot });
+	let section = h.section.attrs({
+		"data-slot": "team-proposal-card",
+		"data-proposal-id": proposal.proposalId,
+		...(proposal.launched ? { "data-launched": "true" } : {}),
+	});
+	if (props.onLaunch !== undefined && !disabled) {
+		section = section.on("keydown", (ev: unknown) => {
+			const e = ev as {
+				metaKey?: boolean;
+				ctrlKey?: boolean;
+				key?: string;
+				preventDefault?: () => void;
+			};
+			if (!(e.metaKey || e.ctrlKey) || e.key !== "Enter") return undefined;
+			e.preventDefault?.();
+			return props.onLaunch;
+		});
+	}
+	return section.children(
+		Card(h, {
+			surface: "salver",
+			size: "default",
+			title: proposal.name,
+			description: proposal.goal,
+			children: [
+				h.div
+					.attr("data-slot", "team-proposal-meta")
+					.children(
+						tf("team-proposal-name", "Project name", proposal.name, props.onChangeName),
+						props.onChangeBaseBranch
+							? tf(
+									"team-proposal-base-branch",
+									"Base branch",
+									proposal.baseBranch ?? "",
+									props.onChangeBaseBranch,
+									"Base branch (e.g. main)",
+								)
+							: badge(Boolean(proposal.baseBranch) && `base: ${proposal.baseBranch ?? ""}`),
+						badge(proposal.autoCaptain && "Captain included", "secondary"),
+					),
+				h.ul.attr("data-slot", "team-proposal-roles").children(
+					proposal.roles.map((role) =>
+						h.li
+							.key(role.id)
+							.attrs({
+								"data-slot": "team-proposal-role",
+								"data-role-id": role.roleId,
+								...(role.custom ? { "data-custom-role": "true" } : {}),
+							})
+							.children(
+								h.div
+									.attr("data-slot", "team-proposal-role-title")
+									.children(
+										h.strong.children(role.title),
+										badge(role.custom && role.roleId),
+										badge(role.readOnly && "read-only", "secondary"),
+										badge(role.ownedPaths.length > 0 && role.ownedPaths.join(", ")),
+									),
+								props.onChangeRoleStage
+									? h.select
+											.attrs({
+												"data-slot": "team-proposal-stage",
+												"aria-label": `Stage for ${role.title}`,
+											})
+											.on("change", ({ value }) =>
+												props.onChangeRoleStage?.(role.id, value as StageKind),
+											)
+											.children(
+												STAGE_KINDS.map((k) =>
+													h.option
+														.attrs({ value: k, ...(k === role.stage ? { selected: "" } : {}) })
+														.children(k),
+												),
+											)
+									: Badge(h, { variant: "outline", children: role.stage }),
+								slotBtn(
+									"team-proposal-pick-agent",
+									"outline",
+									`${role.harness} · ${role.model}`,
+									props.onPickRoleAgent?.(role.id),
+								).attr("data-agent-anchor", `proposal-role-${role.id}`),
+								props.onRemoveRole && proposal.roles.length > 1
+									? slotBtn(
+											"team-proposal-remove-role",
+											"ghost",
+											"Remove",
+											props.onRemoveRole(role.id),
+										)
+									: null,
+							),
+					),
+				),
+				props.onAddCustomRole
+					? h.div.attr("data-slot", "team-proposal-custom-bar").children(
+							tf(
+								"team-proposal-custom-input",
+								"Custom role slug",
+								props.customRoleDraft ?? "",
+								(v) => props.onCustomRoleDraft?.(v) as Msg,
+								"Add custom:<slug> role",
+							),
+							slotBtn(
+								"team-proposal-add-custom",
+								"secondary",
+								"Add custom role",
+								props.onAddCustomRole(props.customRoleDraft ?? ""),
+							),
+						)
+					: null,
+				h.div
+					.attr("data-slot", "team-proposal-actions")
+					.children(
+						slotBtn(
+							"team-proposal-launch",
+							"default",
+							proposal.launched ? "Launched" : "Launch Team (⌘⏎)",
+							props.onLaunch,
+						),
+					),
+			],
+		}),
+	);
+}
+
+export const TeamProposalCard = UiTeamProposalCard;

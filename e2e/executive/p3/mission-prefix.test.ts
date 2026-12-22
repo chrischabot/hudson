@@ -14,12 +14,15 @@ test("J28 Mission crosses its 80k hard cut with an open member and reuses the ex
 		target = "";
 	const model = startResponses(async (body) => {
 		const role = String(body.instructions);
-		if (role.includes("Write a handoff checkpoint")) {
-			cuts.push(role);
+		const input = JSON.stringify(body.input);
+		if (
+			role.includes("Write a handoff checkpoint") ||
+			input.includes("Write a handoff checkpoint")
+		) {
+			cuts.push(input.includes("Write a handoff checkpoint") ? input : role);
 			return "The open member is verifying the component.";
 		}
 		if (role.includes("Execute the assigned mission")) {
-			const input = JSON.stringify(body.input);
 			if (round++ === 0)
 				return [
 					{

@@ -32,6 +32,14 @@ const ENDS: Readonly<Record<string, TeamMember["state"]>> = {
 	cancelled: "stopped",
 };
 
+const ROLE_ORDER: Readonly<Record<TeamMember["role"], number>> = {
+	orchestrator: 0,
+	builder: 1,
+	specialist: 2,
+	integrator: 3,
+	reviewer: 4,
+};
+
 const roleOf = (contract: WorkerContract | undefined): TeamMember["role"] => {
 	if (contract?.stage === "integrate") return "integrator";
 	if (contract?.role === "staff") return "specialist";
@@ -77,6 +85,40 @@ export function readMissionTeam(tx: SqliteReadSyncTx, missionId: string): readon
 		missionId,
 		TEAM_LIMIT,
 	);
+	const mapped = members.map((row): TeamMember => {
+		const contract = Option.getOrUndefined(Schema.decodeUnknownOption(Contract)(row.contract));
+		const result = Option.getOrUndefined(Schema.decodeUnknownOption(Result)(row.result));
+		const agent = contract?.agent;
+		return {
+			threadId: row.thread,
+			hostId: row.host,
+			role: roleOf(contract),
+			state:
+				row.ended !== null
+					? (ENDS[row.ended] ?? "stopped")
+					: row.asking
+						? "asking"
+						: row.hold
+							? "waiting"
+							: "working",
+			task: contract?.message ?? "",
+			result: result?.summary ?? "",
+			lastAt: row.last,
+			agent: agent
+				? {
+						harness: agent.harness,
+						name: names.get(`${agent.harness}/${agent.model}`) ?? agent.model,
+					}
+				: null,
+			slot: contract?.slot ?? null,
+			hold: row.ended === null ? row.hold : null,
+			verdict:
+				contract?.role === "reviewer"
+					? (reviewOf(tx, missionId, mission.generation, row.run)?.disposition ?? null)
+					: null,
+		};
+	});
+	mapped.sort((a, b) => ROLE_ORDER[a.role] - ROLE_ORDER[b.role]);
 	return [
 		{
 			threadId: mission.thread,
@@ -96,39 +138,7 @@ export function readMissionTeam(tx: SqliteReadSyncTx, missionId: string): readon
 			hold: null,
 			verdict: null,
 		},
-		...members.map((row): TeamMember => {
-			const contract = Option.getOrUndefined(Schema.decodeUnknownOption(Contract)(row.contract));
-			const result = Option.getOrUndefined(Schema.decodeUnknownOption(Result)(row.result));
-			const agent = contract?.agent;
-			return {
-				threadId: row.thread,
-				hostId: row.host,
-				role: roleOf(contract),
-				state:
-					row.ended !== null
-						? (ENDS[row.ended] ?? "stopped")
-						: row.asking
-							? "asking"
-							: row.hold
-								? "waiting"
-								: "working",
-				task: contract?.message ?? "",
-				result: result?.summary ?? "",
-				lastAt: row.last,
-				agent: agent
-					? {
-							harness: agent.harness,
-							name: names.get(`${agent.harness}/${agent.model}`) ?? agent.model,
-						}
-					: null,
-				slot: contract?.slot ?? null,
-				hold: row.ended === null ? row.hold : null,
-				verdict:
-					contract?.role === "reviewer"
-						? (reviewOf(tx, missionId, mission.generation, row.run)?.disposition ?? null)
-						: null,
-			};
-		}),
+		...mapped,
 	];
 }
 

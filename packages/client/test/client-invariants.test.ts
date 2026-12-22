@@ -2649,7 +2649,7 @@ describe("@hudson/client Ring 5 Wave 5A invariants", () => {
 									}),
 							},
 						);
-						for (let i = 1; i <= 8; i++) {
+						for (let i = 1; i <= 38; i++) {
 							yield* leases.acquire("host_1", `t_${i}`, "pane_1", "focused");
 							yield* leases.release(`t_${i}`, "pane_1");
 						}

@@ -1,6 +1,7 @@
 import type * as Html from "@effect/ui/html/Html";
 import type { BoardFigure } from "@hudson/platform/whiteboard";
 import { type IconName, renderIcon } from "@hudson/ui";
+import { creativeCanvasBar } from "../studio/creative-canvas.ts";
 import {
 	type BoardModel,
 	connector,
@@ -689,6 +690,12 @@ export function whiteboardView<Msg>(h: Html.H<Msg>, m: BoardModel) {
 					button(h, "close", "Close whiteboard", "close"),
 				),
 			),
+			creativeCanvasBar(h, {
+				mode: "whiteboard",
+				itemCount: m.board.document.figures.length,
+				zoomPct: Math.round(m.camera.zoom * 100),
+				statusLabel: !m.loaded ? "Loading…" : m.pending ? "Saving…" : "Saved",
+			}),
 			h.div
 				.class("wb-body")
 				.children(

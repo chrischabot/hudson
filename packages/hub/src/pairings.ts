@@ -240,11 +240,30 @@ export function makePairingService(storage: DurableStoragePort): PairingServiceA
 
 		commit(params) {
 			return Effect.gen(function* () {
+				if (
+					typeof params.commitment !== "string" ||
+					params.commitment.trim().length === 0 ||
+					typeof params.mac !== "string" ||
+					params.mac.trim().length === 0
+				) {
+					return yield* Effect.fail(
+						hubError("invalid_request", 400, "Pairing commit requires commitment and mac"),
+					);
+				}
 				const nowSeconds = Math.floor((yield* Clock.currentTimeMillis) / 1000);
 				return yield* runTx(storage, () => {
 					const row = loadPairingRow(storage, params.pairingId, nowSeconds);
 					if (row.state === "committed") {
-						if (row.guest_commitment === params.commitment && row.guest_mac === params.mac) {
+						if (
+							constantTimeEqual(
+								TEXT_ENCODER.encode(row.guest_commitment ?? ""),
+								TEXT_ENCODER.encode(params.commitment),
+							) &&
+							constantTimeEqual(
+								TEXT_ENCODER.encode(row.guest_mac ?? ""),
+								TEXT_ENCODER.encode(params.mac),
+							)
+						) {
 							return rowToView(row, false);
 						}
 						throw hubError("conflict", 409, "Pairing already committed with different guest");
@@ -255,11 +274,11 @@ export function makePairingService(storage: DurableStoragePort): PairingServiceA
 					} catch {
 						throw hubError("conflict", 409, `Cannot commit pairing in state ${row.state}`);
 					}
-					execRun(
+					const updatedCount = execRun(
 						storage.sql,
 						`UPDATE pairings
 						 SET state = ?, guest_commitment = ?, guest_mac = ?, guest_network = ?, updated_at = ?
-						 WHERE pairing_id = ?`,
+						 WHERE pairing_id = ? AND state = 'open'`,
 						nextState,
 						params.commitment,
 						params.mac,
@@ -267,6 +286,9 @@ export function makePairingService(storage: DurableStoragePort): PairingServiceA
 						nowSeconds,
 						params.pairingId,
 					);
+					if (updatedCount !== 1) {
+						throw hubError("conflict", 409, "Pairing already committed");
+					}
 					const updated = queryOne<PairingRow>(
 						storage.sql,
 						`SELECT * FROM pairings WHERE pairing_id = ?`,
@@ -304,12 +326,11 @@ export function makePairingService(storage: DurableStoragePort): PairingServiceA
 							row.guest_sig_jwk === sigJson &&
 							row.guest_kx_jwk === kxJson &&
 							row.guest_nx === params.nx &&
-							row.guest_platform === platformJson
+							row.guest_platform === platformJson &&
+							row.guest_principal === (params.principal ?? null) &&
+							row.guest_host_id === (params.hostId ?? null)
 						) {
-							return {
-								...rowToView(row, false),
-								receiptToken: row.receipt_token,
-							};
+							return rowToView(row, false);
 						}
 						throw hubError("conflict", 409, "Pairing already revealed with different keys");
 					}
@@ -327,13 +348,13 @@ export function makePairingService(storage: DurableStoragePort): PairingServiceA
 							throw hubError("conflict", 409, `Cannot reveal pairing in state ${row.state}`);
 						}
 					}
-					execRun(
+					const updatedCount = execRun(
 						storage.sql,
 						`UPDATE pairings
 						 SET state = ?, guest_sig_jwk = ?, guest_kx_jwk = ?, guest_nx = ?, guest_platform = ?,
 						     guest_principal = ?, guest_host_id = ?, guest_network = COALESCE(?, guest_network),
 						     updated_at = ?
-						 WHERE pairing_id = ?`,
+						 WHERE pairing_id = ? AND state = ?`,
 						nextState,
 						sigJson,
 						kxJson,
@@ -344,7 +365,11 @@ export function makePairingService(storage: DurableStoragePort): PairingServiceA
 						params.network ?? null,
 						nowSeconds,
 						params.pairingId,
+						row.state,
 					);
+					if (updatedCount !== 1) {
+						throw hubError("conflict", 409, "Pairing state changed during reveal");
+					}
 					const updated = queryOne<PairingRow>(
 						storage.sql,
 						`SELECT * FROM pairings WHERE pairing_id = ?`,

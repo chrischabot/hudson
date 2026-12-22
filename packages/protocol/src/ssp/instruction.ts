@@ -35,11 +35,13 @@ const All = stored({
 export const instructionContracts = {
 	"instruction.list": {
 		mutation: false,
+		replay: "safe",
 		params: args({ scope: Scope }),
 		result: All,
 	},
 	"instruction.save": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			scope: Scope,
 			instructionId: Schema.NullOr(Id),
@@ -50,11 +52,13 @@ export const instructionContracts = {
 	},
 	"instruction.end": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ scope: Scope, instructionId: Id }),
 		result: All,
 	},
 	"instruction.refuse": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ scope: Scope, decisionId: Id }),
 		result: All,
 	},

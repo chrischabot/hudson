@@ -23,6 +23,7 @@ private struct HudsonDeviceKeychainState: Codable, Sendable {
     let signingKey: Data
     let exchangeKey: Data
     let noiseKey: Data
+    let hardwareBacked: Bool?
     var account: HudsonDeviceAccountRecord?
 }
 
@@ -50,6 +51,7 @@ final class HudsonDevicePlugin: CAPPlugin, CAPBridgedPlugin, @unchecked Sendable
 
     private static let keychainService = "com.hudson.mobile.device"
     private static let pushThreadService = "com.hudson.mobile.push-thread-v1"
+    private static let sharedAccessGroup = "group.com.hudson.mobile"
     private static let hpkePairingWelcomeLabel = "hudson/pairing-welcome/v1"
     private static let hpkeDirectoryKeyLabel = "hudson/dirkey/v1"
     private static let hpkeDirectoryShellKeyLabel = "hudson/directory-key/v1"
@@ -62,7 +64,10 @@ final class HudsonDevicePlugin: CAPPlugin, CAPBridgedPlugin, @unchecked Sendable
     @objc func state(_ call: CAPPluginCall) {
         execute(call) {
             guard let record = try self.readState() else { return [:] }
-            var output: [String: Any] = ["generation": record.generation.uuidString]
+            var output: [String: Any] = [
+                "generation": record.generation.uuidString,
+                "hardwareBacked": record.hardwareBacked ?? false
+            ]
             if let account = record.account {
                 output["account"] = try Self.encodeDictionary(account)
             }
@@ -75,18 +80,31 @@ final class HudsonDevicePlugin: CAPPlugin, CAPBridgedPlugin, @unchecked Sendable
             if let existing = try self.readState(), existing.account != nil {
                 throw HudsonDeviceKeyError.alreadyEnrolled
             }
-            let signing = P256.Signing.PrivateKey()
+            let signingBytes: Data
+            let hardwareBacked: Bool
+            if SecureEnclave.isAvailable,
+               let enclaveKey = try? SecureEnclave.P256.Signing.PrivateKey() {
+                signingBytes = enclaveKey.dataRepresentation
+                hardwareBacked = true
+            } else {
+                signingBytes = P256.Signing.PrivateKey().rawRepresentation
+                hardwareBacked = false
+            }
             let exchange = P256.KeyAgreement.PrivateKey()
             let noise = Curve25519.KeyAgreement.PrivateKey()
             let record = HudsonDeviceKeychainState(
                 generation: UUID(),
-                signingKey: signing.rawRepresentation,
+                signingKey: signingBytes,
                 exchangeKey: exchange.rawRepresentation,
                 noiseKey: noise.rawRepresentation,
+                hardwareBacked: hardwareBacked,
                 account: nil
             )
             try self.writeState(record)
-            return ["generation": record.generation.uuidString]
+            return [
+                "generation": record.generation.uuidString,
+                "hardwareBacked": hardwareBacked
+            ]
         }
     }
 
@@ -132,13 +150,14 @@ final class HudsonDevicePlugin: CAPPlugin, CAPBridgedPlugin, @unchecked Sendable
 
     @objc func publicKeys(_ call: CAPPluginCall) {
         executeGuarded(call) { record in
-            let signing = try P256.Signing.PrivateKey(rawRepresentation: record.signingKey)
+            let signingRaw = try self.signingPublicRaw(record: record)
             let exchange = try P256.KeyAgreement.PrivateKey(rawRepresentation: record.exchangeKey)
             let noise = try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: record.noiseKey)
             return [
-                "sig": Self.p256Point(signing.publicKey.rawRepresentation),
+                "sig": Self.p256Point(signingRaw),
                 "kx": Self.p256Point(exchange.publicKey.rawRepresentation),
-                "nx": Self.base64Url(noise.publicKey.rawRepresentation)
+                "nx": Self.base64Url(noise.publicKey.rawRepresentation),
+                "hardwareBacked": record.hardwareBacked ?? false
             ]
         }
     }
@@ -146,10 +165,27 @@ final class HudsonDevicePlugin: CAPPlugin, CAPBridgedPlugin, @unchecked Sendable
     @objc func sign(_ call: CAPPluginCall) {
         executeGuarded(call) { record in
             let payload = try Self.decodeBytes(call, "bytes")
-            let signing = try P256.Signing.PrivateKey(rawRepresentation: record.signingKey)
-            let signature = try signing.signature(for: payload)
-            return ["bytes": signature.rawRepresentation.base64EncodedString()]
+            let signature = try self.signPayload(record: record, payload: payload)
+            return ["bytes": signature.base64EncodedString()]
         }
+    }
+
+    private func signingPublicRaw(record: HudsonDeviceKeychainState) throws -> Data {
+        if record.hardwareBacked == true {
+            let key = try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: record.signingKey)
+            return key.publicKey.rawRepresentation
+        }
+        let key = try P256.Signing.PrivateKey(rawRepresentation: record.signingKey)
+        return key.publicKey.rawRepresentation
+    }
+
+    private func signPayload(record: HudsonDeviceKeychainState, payload: Data) throws -> Data {
+        if record.hardwareBacked == true {
+            let key = try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: record.signingKey)
+            return try key.signature(for: payload).rawRepresentation
+        }
+        let key = try P256.Signing.PrivateKey(rawRepresentation: record.signingKey)
+        return try key.signature(for: payload).rawRepresentation
     }
 
     @objc func agreeNoise(_ call: CAPPluginCall) {
@@ -326,20 +362,30 @@ final class HudsonDevicePlugin: CAPPlugin, CAPBridgedPlugin, @unchecked Sendable
     }
 
     private func readState() throws -> HudsonDeviceKeychainState? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: Self.keychainService,
-            kSecAttrAccount as String: "primary",
-            kSecAttrSynchronizable as String: false,
-            kSecReturnData as String: true
-        ]
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess, let data = result as? Data else {
-            throw HudsonDeviceKeyError.keychainFailure(status)
+        for includeGroup in [true, false] {
+            var query: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: Self.keychainService,
+                kSecAttrAccount as String: "primary",
+                kSecAttrSynchronizable as String: false,
+                kSecReturnData as String: true
+            ]
+            if includeGroup {
+                query[kSecAttrAccessGroup as String] = Self.sharedAccessGroup
+            }
+            var result: CFTypeRef?
+            let status = SecItemCopyMatching(query as CFDictionary, &result)
+            if status == errSecMissingEntitlement && includeGroup { continue }
+            if status == errSecItemNotFound {
+                if includeGroup { continue }
+                return nil
+            }
+            guard status == errSecSuccess, let data = result as? Data else {
+                throw HudsonDeviceKeyError.keychainFailure(status)
+            }
+            return try JSONDecoder().decode(HudsonDeviceKeychainState.self, from: data)
         }
-        return try JSONDecoder().decode(HudsonDeviceKeychainState.self, from: data)
+        return nil
     }
 
     private func requireState(generation: UUID) throws -> HudsonDeviceKeychainState {
@@ -355,39 +401,58 @@ final class HudsonDevicePlugin: CAPPlugin, CAPBridgedPlugin, @unchecked Sendable
     }
 
     private func upsertKeychainItem(service: String, account: String, data: Data) throws {
-        let baseQuery: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecAttrSynchronizable as String: false
-        ]
-        let updateStatus = SecItemUpdate(
-            baseQuery as CFDictionary,
-            [kSecValueData as String: data] as CFDictionary
-        )
-        if updateStatus == errSecSuccess { return }
-        if updateStatus != errSecItemNotFound {
-            throw HudsonDeviceKeyError.keychainFailure(updateStatus)
-        }
-        var insertQuery = baseQuery
-        insertQuery[kSecValueData as String] = data
-        insertQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        let addStatus = SecItemAdd(insertQuery as CFDictionary, nil)
-        guard addStatus == errSecSuccess else {
+        var lastStatus: OSStatus = errSecSuccess
+        for includeGroup in [true, false] {
+            var baseQuery: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: service,
+                kSecAttrAccount as String: account,
+                kSecAttrSynchronizable as String: false
+            ]
+            if includeGroup {
+                baseQuery[kSecAttrAccessGroup as String] = Self.sharedAccessGroup
+            }
+            let updateStatus = SecItemUpdate(
+                baseQuery as CFDictionary,
+                [kSecValueData as String: data] as CFDictionary
+            )
+            if updateStatus == errSecSuccess { return }
+            if updateStatus == errSecMissingEntitlement && includeGroup {
+                lastStatus = updateStatus
+                continue
+            }
+            if updateStatus != errSecItemNotFound {
+                throw HudsonDeviceKeyError.keychainFailure(updateStatus)
+            }
+            var insertQuery = baseQuery
+            insertQuery[kSecValueData as String] = data
+            insertQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            let addStatus = SecItemAdd(insertQuery as CFDictionary, nil)
+            if addStatus == errSecSuccess { return }
+            if addStatus == errSecMissingEntitlement && includeGroup {
+                lastStatus = addStatus
+                continue
+            }
             throw HudsonDeviceKeyError.keychainFailure(addStatus)
         }
+        throw HudsonDeviceKeyError.keychainFailure(lastStatus)
     }
 
     private func deleteKeychainService(_ service: String, account: String?) {
-        var query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrSynchronizable as String: false
-        ]
-        if let account {
-            query[kSecAttrAccount as String] = account
+        for includeGroup in [true, false] {
+            var query: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: service,
+                kSecAttrSynchronizable as String: false
+            ]
+            if includeGroup {
+                query[kSecAttrAccessGroup as String] = Self.sharedAccessGroup
+            }
+            if let account {
+                query[kSecAttrAccount as String] = account
+            }
+            SecItemDelete(query as CFDictionary)
         }
-        SecItemDelete(query as CFDictionary)
     }
 
     private struct HpkeWrap {

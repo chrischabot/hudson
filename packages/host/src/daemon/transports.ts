@@ -3,6 +3,7 @@ import { sspKnownFeatures } from "@hudson/protocol/ssp";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import type { DeliveryLedgerService } from "../deliveries.ts";
 import type { HostIdentityRecord } from "../identity.ts";
 import type { HostLayout } from "../layout.ts";
 import {
@@ -13,6 +14,9 @@ import {
 	startLocalSspServer,
 } from "../session.ts";
 import { startSspWebSocketListener } from "../ssp-websocket.ts";
+import type { HostStoreWorkerService } from "../store.ts";
+import type { TeamSharingService } from "../team-sharing/index.ts";
+import { makeHostTeamDispatchContext } from "../team-sharing-hooks.ts";
 import { startDaemonNativeCarriers } from "./carriers.ts";
 import { type DaemonDiscoveryRecord, publishDiscoveryRecord } from "./preflight.ts";
 import type { DaemonCalls, DaemonControl, DaemonListeners, HostWatchdog } from "./primitives.ts";
@@ -30,6 +34,10 @@ export const startDaemonTransports = ({
 	listeners,
 	options,
 	late,
+	teamSharing,
+	store,
+	deliveries,
+	triggerDeliveryWake,
 }: {
 	readonly layout: HostLayout;
 	readonly identity: HostIdentityRecord;
@@ -42,6 +50,10 @@ export const startDaemonTransports = ({
 	readonly listeners: DaemonListeners;
 	readonly options: DaemonRuntimeOptions;
 	readonly late: DaemonLateBindings;
+	readonly teamSharing?: TeamSharingService;
+	readonly store?: HostStoreWorkerService;
+	readonly deliveries?: DeliveryLedgerService;
+	readonly triggerDeliveryWake?: () => void;
 }) =>
 	Effect.gen(function* () {
 		const sspFeatures = () =>
@@ -86,12 +98,26 @@ export const startDaemonTransports = ({
 			carrierSockets,
 			late,
 		});
+		const teamDispatchHooks =
+			teamSharing !== undefined && store !== undefined
+				? makeHostTeamDispatchContext({
+						store,
+						deliveries,
+						publisher,
+						triggerDeliveryWake: triggerDeliveryWake ?? (() => undefined),
+						checkoutRoot: layout.home,
+					})
+				: undefined;
 		const sspWebSocket =
 			options.sspWebSocket === false
 				? undefined
 				: yield* startSspWebSocketListener({
 						daemonSock: layout.daemonSock,
 						ownerSock: layout.ownerSock,
+						mediaCaptureRoot: layout.home,
+						mediaAuthToken: daemonAuthToken,
+						...(teamSharing !== undefined ? { teamSharing } : {}),
+						...(teamDispatchHooks !== undefined ? { teamDispatchHooks } : {}),
 						...(options.sspWebSocket?.port !== undefined
 							? { port: options.sspWebSocket.port }
 							: {}),

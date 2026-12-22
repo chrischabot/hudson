@@ -1,5 +1,14 @@
-import { mkdirSync } from "node:fs";
-import { availableParallelism } from "node:os";
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
+import { availableParallelism, tmpdir } from "node:os";
 import { join, normalize, resolve } from "node:path";
 import { killProcessGroup, trackSubprocess } from "../e2e/process-group.ts";
 
@@ -55,6 +64,14 @@ export async function runGroup(
 	}
 }
 
+const SERVICE_MANAGER_SHIMS = [
+	"systemctl",
+	"systemd-run",
+	"launchctl",
+	"loginctl",
+	"busctl",
+] as const;
+
 export async function runTests(
 	args: readonly string[],
 	env?: Readonly<Record<string, string>>,
@@ -73,27 +90,65 @@ export async function runTests(
 		{ name: "together", workers, files: files.filter((file) => !MEASURES_SPEED.has(file)) },
 		{ name: "alone", workers: 1, files: files.filter((file) => MEASURES_SPEED.has(file)) },
 	];
-	let status = 0;
-	for (const pass of passes) {
-		if (pass.files.length === 0) continue;
-		const junit = junitDir
-			? ["--reporter=junit", `--reporter-outfile=${join(junitDir, `${pass.name}.xml`)}`]
-			: [];
-		const code = await runGroup(
-			[
-				"test",
-				"--no-orphans",
-				"--timeout=30000",
-				`--parallel=${pass.workers}`,
-				`--timings=${TIMINGS}`,
-				"--update-timings",
-				...junit,
-				...flags,
-				...pass.files.map((file) => `./${file}`),
-			],
-			env,
+	const guardDir = mkdtempSync(join(tmpdir(), "hudson-test-guard-"));
+	const shimDir = join(guardDir, "shims");
+	const canaryHome = join(guardDir, "inherited-canary");
+	const shimLog = join(guardDir, "shim.log");
+	mkdirSync(shimDir, { recursive: true });
+	mkdirSync(canaryHome, { recursive: true });
+	for (const cmd of SERVICE_MANAGER_SHIMS) {
+		const shimPath = join(shimDir, cmd);
+		writeFileSync(
+			shimPath,
+			`#!/bin/sh\nprintf '%s %s\\n' '${cmd}' "$*" >> "\${HUDSON_TEST_SHIM_LOG:-${shimLog}}"\nexit 97\n`,
 		);
-		if (code !== 0) status = code;
+		chmodSync(shimPath, 0o755);
+	}
+	const basePath = env?.PATH ?? process.env.PATH ?? "";
+	const guardedEnv: Record<string, string> = {
+		...(env ?? {}),
+		PATH: `${shimDir}:${basePath}`,
+		HUDSON_TEST_SHIM_LOG: env?.HUDSON_TEST_SHIM_LOG ?? process.env.HUDSON_TEST_SHIM_LOG ?? shimLog,
+		...(env?.HUDSON_HOME === undefined && process.env.HUDSON_HOME === undefined
+			? { HUDSON_HOME: canaryHome }
+			: {}),
+	};
+	let status = 0;
+	try {
+		for (const pass of passes) {
+			if (pass.files.length === 0) continue;
+			const junit = junitDir
+				? ["--reporter=junit", `--reporter-outfile=${join(junitDir, `${pass.name}.xml`)}`]
+				: [];
+			const code = await runGroup(
+				[
+					"test",
+					"--no-orphans",
+					"--timeout=30000",
+					`--parallel=${pass.workers}`,
+					`--timings=${TIMINGS}`,
+					"--update-timings",
+					...junit,
+					...flags,
+					...pass.files.map((file) => `./${file}`),
+				],
+				guardedEnv,
+			);
+			if (code !== 0) status = code;
+		}
+		if (readdirSync(canaryHome).length > 0) {
+			console.error(`test: HUDSON_HOME canary was mutated at ${canaryHome}`);
+			status = 1;
+		}
+		if (existsSync(shimLog)) {
+			const calls = readFileSync(shimLog, "utf8").trim();
+			if (calls.length > 0) {
+				console.error(`test: unexpected live service manager call(s):\n${calls}`);
+				status = 1;
+			}
+		}
+	} finally {
+		rmSync(guardDir, { recursive: true, force: true });
 	}
 	return status;
 }

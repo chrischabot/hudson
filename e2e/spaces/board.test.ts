@@ -9,7 +9,7 @@ test(
 		const { page } = await openRoom(stack, daemon);
 		await page.keyboard.press("ControlOrMeta+k");
 		await page.getByRole("combobox", { name: "Search commands and threads" }).fill("Spaces");
-		await page.getByRole("option", { name: "Spaces", exact: true }).click();
+		await page.getByRole("option", { name: "Interactive pages", exact: true }).click();
 		const index = page.locator('[data-slot="spaces-index"]');
 		await index.getByText("No Spaces yet.").waitFor();
 

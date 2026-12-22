@@ -455,11 +455,27 @@ export function recordSeatOfflineMissSync(
 	};
 }
 
-type WeeklyReviewAction = "keep" | "coach" | "warn" | "replace";
+export type WeeklyReviewAction = "keep" | "coach" | "warn" | "replace";
 
 export function evaluateWeeklyReviewLadder(consecutivePoorWeeks: number): WeeklyReviewAction {
 	if (consecutivePoorWeeks <= 0) return "keep";
 	if (consecutivePoorWeeks === 1) return "coach";
 	if (consecutivePoorWeeks === 2) return "warn";
 	return "replace";
+}
+
+export function recordSeatWeeklyReviewSync(
+	tx: SqliteSyncTx,
+	input: { readonly seatId: string; readonly consecutivePoorWeeks: number; readonly nowMs: number },
+): {
+	readonly seatId: string;
+	readonly action: WeeklyReviewAction;
+	readonly seatState: StaffSeatState;
+} {
+	const seat = getSeatOrThrow(tx, input.seatId);
+	const action = evaluateWeeklyReviewLadder(input.consecutivePoorWeeks);
+	if (action === "replace" && seat.state === "active") {
+		recordSeatOfflineMissSync(tx, seat.id, input.nowMs);
+	}
+	return { seatId: seat.id, action, seatState: seat.state };
 }

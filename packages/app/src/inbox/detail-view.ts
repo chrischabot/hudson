@@ -1,7 +1,7 @@
 import type * as Html from "@effect/ui/html/Html";
 import { asSentence } from "@hudson/protocol/decision-view";
 import { renderIcon } from "@hudson/ui";
-import { clockLabel } from "@hudson/ui-logic/inbox";
+import { clockLabel, isThreadAlwaysAllowed } from "@hudson/ui-logic/inbox";
 import { attachments } from "./attachments.ts";
 import { choices, otherAnswers, primaryAction, sharedHold } from "./choices.ts";
 import { comparison } from "./comparison.ts";
@@ -27,17 +27,21 @@ const SEND_TEXT: Readonly<Record<InboxDetail["send"], string | null>> = {
 	changed: null,
 };
 
-function scopeReview<Msg>(h: Html.H<Msg>, detail: InboxDetail) {
+function ApprovalReceiptCard<Msg>(h: Html.H<Msg>, detail: InboxDetail) {
 	const { action, item } = detail;
-	if (!detail.scopeOpen || item === null || action === null) return null;
+	if (item === null || action === null) return null;
 	if (action.kind !== "decision" && action.kind !== "interaction") return null;
 	const rows: (readonly [string, string])[] = [
 		["Request", item.ask],
 		["Where", item.projectName ?? item.subject],
 	];
+	const technical: (readonly [string, string])[] = [];
+	let policyLabel = "Allowed once only";
+	let threadAlways = false;
 	if (action.kind === "decision" && action.card.approval) {
 		const { terms } = action.card.approval;
 		const effect = terms.action;
+		rows.push(["Operation", effect.op]);
 		if ("recipient" in effect) rows.push(["Goes to", effect.recipient]);
 		if (effect.op === "spend")
 			rows.push([
@@ -48,15 +52,83 @@ function scopeReview<Msg>(h: Html.H<Msg>, detail: InboxDetail) {
 			]);
 		if ("connector" in effect && effect.connector) rows.push(["Affects", effect.connector.target]);
 		rows.push(["Expires", new Date(terms.expiresMs).toLocaleString()]);
+		const reason =
+			effect.op === "spend" || effect.op === "disclose" || effect.op === "delete_resource"
+				? effect.op
+				: "external";
+		threadAlways = isThreadAlwaysAllowed(reason);
+		policyLabel = threadAlways
+			? "Can allow for this thread"
+			: "Allowed once only (thread-wide grant prohibited)";
+		technical.push(
+			["Effect key", terms.effectKey],
+			["Thread", terms.thread],
+			["Generation", String(terms.generation)],
+			["Terms digest", action.digest],
+		);
+	} else if (action.kind === "interaction") {
+		const reason =
+			typeof action.payload.reason === "string"
+				? action.payload.reason
+				: action.form === "approval"
+					? "shell"
+					: "external";
+		threadAlways = action.form === "approval" && isThreadAlwaysAllowed(reason);
+		policyLabel = threadAlways ? "Always allow in this thread available" : "Allowed once only";
+		technical.push(
+			["Interaction", action.interactionId],
+			["Thread", action.threadId],
+			["Revision", String(action.revision)],
+		);
 	}
 	return h.section
-		.attrs({ "data-slot": "inbox-scope", "aria-labelledby": "inbox-scope-title" })
+		.attrs({
+			"data-slot": "inbox-scope",
+			"data-approval-receipt": "true",
+			"data-thread-always": threadAlways ? "true" : "false",
+			"aria-labelledby": "inbox-scope-title",
+		})
 		.children(
-			h.h3
-				.attrs({ id: "inbox-scope-title", tabindex: "-1" })
-				.children("Check this before it happens"),
+			h.div
+				.attr("data-slot", "approval-receipt-header")
+				.style({
+					display: "flex",
+					alignItems: "center",
+					justifyContent: "space-between",
+					gap: "8px",
+				})
+				.children(
+					h.h3
+						.attrs({ id: "inbox-scope-title", tabindex: "-1" })
+						.children("Check this before it happens"),
+					h.span
+						.attrs({ "data-slot": "approval-policy-badge" })
+						.style({
+							fontSize: "12px",
+							padding: "2px 8px",
+							borderRadius: "999px",
+							background: "var(--mc-hover)",
+						})
+						.children(policyLabel),
+				),
 			h.dl.children(rows.flatMap(([term, value]) => [h.dt.children(term), h.dd.children(value)])),
+			technical.length > 0
+				? h.details
+						.attrs({ "data-slot": "approval-technical-details" })
+						.style({ marginTop: "8px", fontSize: "13px", color: "var(--mc-quiet)" })
+						.children(
+							h.summary.children("Technical provenance"),
+							h.dl.children(
+								technical.flatMap(([term, value]) => [h.dt.children(term), h.dd.children(value)]),
+							),
+						)
+				: null,
 		);
+}
+
+function scopeReview<Msg>(h: Html.H<Msg>, detail: InboxDetail) {
+	if (!detail.scopeOpen) return null;
+	return ApprovalReceiptCard(h, detail);
 }
 
 function changedNotice<Msg>(h: Html.H<Msg>, detail: InboxDetail, emit: Emit<Msg>) {
@@ -222,16 +294,63 @@ function dock<Msg>(h: Html.H<Msg>, detail: InboxDetail, emit: Emit<Msg>) {
 		);
 }
 
+export interface InboxPeekTailState {
+	readonly open: boolean;
+	readonly threadId?: string | undefined;
+	readonly title?: string | undefined;
+	readonly lines: readonly { readonly role: string; readonly text: string }[];
+}
+
 export function inboxDetailView<Msg>(
 	h: Html.H<Msg>,
 	options: {
 		readonly data: InboxViewData;
 		readonly detail: InboxDetail;
 		readonly emit: Emit<Msg>;
+		readonly hideHeader?: boolean;
+		readonly explained?: ReadonlySet<string>;
+		readonly onExplain?: (itemId: string) => Msg;
+		readonly peekTail?: InboxPeekTailState | undefined;
+		readonly onPeekTail?: ((threadId: string | null) => Msg) | undefined;
 	},
 ) {
 	const { data, detail, emit } = options;
 	const { item } = detail;
+	const explainAsked =
+		item !== null &&
+		(options.explained?.has(item.itemId) === true ||
+			detail.panel === "why" ||
+			detail.exchange.some((entry) => entry.answer === null));
+	const explainButton =
+		item !== null && item.tab === "needs_you"
+			? h.button
+					.attrs({
+						type: "button",
+						"data-slot": "inbox-explain",
+						"data-asked": explainAsked ? "true" : "false",
+						...(explainAsked || detail.send === "sending" || detail.send === "checking"
+							? { disabled: "" }
+							: {}),
+					})
+					.style({
+						height: "30px",
+						padding: "0 10px",
+						borderRadius: "15px",
+						border: "1px solid var(--mc-line)",
+						background: "var(--mc-paper)",
+						color: "var(--mc-ink)",
+						fontSize: "13px",
+						fontWeight: "500",
+						whiteSpace: "nowrap",
+						flex: "none",
+					})
+					.on("click", () =>
+						options.onExplain
+							? options.onExplain(item.itemId)
+							: emit({ kind: "panel", value: "why" }),
+					)
+					.children(explainAsked ? "Asked" : "Explain")
+			: null;
 	const crumb =
 		item?.tab === "in_progress" ? "In progress" : item?.tab === "closed" ? "Closed" : "Inbox";
 	const header = h.header.attrs({ "data-slot": "inbox-header", "data-detail": "true" }).children(
@@ -251,6 +370,19 @@ export function inboxDetailView<Msg>(
 					.children(renderIcon(h, "check", { size: 14 }), data.handed.text)
 			: null,
 		h.div.attr("data-slot", "inbox-header-actions").children(
+			explainButton,
+			options.onPeekTail && item?.actor.threadId
+				? h.button
+						.attrs({
+							type: "button",
+							"data-slot": "inbox-peek-button",
+							"aria-expanded": options.peekTail?.open ? "true" : "false",
+						})
+						.on("click", () =>
+							options.onPeekTail?.(options.peekTail?.open ? null : (item.actor.threadId ?? null)),
+						)
+						.children("Peek chat tail")
+				: null,
 			item?.tab === "needs_you" && data.beside === null
 				? [
 						iconButton(h, {
@@ -362,7 +494,7 @@ export function inboxDetailView<Msg>(
 		detail.body.length + detail.evidence.length + detail.artifacts.length === 0;
 	const sent = item.tab === "in_progress" ? detail.change : null;
 	return h.div.attr("data-slot", "inbox-detail").children(
-		header,
+		options.hideHeader ? null : header,
 		h.div.attrs({ "data-slot": "inbox-detail-scroll" }).children(
 			h.article
 				.key(item.itemId)
@@ -475,6 +607,9 @@ export function inboxDetailView<Msg>(
 								]
 							: null,
 						scopeReview(h, detail),
+						options.hideHeader && explainButton
+							? h.div.style({ marginTop: "12px" }).children(explainButton)
+							: null,
 					),
 					exchangeView(h, detail),
 					relatedView(h, detail, emit),
@@ -485,6 +620,38 @@ export function inboxDetailView<Msg>(
 						? h.p
 								.attrs({ "data-slot": "inbox-receipt", role: "status", "data-state": detail.send })
 								.children(status)
+						: null,
+					options.peekTail?.open
+						? h.aside
+								.attrs({
+									"data-slot": "inbox-peek-tail",
+									role: "region",
+									"aria-label": options.peekTail.title ?? "Chat tail",
+								})
+								.children(
+									h.div.attr("data-slot", "inbox-peek-header").children(
+										h.strong.children(options.peekTail.title ?? "Recent conversation"),
+										options.onPeekTail
+											? h.button
+													.attrs({ type: "button", "data-slot": "inbox-link" })
+													.on("click", () => options.onPeekTail?.(null))
+													.children("Hide")
+											: null,
+									),
+									options.peekTail.lines.length === 0
+										? h.p.attr("data-slot", "inbox-peek-empty").children("No recent messages yet.")
+										: h.ul.attr("data-slot", "inbox-peek-lines").children(
+												options.peekTail.lines.map((line, i) =>
+													h.li
+														.key(String(i))
+														.attr("data-role", line.role)
+														.children(
+															h.strong.children(`${line.role}: `),
+															h.span.children(line.text),
+														),
+												),
+											),
+								)
 						: null,
 				),
 		),

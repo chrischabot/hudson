@@ -16,6 +16,7 @@ import type { SspMethodContract } from "./primitives.ts";
 export const membershipContracts = {
 	"host.membership.initialize": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		directLocalOnly: true,
 		params: args({
 			account: AccountIdString,
@@ -26,6 +27,7 @@ export const membershipContracts = {
 	},
 	"host.placement.commit": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		directLocalOnly: true,
 		params: args({
 			id: UuidV7,
@@ -58,6 +60,7 @@ export const membershipContracts = {
 	},
 	"host.placement.freeze": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		directLocalOnly: true,
 		params: args({
 			id: UuidV7,

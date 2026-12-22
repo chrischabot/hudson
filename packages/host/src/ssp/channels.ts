@@ -13,6 +13,7 @@ import * as Schema from "effect/Schema";
 import { generateDaemonUlid } from "../call-support.ts";
 import { HostCallError } from "../errors.ts";
 import { contracted, type SspDeps, type SspHandler, type SspHandlers } from "./context.ts";
+import { getHostWaveServices } from "./host-services-registry.ts";
 
 const decode = <M extends keyof typeof sspMethodTable>(method: M, params: unknown) =>
 	Effect.try({
@@ -452,7 +453,12 @@ export const makeChannelsHandlers = (deps: SspDeps): SspHandlers => {
 						(error) => new HostCallError({ code: "invalid", message: error.message }),
 					),
 				);
-				return yield* channels.setNoticePreferences(prefs);
+				const saved = yield* channels.setNoticePreferences(prefs);
+				const firewall = getHostWaveServices(deps.store)?.attentionFirewall;
+				if (firewall) {
+					yield* firewall.setFocusedThread(prefs.focus?.threads[0] ?? null);
+				}
+				return saved;
 			}),
 		"chief.briefing": contracted(({ params }) =>
 			Effect.gen(function* () {

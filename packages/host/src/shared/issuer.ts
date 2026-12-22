@@ -19,19 +19,22 @@ import {
 	writingRoom,
 } from "@hudson/project/shared-reviews";
 import { base64UrlDecode, base64UrlEncode, randomBytes } from "@hudson/protocol/crypto";
-import type {
-	LivePacket,
-	Pointing,
-	SharedAct,
-	SharedMessage,
-	SharedOption,
-	SharedPage,
-	SharedView,
+import {
+	type LivePacket,
+	type Pointing,
+	type SharedAct,
+	type SharedMessage,
+	type SharedOption,
+	type SharedPage,
+	SharedPageMediaType,
+	type SharedView,
 } from "@hudson/protocol/shared-ops";
 import { type ContactCard, contactKey } from "@hudson/protocol/shared-review";
 import type { SqliteReadSyncTx, SqliteSyncTx } from "@hudson/store/sqlite";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import { asRecord, mapStoreErr } from "../call-support.ts";
 import { HostCallError } from "../errors.ts";
 import type { HostMissions } from "../ssp/context.ts";
@@ -76,12 +79,18 @@ const pageOf = (tx: SqliteReadSyncTx, scope: string, digest: string): SharedPage
 	if (!found)
 		throw new SharedRefusal({ code: "closed", message: "This version is no longer available." });
 	const { bytes, kind, mediaType, name, title } = describeArtifact(scope, found);
+	const validMediaType = Schema.decodeUnknownOption(SharedPageMediaType)(mediaType);
+	if (Option.isNone(validMediaType))
+		throw new SharedRefusal({
+			code: "invalid",
+			message: `${title} can’t be shared. Its media type is not supported.`,
+		});
 	return {
 		digest,
 		name,
 		title,
 		kind,
-		mediaType,
+		mediaType: validMediaType.value,
 		bytes,
 		data: kind === "file" ? null : base64UrlEncode(found.bytes),
 	};

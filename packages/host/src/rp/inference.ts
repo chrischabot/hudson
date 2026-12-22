@@ -1,6 +1,13 @@
+import { rejectedCapability } from "@hudson/inference/catalogue";
 import { parseDecisionRequest } from "@hudson/inference/decisions";
 import { evaluateHierarchicalCaps } from "@hudson/inference/governor";
-import { BACKGROUND_CONSENT_TEXT_VERSION, type PlanLeaseRequest } from "@hudson/inference/types";
+import {
+	BACKGROUND_CONSENT_TEXT_VERSION,
+	CAPABILITY_LEARNING_TTL_MS,
+	CAPABILITY_NAMES,
+	type CapabilityName,
+	type PlanLeaseRequest,
+} from "@hudson/inference/types";
 import { canonicalJson, sha256Hex } from "@hudson/protocol/canonical";
 import { InferenceProfileId, ProjectId, ThreadId } from "@hudson/protocol/ids";
 import { mintUuidv7 } from "@hudson/shared/identity";
@@ -362,7 +369,12 @@ export const makeInferenceHandlers = (deps: RpDaemonDispatcherDeps): RpHandlers 
 					yield* inference.capacity.release(lease.planLeaseId, ownerOf(call));
 					return { ...route };
 				}
-				return { ...lease, ...route };
+				const govState = yield* inference.governor.profileState(request.profileId);
+				return {
+					...lease,
+					...route,
+					...(govState.generation !== undefined ? { attemptGeneration: govState.generation } : {}),
+				};
 			}),
 		"inference.renew": (call) =>
 			Effect.gen(function* () {
@@ -423,11 +435,19 @@ export const makeInferenceHandlers = (deps: RpDaemonDispatcherDeps): RpHandlers 
 				const profileId = yield* decodeProfile(call.params.profileId);
 				yield* inference.governor.recordLimitSignal({
 					profileId,
-					kind: "plan_limited",
+					kind: call.params.code === "rate_limited" ? "rate_limited" : "plan_limited",
 					...(typeof call.params.resetAt === "number" ? { resetAtMs: call.params.resetAt } : {}),
+					...(typeof call.params.retryAfterMs === "number"
+						? { retryAfterMs: call.params.retryAfterMs }
+						: {}),
+					...(typeof call.params.attemptGeneration === "number"
+						? { attemptGeneration: call.params.attemptGeneration }
+						: {}),
 				});
 				yield* inference
-					.updateProfile(profileId, (current) => ({ ...current, limitState: "limited" }))
+					.updateProfile(profileId, (c) =>
+						c.limitState === "limited" ? c : { ...c, limitState: "limited" },
+					)
 					.pipe(Effect.ignore);
 				return {};
 			}),
@@ -436,14 +456,25 @@ export const makeInferenceHandlers = (deps: RpDaemonDispatcherDeps): RpHandlers 
 				const inference = yield* requireInference(deps);
 				const profileId = yield* decodeProfile(call.params.profileId);
 				const sharing = String(call.params.code).startsWith("subscription_sharing_");
+				const retryAfterMs =
+					typeof call.params.retryAfterMs === "number"
+						? call.params.retryAfterMs
+						: sharing
+							? 60_000
+							: 5_000;
 				yield* inference.governor.recordLimitSignal({
 					profileId,
 					kind: "unavailable",
-					retryAfterMs: sharing ? 60_000 : 5_000,
+					retryAfterMs,
+					...(typeof call.params.attemptGeneration === "number"
+						? { attemptGeneration: call.params.attemptGeneration }
+						: {}),
 				});
 				if (sharing)
 					yield* inference
-						.updateProfile(profileId, (current) => ({ ...current, limitState: "unavailable" }))
+						.updateProfile(profileId, (c) =>
+							c.limitState === "unavailable" ? c : { ...c, limitState: "unavailable" },
+						)
 						.pipe(Effect.ignore);
 				return {};
 			}),
@@ -540,15 +571,52 @@ export const makeInferenceHandlers = (deps: RpDaemonDispatcherDeps): RpHandlers 
 					call.params.profileId === undefined
 						? yield* boundProfile(call.threadId)
 						: yield* decodeProfile(call.params.profileId);
+				const customTool = call.params.customTool === true;
+				const ttl12h =
+					call.params.ttl12h === true ||
+					call.params.capability === "promptCacheOptionsTtl12h" ||
+					call.params.capability === "promptCacheNestedTtl12h";
+				const context =
+					customTool || ttl12h
+						? { ...(customTool ? { customTool } : {}), ...(ttl12h ? { ttl12h } : {}) }
+						: undefined;
+				const model = String(call.params.model);
+				const param = String(call.params.param);
 				yield* inference.catalogue
 					.learn({
 						profileId,
-						model: String(call.params.model),
-						param: String(call.params.param),
+						model,
+						param,
 						threadId: Schema.decodeUnknownSync(ThreadId)(call.threadId),
-						...(call.params.customTool === true ? { context: true } : {}),
+						...(context ? { context } : {}),
 					})
-					.pipe(Effect.mapError((e) => invalid(e.message)));
+					.pipe(
+						Effect.catchIf(
+							(err) => err._tag === "InferenceFailure" && err.code === "model_not_found",
+							(err) => {
+								const capability =
+									typeof call.params.capability === "string" &&
+									CAPABILITY_NAMES.includes(call.params.capability as CapabilityName)
+										? (call.params.capability as CapabilityName)
+										: rejectedCapability(param, context);
+								if (!capability) return Effect.fail(err);
+								return Effect.flatMap(Clock.currentTimeMillis, (nowMs) =>
+									inference.catalogue.recordObservation({
+										route: "siwc",
+										profileId,
+										model,
+										capability,
+										source: "learned",
+										state: "no",
+										param,
+										observedAtMs: nowMs,
+										expiresAtMs: nowMs + CAPABILITY_LEARNING_TTL_MS,
+									}),
+								);
+							},
+						),
+						Effect.mapError((e) => invalid(e.message)),
+					);
 				return {};
 			}),
 		"inference.model.rebind": (call) =>
@@ -561,6 +629,8 @@ export const makeInferenceHandlers = (deps: RpDaemonDispatcherDeps): RpHandlers 
 					prefixEpoch: number;
 				};
 				const profileId = yield* decodeProfile(current.profileId);
+				if (call.params.cause === "model_not_found")
+					yield* inference.catalogue.refresh(profileId).pipe(Effect.ignore);
 				const context = yield* inference.catalogue
 					.context(profileId)
 					.pipe(
@@ -569,17 +639,18 @@ export const makeInferenceHandlers = (deps: RpDaemonDispatcherDeps): RpHandlers 
 						),
 					);
 				const classes = context.classes as Readonly<Record<string, string | null>>;
-				const replacement = classes[current.modelClass] ?? classes.standard ?? null;
+				const replacement =
+					classes[current.modelClass] ??
+					classes.standard ??
+					classes.deep ??
+					classes.utility ??
+					null;
 				if (
 					!replacement ||
 					replacement === current.model ||
 					!context.models.some((m) => m.slug === replacement)
 				)
-					return {
-						kind: "suspended",
-						reason: "auth_required",
-						detail: "model_unavailable",
-					};
+					return { kind: "suspended", reason: "auth_required", detail: "model_unavailable" };
 				const { pending: _pending, ...rest } = current;
 				return {
 					kind: "rebound",

@@ -1,3 +1,6 @@
+import { Database } from "bun:sqlite";
+import { existsSync, readdirSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { base64UrlEncode } from "@hudson/protocol/crypto";
 import { sspMethodTable } from "@hudson/protocol/ssp";
 import {
@@ -5,8 +8,9 @@ import {
 	diagnosticBundleCalls,
 	diagnosticFileCalls,
 } from "@hudson/telemetry/bundle";
-import type { DoctorError } from "@hudson/telemetry/doctor";
+import type { DoctorError, DoctorRow } from "@hudson/telemetry/doctor";
 import type { ObservabilityError } from "@hudson/telemetry/observations";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { HostCallError, type HostCallErrorCode } from "../errors.ts";
@@ -63,6 +67,164 @@ const window = (params: Record<string, unknown>) => {
 		...(toMs !== undefined ? { toMs } : {}),
 		...(typeof params.limit === "number" ? { limit: params.limit } : {}),
 	};
+};
+
+interface HarnessProblemRecord {
+	readonly category: string;
+	readonly summary: string;
+	readonly toolName: string;
+	readonly blocking: boolean;
+	readonly createdMs: number;
+}
+
+interface ToolFailureRow {
+	readonly tool: string;
+	readonly errorClass: string;
+	readonly count: number;
+}
+
+const readThreadProblemsSync = (
+	dbPath: string,
+	sinceMs: number,
+	redact: (text: string) => string,
+): readonly HarnessProblemRecord[] => {
+	if (!existsSync(dbPath)) return [];
+	let db: Database | undefined;
+	try {
+		db = new Database(dbPath, { readonly: true, create: false });
+		db.exec("PRAGMA query_only = ON; PRAGMA busy_timeout = 200;");
+		const rows = db
+			.query<{ readonly created_ms: number; readonly payload_json: string }, [number]>(
+				"SELECT created_ms, payload_json FROM thread_entries WHERE kind = 'notice' AND search_text LIKE 'harness_problem:%' AND created_ms >= ? ORDER BY created_ms DESC LIMIT 200",
+			)
+			.all(sinceMs);
+		const results: HarnessProblemRecord[] = [];
+		for (const row of rows) {
+			try {
+				const parsed = JSON.parse(row.payload_json) as Record<string, unknown>;
+				if (
+					parsed.kind !== "harness_problem" ||
+					typeof parsed.category !== "string" ||
+					typeof parsed.summary !== "string"
+				) {
+					continue;
+				}
+				const toolName =
+					typeof parsed.toolName === "string" && parsed.toolName.trim().length > 0
+						? redact(parsed.toolName.trim())
+						: "report_problem";
+				results.push({
+					category: redact(parsed.category),
+					summary: redact(parsed.summary),
+					toolName,
+					blocking: parsed.blocking === true,
+					createdMs: row.created_ms,
+				});
+			} catch {}
+		}
+		return results;
+	} catch {
+		return [];
+	} finally {
+		db?.close();
+	}
+};
+
+const collectHarnessProblems = (
+	deps: SspDeps,
+	sinceMs: number,
+	project?: string,
+): Effect.Effect<readonly HarnessProblemRecord[]> =>
+	Effect.gen(function* () {
+		const redact = (text: string) => deps.telemetry.redactor.diagnosticText(text);
+		const placed = yield* deps.store
+			.read((tx) =>
+				tx.all<{ readonly directory_path: string; readonly project_id: string | null }>(
+					"SELECT directory_path, project_id FROM threads WHERE placement_state = 'here' AND lifecycle != 'deleted'",
+				),
+			)
+			.pipe(Effect.catch(() => Effect.succeed([] as const)));
+		const dbPaths = new Set<string>();
+		for (const row of placed) {
+			if (project !== undefined && row.project_id !== project) continue;
+			dbPaths.add(resolve(join(row.directory_path, "thread.sqlite")));
+		}
+		if (project === undefined && existsSync(deps.layout.threadsDir)) {
+			try {
+				for (const entry of readdirSync(deps.layout.threadsDir, { withFileTypes: true })) {
+					if (!entry.isDirectory()) continue;
+					dbPaths.add(resolve(join(deps.layout.threadsDir, entry.name, "thread.sqlite")));
+				}
+			} catch {}
+		}
+		const records: HarnessProblemRecord[] = [];
+		for (const dbPath of dbPaths) {
+			for (const record of readThreadProblemsSync(dbPath, sinceMs, redact)) {
+				records.push(record);
+			}
+		}
+		return records;
+	});
+
+const harnessProblemDoctorRows = (
+	problems: readonly HarnessProblemRecord[],
+): readonly DoctorRow[] => {
+	if (problems.length === 0) return [];
+	const byCategory = new Map<
+		string,
+		{ count: number; blockingCount: number; latestSummary: string; latestMs: number }
+	>();
+	for (const item of problems) {
+		const current = byCategory.get(item.category);
+		if (!current) {
+			byCategory.set(item.category, {
+				count: 1,
+				blockingCount: item.blocking ? 1 : 0,
+				latestSummary: item.summary,
+				latestMs: item.createdMs,
+			});
+			continue;
+		}
+		current.count += 1;
+		if (item.blocking) current.blockingCount += 1;
+		if (item.createdMs > current.latestMs) {
+			current.latestMs = item.createdMs;
+			current.latestSummary = item.summary;
+		}
+	}
+	return [...byCategory.entries()].map(([category, group]) => ({
+		code: `harness.problem.${category}`,
+		status: "warn",
+		detail: `${group.count} harness problem report(s) (${category}${group.blockingCount > 0 ? `, ${group.blockingCount} blocking` : ""}): ${group.latestSummary}`,
+	}));
+};
+
+const mergeToolFailureProblems = (
+	rows: readonly ToolFailureRow[],
+	problems: readonly HarnessProblemRecord[],
+): readonly ToolFailureRow[] => {
+	if (problems.length === 0) return rows;
+	const merged = new Map<string, { tool: string; errorClass: string; count: number }>();
+	for (const row of rows) {
+		const key = `${row.tool}\0${row.errorClass}`;
+		const prev = merged.get(key);
+		merged.set(key, {
+			tool: row.tool,
+			errorClass: row.errorClass,
+			count: (prev?.count ?? 0) + row.count,
+		});
+	}
+	for (const problem of problems) {
+		const errorClass = `harness_problem:${problem.category}`;
+		const key = `${problem.toolName}\0${errorClass}`;
+		const prev = merged.get(key);
+		merged.set(key, {
+			tool: problem.toolName,
+			errorClass,
+			count: (prev?.count ?? 0) + 1,
+		});
+	}
+	return [...merged.values()].sort((a, b) => b.count - a.count);
 };
 
 export const observeSspHandlers = (
@@ -134,12 +296,26 @@ export const makeDiagnosticsHandlers = (deps: SspDeps): SspHandlers => {
 		"diagnostics.crashes.get": fileCall,
 		"diagnostics.doctor.run": ownerOnly((call) =>
 			decodeParams("diagnostics.doctor.run", call.params).pipe(
-				Effect.andThen(Effect.all([doctor.run(), liveDoctorFindings(deps, call)])),
+				Effect.andThen(
+					Clock.currentTimeMillis.pipe(
+						Effect.flatMap((nowMs) =>
+							Effect.all([
+								doctor.run(),
+								liveDoctorFindings(deps, call),
+								collectHarnessProblems(deps, nowMs - 24 * 3_600_000),
+							]),
+						),
+					),
+				),
 				Effect.mapError((error) =>
 					error instanceof HostCallError ? error : telemetryError(error),
 				),
-				Effect.map(([recorded, live]) => ({
-					findings: [...recorded.filter((row) => !LIVE_DOCTOR_CODES.has(row.code)), ...live],
+				Effect.map(([recorded, live, problems]) => ({
+					findings: [
+						...recorded.filter((row) => !LIVE_DOCTOR_CODES.has(row.code)),
+						...live,
+						...harnessProblemDoctorRows(problems),
+					],
 				})),
 			),
 		),
@@ -185,15 +361,24 @@ export const makeDiagnosticsHandlers = (deps: SspDeps): SspHandlers => {
 		),
 		"diagnostics.tools.failures": ownerOnly(({ params }) =>
 			decodeParams("diagnostics.tools.failures", params).pipe(
-				Effect.flatMap((p) =>
-					observability
-						.queryToolFailures({
-							sinceHours: p.sinceHours as number,
-							...(typeof p.project === "string" ? { project: p.project as never } : {}),
-						})
-						.pipe(Effect.mapError(telemetryError)),
-				),
-				Effect.map((rows) => ({ rows })),
+				Effect.flatMap((p) => {
+					const sinceHours = p.sinceHours as number;
+					const project = typeof p.project === "string" ? p.project : undefined;
+					return Clock.currentTimeMillis.pipe(
+						Effect.flatMap((nowMs) =>
+							Effect.all([
+								observability
+									.queryToolFailures({
+										sinceHours,
+										...(project !== undefined ? { project: project as never } : {}),
+									})
+									.pipe(Effect.mapError(telemetryError)),
+								collectHarnessProblems(deps, nowMs - sinceHours * 3_600_000, project),
+							]),
+						),
+					);
+				}),
+				Effect.map(([rows, problems]) => ({ rows: mergeToolFailureProblems(rows, problems) })),
 			),
 		),
 	};

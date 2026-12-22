@@ -84,15 +84,13 @@ export function defaultViewportFacts(): HostViewportFacts {
 }
 
 function clampNumber(value: number, min: number, max: number): number {
-	if (!Number.isFinite(value)) return min;
-	if (max < min) return min;
+	if (!Number.isFinite(value) || max < min) return min;
 	return Math.max(min, Math.min(max, value));
 }
 
 export function resolveWidthClass(viewportWidthPx: number): WidthClass {
 	if (viewportWidthPx < MEDIUM_MIN_WIDTH_PX) return "compact";
-	if (viewportWidthPx < WIDE_MIN_WIDTH_PX) return "medium";
-	return "wide";
+	return viewportWidthPx < WIDE_MIN_WIDTH_PX ? "medium" : "wide";
 }
 
 export function resolveInspectorPlacement(
@@ -101,13 +99,10 @@ export function resolveInspectorPlacement(
 	widthClass: WidthClass,
 ): InspectorPlacement {
 	if (widthClass === "compact") return "sheet-full";
-	if (
-		mainWidthPx >= INSPECTOR_DOCK_OPEN_PX ||
+	return mainWidthPx >= INSPECTOR_DOCK_OPEN_PX ||
 		(previous === "docked" && mainWidthPx >= INSPECTOR_DOCK_CLOSE_PX)
-	) {
-		return "docked";
-	}
-	return "sheet-side";
+		? "docked"
+		: "sheet-side";
 }
 
 function resolveBottomPlacement(
@@ -116,8 +111,9 @@ function resolveBottomPlacement(
 	widthClass: WidthClass,
 ): BottomPlacement {
 	if (widthClass === "compact") return "sheet-bottom";
-	const usableHeight = Math.max(0, viewportHeightPx - Math.max(0, keyboardInsetPx));
-	return usableHeight >= BOTTOM_DOCK_MIN_HEIGHT_PX ? "docked" : "sheet-bottom";
+	return Math.max(0, viewportHeightPx - Math.max(0, keyboardInsetPx)) >= BOTTOM_DOCK_MIN_HEIGHT_PX
+		? "docked"
+		: "sheet-bottom";
 }
 
 export function resolveSidebarLayout(
@@ -221,9 +217,9 @@ export function createShellLayoutPolicy(initial?: {
 			sidebarOpen: initial?.sidebarOpen ?? true,
 			sidebarPreferredWidthPx: initial?.sidebarPreferredWidthPx ?? SIDEBAR_DEFAULT_WIDTH_PX,
 		});
-		const initialSnap = evaluateShellLayout(initialFacts, null, yield* Ref.get(prefsRef));
-		const snapshot = yield* SubscriptionRef.make(initialSnap);
-
+		const snapshot = yield* SubscriptionRef.make(
+			evaluateShellLayout(initialFacts, null, yield* Ref.get(prefsRef)),
+		);
 		const recompute = (
 			nextFacts?: HostViewportFacts,
 			patch?: { readonly sidebarOpen?: boolean; readonly sidebarPreferredWidthPx?: number },
@@ -244,7 +240,6 @@ export function createShellLayoutPolicy(initial?: {
 					evaluateShellLayout(nextFacts ?? prev.facts, prev, prefs),
 				);
 			});
-
 		return {
 			snapshot,
 			updateViewport: (facts) => recompute(facts),
@@ -321,34 +316,18 @@ export function computeSplitBounds(region: PanelRegion, capacityPx: number): Spl
 	const cfg = SPLIT_PANEL_CONFIGS[region];
 	const safeCapacity = Number.isFinite(capacityPx) ? Math.max(0, capacityPx) : 0;
 	const rawMax = Math.min(safeCapacity * cfg.maxRatio, safeCapacity - cfg.primaryFloorPx);
-	if (rawMax < cfg.minPx) {
-		return {
-			available: false,
-			capacityPx: safeCapacity,
-			minPx: cfg.minPx,
-			maxPx: 0,
-		};
-	}
-	return {
-		available: true,
-		capacityPx: safeCapacity,
-		minPx: cfg.minPx,
-		maxPx: Math.floor(rawMax),
-	};
+	if (rawMax < cfg.minPx)
+		return { available: false, capacityPx: safeCapacity, minPx: cfg.minPx, maxPx: 0 };
+	return { available: true, capacityPx: safeCapacity, minPx: cfg.minPx, maxPx: Math.floor(rawMax) };
 }
 
 function splitPercentages(
 	actualPx: number,
 	capacityPx: number,
 ): { readonly primaryPercent: number; readonly secondaryPercent: number } {
-	if (capacityPx <= 0 || actualPx <= 0) {
-		return { primaryPercent: 100, secondaryPercent: 0 };
-	}
+	if (capacityPx <= 0 || actualPx <= 0) return { primaryPercent: 100, secondaryPercent: 0 };
 	const secondaryPercent = clampNumber((actualPx * 100) / capacityPx, 0, 100);
-	return {
-		primaryPercent: 100 - secondaryPercent,
-		secondaryPercent,
-	};
+	return { primaryPercent: 100 - secondaryPercent, secondaryPercent };
 }
 
 export function createSplitPanelState(
@@ -381,7 +360,7 @@ export function applySplitViewportResize(
 	capacityPx: number,
 ): SplitPanelState {
 	const bounds = computeSplitBounds(state.region, capacityPx);
-	if (!bounds.available) {
+	if (!bounds.available)
 		return {
 			...state,
 			actualPx: 0,
@@ -389,8 +368,7 @@ export function applySplitViewportResize(
 			primaryPercent: 100,
 			secondaryPercent: 0,
 		};
-	}
-	if (state.collapsed) {
+	if (state.collapsed)
 		return {
 			...state,
 			actualPx: 0,
@@ -398,14 +376,12 @@ export function applySplitViewportResize(
 			primaryPercent: 100,
 			secondaryPercent: 0,
 		};
-	}
 	const clamped = clampNumber(state.committedPreferredPx, bounds.minPx, bounds.maxPx);
-	const pct = splitPercentages(clamped, bounds.capacityPx);
 	return {
 		...state,
 		actualPx: clamped,
 		transientClamp: clamped !== state.committedPreferredPx,
-		...pct,
+		...splitPercentages(clamped, bounds.capacityPx),
 	};
 }
 
@@ -415,14 +391,9 @@ export function applySplitUserResize(
 	capacityPx: number,
 ): { readonly state: SplitPanelState; readonly shouldPersist: boolean } {
 	const bounds = computeSplitBounds(state.region, capacityPx);
-	if (!bounds.available) {
-		return {
-			state: applySplitViewportResize(state, capacityPx),
-			shouldPersist: false,
-		};
-	}
+	if (!bounds.available)
+		return { state: applySplitViewportResize(state, capacityPx), shouldPersist: false };
 	const clamped = Math.round(clampNumber(requestedPx, bounds.minPx, bounds.maxPx));
-	const pct = splitPercentages(clamped, bounds.capacityPx);
 	return {
 		state: {
 			...state,
@@ -430,7 +401,7 @@ export function applySplitUserResize(
 			actualPx: clamped,
 			collapsed: false,
 			transientClamp: false,
-			...pct,
+			...splitPercentages(clamped, bounds.capacityPx),
 		},
 		shouldPersist: clamped >= bounds.minPx,
 	};
@@ -441,15 +412,9 @@ export function applySplitKeyboard(
 	key: SplitKeyboardKey,
 	capacityPx: number,
 	options?: { readonly rtl?: boolean },
-): {
-	readonly handled: boolean;
-	readonly state: SplitPanelState;
-	readonly shouldPersist: boolean;
-} {
+): { readonly handled: boolean; readonly state: SplitPanelState; readonly shouldPersist: boolean } {
 	const bounds = computeSplitBounds(state.region, capacityPx);
-	if (!bounds.available) {
-		return { handled: false, state, shouldPersist: false };
-	}
+	if (!bounds.available) return { handled: false, state, shouldPersist: false };
 	const cfg = SPLIT_PANEL_CONFIGS[state.region];
 	const current = state.collapsed
 		? 0
@@ -458,7 +423,6 @@ export function applySplitKeyboard(
 	if (key === "Enter") {
 		if (state.collapsed) {
 			const restored = clampNumber(state.committedPreferredPx, bounds.minPx, bounds.maxPx);
-			const pct = splitPercentages(restored, bounds.capacityPx);
 			return {
 				handled: true,
 				state: {
@@ -466,7 +430,7 @@ export function applySplitKeyboard(
 					actualPx: restored,
 					collapsed: false,
 					transientClamp: restored !== state.committedPreferredPx,
-					...pct,
+					...splitPercentages(restored, bounds.capacityPx),
 				},
 				shouldPersist: false,
 			};
@@ -484,32 +448,33 @@ export function applySplitKeyboard(
 			shouldPersist: false,
 		};
 	}
-
-	if (key === "Home") {
-		const res = applySplitUserResize(state, bounds.minPx, capacityPx);
-		return { handled: true, ...res };
-	}
-	if (key === "End") {
-		const res = applySplitUserResize(state, bounds.maxPx, capacityPx);
-		return { handled: true, ...res };
-	}
-
+	if (key === "Home")
+		return { handled: true, ...applySplitUserResize(state, bounds.minPx, capacityPx) };
+	if (key === "End")
+		return { handled: true, ...applySplitUserResize(state, bounds.maxPx, capacityPx) };
 	if (state.region === "inspector") {
-		if (key !== "ArrowLeft" && key !== "ArrowRight") {
+		if (key !== "ArrowLeft" && key !== "ArrowRight")
 			return { handled: false, state, shouldPersist: false };
-		}
 		const growKey = options?.rtl ? "ArrowRight" : "ArrowLeft";
-		const delta = key === growKey ? cfg.stepPx : -cfg.stepPx;
-		const res = applySplitUserResize(state, current + delta, capacityPx);
-		return { handled: true, ...res };
+		return {
+			handled: true,
+			...applySplitUserResize(
+				state,
+				current + (key === growKey ? cfg.stepPx : -cfg.stepPx),
+				capacityPx,
+			),
+		};
 	}
-
-	if (key !== "ArrowUp" && key !== "ArrowDown") {
+	if (key !== "ArrowUp" && key !== "ArrowDown")
 		return { handled: false, state, shouldPersist: false };
-	}
-	const delta = key === "ArrowUp" ? cfg.stepPx : -cfg.stepPx;
-	const res = applySplitUserResize(state, current + delta, capacityPx);
-	return { handled: true, ...res };
+	return {
+		handled: true,
+		...applySplitUserResize(
+			state,
+			current + (key === "ArrowUp" ? cfg.stepPx : -cfg.stepPx),
+			capacityPx,
+		),
+	};
 }
 
 export function validatePersistedSplitLayout(
@@ -537,14 +502,11 @@ export function validatePersistedSplitLayout(
 	}
 }
 
+type PanelSource = "owner" | "agent" | "route" | "restore" | "default";
+
 interface PanelRouteContext {
 	readonly pathname: string;
 	readonly threadId?: string;
-	readonly panel?: string;
-	readonly item?: string;
-}
-
-interface PanelSearchParams {
 	readonly panel?: string;
 	readonly item?: string;
 }
@@ -567,18 +529,7 @@ interface PanelTab {
 	readonly kind: string;
 	readonly item?: string;
 	readonly region: PanelRegion;
-	readonly source: "owner" | "agent" | "route" | "restore" | "default";
-}
-
-interface ClosedPanelEntry {
-	readonly tab: PanelTab;
-	readonly index: number;
-}
-
-interface PanelFocusTarget {
-	readonly scopeKey: string;
-	readonly tabKey: string;
-	readonly version: number;
+	readonly source: PanelSource;
 }
 
 export interface PanelScopeState {
@@ -588,15 +539,19 @@ export interface PanelScopeState {
 	readonly visible: Readonly<Partial<Record<PanelRegion, string>>>;
 	readonly last: Readonly<Partial<Record<PanelRegion, string>>>;
 	readonly presentation: Readonly<Partial<Record<PanelRegion, PanelPresentation>>>;
-	readonly closed: readonly ClosedPanelEntry[];
+	readonly closed: readonly { readonly tab: PanelTab; readonly index: number }[];
 	readonly parkedViewerKeys: readonly string[];
 	readonly ownerChosen: boolean;
 	readonly agentOpened: boolean;
 	readonly currentRegion: PanelRegion;
 	readonly pendingRequest: PanelRequest | null;
-	readonly pendingSource: "owner" | "agent" | "route" | "restore" | "default" | null;
+	readonly pendingSource: PanelSource | null;
 	readonly pendingRoute: PanelRouteContext | null;
-	readonly focusTarget: PanelFocusTarget | null;
+	readonly focusTarget: {
+		readonly scopeKey: string;
+		readonly tabKey: string;
+		readonly version: number;
+	} | null;
 }
 
 interface PanelTabViewState {
@@ -608,17 +563,14 @@ interface PanelTabViewState {
 	readonly presentation: PanelPresentation | null;
 }
 
-function panelScopeKey(route: Pick<PanelRouteContext, "pathname" | "threadId">): string {
-	return route.threadId ? `thread/${route.threadId}` : `route/${route.pathname}`;
-}
+const panelScopeKey = (route: Pick<PanelRouteContext, "pathname" | "threadId">): string =>
+	route.threadId ? `thread/${route.threadId}` : `route/${route.pathname}`;
 
-export function panelTabKey(kind: string, item?: string): string {
-	return JSON.stringify([kind, item ?? null]);
-}
+export const panelTabKey = (kind: string, item?: string): string =>
+	JSON.stringify([kind, item ?? null]);
 
-function panelScopedTabAtomKey(scopeKey: string, tabKey: string): string {
-	return `${scopeKey}\0${tabKey}`;
-}
+const panelScopedTabAtomKey = (scopeKey: string, tabKey: string): string =>
+	`${scopeKey}\0${tabKey}`;
 
 function emptyPanelScopeState(scopeKey: string, threadId?: string): PanelScopeState {
 	return {
@@ -690,7 +642,7 @@ export interface PanelDockStoreService {
 	readonly getScope: (scopeKey: string) => Effect.Effect<PanelScopeState>;
 	readonly bindRoute: (
 		route: PanelRouteContext,
-		writeSearch: (search: PanelSearchParams) => void,
+		writeSearch: (search: { readonly panel?: string; readonly item?: string }) => void,
 	) => Effect.Effect<void>;
 	readonly openOwner: (
 		scopeKey: string,
@@ -753,7 +705,9 @@ export function createPanelDockStore(options?: {
 		const scopeRoutes = new Map<string, PanelRouteContext>();
 		const routeRef = yield* Ref.make<PanelRouteContext>({ pathname: "/" });
 		const routeKeyRef = yield* Ref.make<string | null>(null);
-		const writeSearchRef = yield* Ref.make<((search: PanelSearchParams) => void) | null>(null);
+		const writeSearchRef = yield* Ref.make<
+			((search: { readonly panel?: string; readonly item?: string }) => void) | null
+		>(null);
 		const suppressedSearchesRef = yield* Ref.make<ReadonlySet<string>>(new Set());
 		const focusVersionRef = yield* Ref.make(0);
 
@@ -775,11 +729,10 @@ export function createPanelDockStore(options?: {
 				scopes.set(nextScope.scopeKey, nextScope);
 				atomRegistry.set(panelScopeAtomCoreFamily(nextScope.scopeKey), nextScope);
 
-				const affectedTabKeys = new Set<string>();
-				if (prevScope) {
-					for (const tab of prevScope.tabs) affectedTabKeys.add(tab.key);
-				}
-				for (const tab of nextScope.tabs) affectedTabKeys.add(tab.key);
+				const affectedTabKeys = new Set<string>([
+					...(prevScope?.tabs ?? []).map((t) => t.key),
+					...nextScope.tabs.map((t) => t.key),
+				]);
 				for (const tabKey of affectedTabKeys) {
 					const prevView = prevScope ? deriveTabViewState(prevScope, tabKey) : null;
 					const nextView = deriveTabViewState(nextScope, tabKey);
@@ -809,7 +762,7 @@ export function createPanelDockStore(options?: {
 				const route = yield* Ref.get(routeRef);
 				if (panelScopeKey(route) !== scope.scopeKey) return;
 				const tab = currentTabOf(scope);
-				const nextSearch: PanelSearchParams = tab
+				const nextSearch: { readonly panel?: string; readonly item?: string } = tab
 					? { panel: tab.kind, ...(tab.item !== undefined ? { item: tab.item } : {}) }
 					: {};
 				if (route.panel === nextSearch.panel && route.item === nextSearch.item) return;
@@ -838,7 +791,7 @@ export function createPanelDockStore(options?: {
 		const openInScope = (
 			scopeKey: string,
 			request: PanelRequest,
-			source: "owner" | "agent" | "route" | "restore" | "default",
+			source: PanelSource,
 			routeOverride?: PanelRouteContext,
 		): Effect.Effect<boolean> =>
 			Effect.gen(function* () {
@@ -849,9 +802,7 @@ export function createPanelDockStore(options?: {
 				}
 				const kinds = yield* Ref.get(kindsRef);
 				const scope = yield* getOrCreateScope(scopeKey, route.threadId);
-				if (source === "agent" && scope.ownerChosen) {
-					return false;
-				}
+				if (source === "agent" && scope.ownerChosen) return false;
 				const descriptor = kinds.get(request.kind);
 				if (!descriptor) {
 					yield* commitScope({
@@ -862,9 +813,7 @@ export function createPanelDockStore(options?: {
 					});
 					return false;
 				}
-				if (!descriptor.appliesTo(route)) {
-					return false;
-				}
+				if (!descriptor.appliesTo(route)) return false;
 				const key = panelTabKey(request.kind, request.item);
 				const existingTab = scope.tabs.find((t) => t.key === key);
 				const nextTabs = [...scope.tabs];
@@ -880,9 +829,8 @@ export function createPanelDockStore(options?: {
 						region: descriptor.region,
 						source,
 					};
-					const closedIdx = nextClosed.findIndex((entry) => entry.tab.key === key);
-					const closedEntry = closedIdx >= 0 ? nextClosed[closedIdx] : undefined;
-					if (closedIdx >= 0) {
+					const closedEntry = nextClosed.find((entry) => entry.tab.key === key);
+					if (closedEntry !== undefined) {
 						nextClosed = nextClosed.filter((entry) => entry.tab.key !== key);
 					}
 					const insertAt =
@@ -896,7 +844,6 @@ export function createPanelDockStore(options?: {
 				const nextFocusVersion = shouldFocus
 					? yield* Ref.updateAndGet(focusVersionRef, (v) => v + 1)
 					: yield* Ref.get(focusVersionRef);
-
 				const prevVisibleKey = scope.visible[tab.region];
 				let nextParked = scope.parkedViewerKeys.filter((k) => k !== tab.key);
 				if (prevVisibleKey && prevVisibleKey !== tab.key) {
@@ -928,6 +875,13 @@ export function createPanelDockStore(options?: {
 				yield* emitRouteSearch(nextScope, source === "default" || source === "route");
 				return true;
 			});
+
+		const openTab = (scopeKey: string, tab: PanelTab, focus = true) =>
+			openInScope(
+				scopeKey,
+				{ kind: tab.kind, ...(tab.item !== undefined ? { item: tab.item } : {}), focus },
+				"owner",
+			);
 
 		const service: PanelDockStoreService = {
 			atomRegistry,
@@ -963,8 +917,7 @@ export function createPanelDockStore(options?: {
 						nextRoute.panel ?? null,
 						nextRoute.item ?? null,
 					]);
-					const prevSig = yield* Ref.get(routeKeyRef);
-					if (prevSig === nextSig) return;
+					if ((yield* Ref.get(routeKeyRef)) === nextSig) return;
 					yield* Ref.set(routeRef, nextRoute);
 					yield* Ref.set(routeKeyRef, nextSig);
 					const wasProgrammatic = yield* Ref.modify(suppressedSearchesRef, (set) => {
@@ -973,8 +926,7 @@ export function createPanelDockStore(options?: {
 						next.delete(nextSig);
 						return [true, next] as const;
 					});
-					if (wasProgrammatic) return;
-					if (nextRoute.panel) {
+					if (!wasProgrammatic && nextRoute.panel) {
 						yield* openInScope(
 							scopeKey,
 							{
@@ -991,35 +943,26 @@ export function createPanelDockStore(options?: {
 			openProactive: (scopeKey, request, route) => openInScope(scopeKey, request, "agent", route),
 			selectTab: (scopeKey, region, tabKey, focus = false) =>
 				Effect.gen(function* () {
-					const scope = yield* getOrCreateScope(scopeKey);
-					const tab = scope.tabs.find((t) => t.region === region && t.key === tabKey);
-					if (!tab) return false;
-					return yield* openInScope(
-						scopeKey,
-						{
-							kind: tab.kind,
-							...(tab.item !== undefined ? { item: tab.item } : {}),
-							focus,
-						},
-						"owner",
+					const tab = (yield* getOrCreateScope(scopeKey)).tabs.find(
+						(t) => t.region === region && t.key === tabKey,
 					);
+					return tab ? yield* openTab(scopeKey, tab, focus) : false;
 				}),
 			setPresentation: (scopeKey, region, presentation) =>
 				Effect.gen(function* () {
 					const scope = yield* getOrCreateScope(scopeKey);
 					const activeKey = scope.visible[region];
-					let nextParked = scope.parkedViewerKeys;
-					if (presentation === "park" && activeKey) {
-						nextParked = addParkedViewer(nextParked, activeKey);
-					} else if (presentation !== "park" && activeKey) {
-						nextParked = nextParked.filter((k) => k !== activeKey);
-					}
-					const nextScope: PanelScopeState = {
+					const nextParked =
+						presentation === "park" && activeKey
+							? addParkedViewer(scope.parkedViewerKeys, activeKey)
+							: presentation !== "park" && activeKey
+								? scope.parkedViewerKeys.filter((k) => k !== activeKey)
+								: scope.parkedViewerKeys;
+					return yield* commitScope({
 						...scope,
 						presentation: { ...scope.presentation, [region]: presentation },
 						parkedViewerKeys: nextParked,
-					};
-					return yield* commitScope(nextScope);
+					});
 				}),
 			hideRegion: (scopeKey, region) =>
 				Effect.gen(function* () {
@@ -1044,25 +987,13 @@ export function createPanelDockStore(options?: {
 			showRegion: (scopeKey, region, defaultKind) =>
 				Effect.gen(function* () {
 					const scope = yield* getOrCreateScope(scopeKey);
-					const lastKey = scope.last[region];
 					const candidate =
-						scope.tabs.find((t) => t.key === lastKey) ??
+						scope.tabs.find((t) => t.key === scope.last[region]) ??
 						[...scope.tabs].reverse().find((t) => t.region === region);
-					if (candidate) {
-						return yield* openInScope(
-							scopeKey,
-							{
-								kind: candidate.kind,
-								...(candidate.item !== undefined ? { item: candidate.item } : {}),
-								focus: true,
-							},
-							"owner",
-						);
-					}
-					if (defaultKind) {
-						return yield* openInScope(scopeKey, { kind: defaultKind, focus: true }, "owner");
-					}
-					return false;
+					if (candidate) return yield* openTab(scopeKey, candidate, true);
+					return defaultKind
+						? yield* openInScope(scopeKey, { kind: defaultKind, focus: true }, "owner")
+						: false;
 				}),
 			closeTab: (scopeKey, region) =>
 				Effect.gen(function* () {
@@ -1071,8 +1002,7 @@ export function createPanelDockStore(options?: {
 					const activeKey = scope.visible[targetRegion];
 					if (!activeKey) return scope;
 					const index = scope.tabs.findIndex((t) => t.key === activeKey);
-					if (index < 0) return scope;
-					const tab = scope.tabs[index];
+					const tab = index >= 0 ? scope.tabs[index] : undefined;
 					if (!tab) return scope;
 					const nextTabs = [...scope.tabs.slice(0, index), ...scope.tabs.slice(index + 1)];
 					const closedStack = [...scope.closed, { tab, index }];
@@ -1115,52 +1045,32 @@ export function createPanelDockStore(options?: {
 				}),
 			reopenClosedTab: (scopeKey) =>
 				Effect.gen(function* () {
-					const scope = yield* getOrCreateScope(scopeKey);
-					const entry = scope.closed[scope.closed.length - 1];
-					if (!entry) return false;
-					return yield* openInScope(
-						scopeKey,
-						{
-							kind: entry.tab.kind,
-							...(entry.tab.item !== undefined ? { item: entry.tab.item } : {}),
-							focus: true,
-						},
-						"owner",
-					);
+					const entry = (yield* getOrCreateScope(scopeKey)).closed.at(-1);
+					return entry ? yield* openTab(scopeKey, entry.tab, true) : false;
 				}),
 			cycleTab: (scopeKey, delta) =>
 				Effect.gen(function* () {
 					const scope = yield* getOrCreateScope(scopeKey);
 					const regionTabs = scope.tabs.filter((t) => t.region === scope.currentRegion);
-					if (regionTabs.length === 0) return false;
-					const activeKey = scope.visible[scope.currentRegion];
-					const idx = regionTabs.findIndex((t) => t.key === activeKey);
-					if (idx < 0) return false;
-					const nextTab = regionTabs[(idx + delta + regionTabs.length) % regionTabs.length];
-					if (!nextTab) return false;
-					return yield* openInScope(
-						scopeKey,
-						{
-							kind: nextTab.kind,
-							...(nextTab.item !== undefined ? { item: nextTab.item } : {}),
-							focus: true,
-						},
-						"owner",
-					);
+					const idx = regionTabs.findIndex((t) => t.key === scope.visible[scope.currentRegion]);
+					const nextTab =
+						idx >= 0
+							? regionTabs[(idx + delta + regionTabs.length) % regionTabs.length]
+							: undefined;
+					return nextTab ? yield* openTab(scopeKey, nextTab, true) : false;
 				}),
 			toggleMaximise: (scopeKey, region) =>
 				Effect.gen(function* () {
 					const scope = yield* getOrCreateScope(scopeKey);
 					const targetRegion = region ?? scope.currentRegion;
 					if (!scope.visible[targetRegion]) return scope;
-					const currentPres = scope.presentation[targetRegion] ?? "dock";
-					const nextPres: PanelPresentation = currentPres === "maximised" ? "dock" : "maximised";
-					const nextScope: PanelScopeState = {
+					const nextPres: PanelPresentation =
+						(scope.presentation[targetRegion] ?? "dock") === "maximised" ? "dock" : "maximised";
+					return yield* commitScope({
 						...scope,
 						presentation: { ...scope.presentation, [targetRegion]: nextPres },
 						currentRegion: targetRegion,
-					};
-					return yield* commitScope(nextScope);
+					});
 				}),
 			getScopeAtom: (scopeKey) => panelScopeAtomCoreFamily(scopeKey),
 			getTabAtom: (scopeKey, tabKey) =>
@@ -1198,16 +1108,6 @@ interface OverlayDismissResult {
 	readonly consumed: boolean;
 }
 
-function resolveOverlayFocusReturn(
-	entry: Pick<OverlayEntry, "triggerId">,
-	isAvailable: (elementId: string) => boolean,
-): string {
-	if (entry.triggerId && isAvailable(entry.triggerId)) {
-		return entry.triggerId;
-	}
-	return "main";
-}
-
 export interface OverlayStackPolicyService {
 	readonly entries: SubscriptionRef.SubscriptionRef<readonly OverlayEntry[]>;
 	readonly push: (entry: Omit<OverlayEntry, "order">) => Effect.Effect<OverlayEntry>;
@@ -1224,15 +1124,13 @@ export class OverlayStackPolicy extends Context.Service<
 	OverlayStackPolicyService
 >()("@hudson/ui-logic/OverlayStackPolicy") {}
 
-function sortOverlayStack(entries: readonly OverlayEntry[]): readonly OverlayEntry[] {
-	return [...entries].sort((a, b) => a.order - b.order);
-}
+const sortOverlayStack = (entries: readonly OverlayEntry[]): readonly OverlayEntry[] =>
+	[...entries].sort((a, b) => a.order - b.order);
 
 export function createOverlayStackPolicy(): Effect.Effect<OverlayStackPolicyService> {
 	return Effect.gen(function* () {
 		const entries = yield* SubscriptionRef.make<readonly OverlayEntry[]>([]);
 		const seqRef = yield* Ref.make(0);
-
 		return {
 			entries,
 			push: (entry) =>
@@ -1247,30 +1145,33 @@ export function createOverlayStackPolicy(): Effect.Effect<OverlayStackPolicyServ
 			remove: (id) =>
 				SubscriptionRef.modify(entries, (list) => {
 					const found = list.find((e) => e.id === id) ?? null;
-					if (!found) return [null, list] as const;
-					return [found, list.filter((e) => e.id !== id)] as const;
+					return found
+						? ([found, list.filter((e) => e.id !== id)] as const)
+						: ([null, list] as const);
 				}),
-			top: () =>
-				SubscriptionRef.get(entries).pipe(
-					Effect.map((list) => (list.length > 0 ? (list[list.length - 1] ?? null) : null)),
-				),
+			top: () => SubscriptionRef.get(entries).pipe(Effect.map((list) => list.at(-1) ?? null)),
 			dismissTopmost: (reason, isTriggerAvailable = () => true) =>
 				SubscriptionRef.modify(
 					entries,
 					(list): readonly [OverlayDismissResult, readonly OverlayEntry[]] => {
-						const topmost = list.length > 0 ? list[list.length - 1] : undefined;
+						const topmost = list.at(-1);
 						if (!topmost) {
 							return [{ dismissed: null, focusTargetId: "main", consumed: false }, list] as const;
 						}
-						if (reason === "escape" && !topmost.dismissOnEscape) {
+						if (
+							(reason === "escape" && !topmost.dismissOnEscape) ||
+							(reason === "outside-press" && !topmost.dismissOnOutsidePress)
+						) {
 							return [{ dismissed: null, focusTargetId: "main", consumed: true }, list] as const;
 						}
-						if (reason === "outside-press" && !topmost.dismissOnOutsidePress) {
-							return [{ dismissed: null, focusTargetId: "main", consumed: true }, list] as const;
-						}
-						const nextList = list.slice(0, -1);
-						const focusTargetId = resolveOverlayFocusReturn(topmost, isTriggerAvailable);
-						return [{ dismissed: topmost, focusTargetId, consumed: true }, nextList] as const;
+						const focusTargetId =
+							topmost.triggerId && isTriggerAvailable(topmost.triggerId)
+								? topmost.triggerId
+								: "main";
+						return [
+							{ dismissed: topmost, focusTargetId, consumed: true },
+							list.slice(0, -1),
+						] as const;
 					},
 				),
 		};
@@ -1294,60 +1195,29 @@ interface ScrollAnchorState {
 	readonly datasetGeneration: number;
 }
 
-interface ScrollMetrics {
-	readonly scrollTopPx: number;
-	readonly scrollHeightPx: number;
-	readonly clientHeightPx: number;
-	readonly visibleAnchorKey: string | null;
-	readonly visibleAnchorOffsetPx: number;
-}
-
-interface ScrollCompensationPlan {
-	readonly writeScrollTopDeltaPx: number;
-	readonly scrollToBottom: boolean;
-	readonly suppressedByUserIntent: boolean;
-}
-
-export function createScrollAnchorState(datasetGeneration = 1): ScrollAnchorState {
-	return {
-		mode: "following-bottom",
-		anchorKey: null,
-		pixelOffset: 0,
-		distanceFromBottomPx: 0,
-		targetKey: null,
-		peekPx: SCROLL_PEEK_PX,
-		automatedWritesHalted: false,
-		datasetGeneration,
-	};
-}
-
-function computeDistanceFromBottom(
-	metrics: Pick<ScrollMetrics, "scrollTopPx" | "scrollHeightPx" | "clientHeightPx">,
-): number {
-	return Math.max(0, metrics.scrollHeightPx - metrics.clientHeightPx - metrics.scrollTopPx);
-}
-
-export function onUserScroll(state: ScrollAnchorState, metrics: ScrollMetrics): ScrollAnchorState {
-	const distance = computeDistanceFromBottom(metrics);
-	if (distance <= SCROLL_BOTTOM_THRESHOLD_PX) {
-		return {
-			...state,
-			mode: "following-bottom",
-			anchorKey: metrics.visibleAnchorKey,
-			pixelOffset: metrics.visibleAnchorOffsetPx,
-			distanceFromBottomPx: distance,
-			targetKey: null,
-			automatedWritesHalted: false,
-		};
-	}
+export function onUserScroll(
+	state: ScrollAnchorState,
+	metrics: {
+		readonly scrollTopPx: number;
+		readonly scrollHeightPx: number;
+		readonly clientHeightPx: number;
+		readonly visibleAnchorKey: string | null;
+		readonly visibleAnchorOffsetPx: number;
+	},
+): ScrollAnchorState {
+	const distance = Math.max(
+		0,
+		metrics.scrollHeightPx - metrics.clientHeightPx - metrics.scrollTopPx,
+	);
+	const following = distance <= SCROLL_BOTTOM_THRESHOLD_PX;
 	return {
 		...state,
-		mode: "free-scrolling",
+		mode: following ? "following-bottom" : "free-scrolling",
 		anchorKey: metrics.visibleAnchorKey,
 		pixelOffset: metrics.visibleAnchorOffsetPx,
 		distanceFromBottomPx: distance,
 		targetKey: null,
-		automatedWritesHalted: true,
+		automatedWritesHalted: !following,
 	};
 }
 
@@ -1355,11 +1225,9 @@ export function onUserScrollIntentInterrupt(state: ScrollAnchorState): ScrollAnc
 	return {
 		...state,
 		mode:
-			state.mode === "following-bottom"
+			state.mode === "following-bottom" || state.mode === "settling-jump"
 				? "free-scrolling"
-				: state.mode === "settling-jump"
-					? "free-scrolling"
-					: state.mode,
+				: state.mode,
 		targetKey: null,
 		automatedWritesHalted: true,
 	};
@@ -1386,9 +1254,7 @@ export function settleJumpToMessage(
 	resolvedAnchorKey: string,
 	pixelOffset: number,
 ): ScrollAnchorState {
-	if (state.automatedWritesHalted || state.mode !== "settling-jump") {
-		return state;
-	}
+	if (state.automatedWritesHalted || state.mode !== "settling-jump") return state;
 	return {
 		...state,
 		mode: "anchored-to-message",
@@ -1398,10 +1264,27 @@ export function settleJumpToMessage(
 	};
 }
 
+export function createScrollAnchorState(datasetGeneration = 1): ScrollAnchorState {
+	return {
+		mode: "following-bottom",
+		anchorKey: null,
+		pixelOffset: 0,
+		distanceFromBottomPx: 0,
+		targetKey: null,
+		peekPx: SCROLL_PEEK_PX,
+		automatedWritesHalted: false,
+		datasetGeneration,
+	};
+}
+
 export function planReflowCompensation(
 	state: ScrollAnchorState,
 	anchorOffsetDeltaPx: number,
-): ScrollCompensationPlan {
+): {
+	readonly writeScrollTopDeltaPx: number;
+	readonly scrollToBottom: boolean;
+	readonly suppressedByUserIntent: boolean;
+} {
 	if (state.automatedWritesHalted || state.mode === "free-scrolling") {
 		return {
 			writeScrollTopDeltaPx: 0,
@@ -1410,11 +1293,7 @@ export function planReflowCompensation(
 		};
 	}
 	if (state.mode === "following-bottom") {
-		return {
-			writeScrollTopDeltaPx: 0,
-			scrollToBottom: true,
-			suppressedByUserIntent: false,
-		};
+		return { writeScrollTopDeltaPx: 0, scrollToBottom: true, suppressedByUserIntent: false };
 	}
 	return {
 		writeScrollTopDeltaPx: anchorOffsetDeltaPx,
@@ -1459,9 +1338,7 @@ export class BoundedHeightCache {
 	set(key: HeightCacheKey, heightPx: number): void {
 		if (!Number.isFinite(heightPx) || heightPx < 0) return;
 		const encoded = encodeHeightCacheKey(key);
-		if (this.#entries.has(encoded)) {
-			this.#entries.delete(encoded);
-		}
+		if (this.#entries.has(encoded)) this.#entries.delete(encoded);
 		this.#entries.set(encoded, heightPx);
 		while (this.#entries.size > this.#maxEntries) {
 			const oldest = this.#entries.keys().next().value;
@@ -1472,14 +1349,123 @@ export class BoundedHeightCache {
 
 	clearDataset(datasetGeneration: number): void {
 		const prefix = `${datasetGeneration}|`;
-		for (const key of this.#entries.keys()) {
-			if (key.startsWith(prefix)) {
-				this.#entries.delete(key);
-			}
-		}
+		for (const key of this.#entries.keys()) if (key.startsWith(prefix)) this.#entries.delete(key);
 	}
 
 	clear(): void {
 		this.#entries.clear();
 	}
 }
+
+const SPLIT_PANE_MIN_PX = 240;
+const SPLIT_STEP_RATIO = 0.05;
+
+export interface SplitThreadState {
+	readonly left: string | null;
+	readonly right: string | null;
+	readonly ratio: number;
+	readonly focus: "left" | "right";
+}
+
+interface SplitPaneDomSlot {
+	readonly threadId: string;
+	readonly side: "left" | "right";
+	readonly gridColumn: 1 | 3;
+	readonly focused: boolean;
+}
+
+export function createSplitThreadState(
+	left: string | null = null,
+	right: string | null = null,
+	ratio = 0.5,
+	focus: "left" | "right" = "left",
+): SplitThreadState {
+	return { left, right, ratio: clampNumber(ratio, 0.15, 0.85), focus };
+}
+
+export const isSplitViewActive = (s: SplitThreadState): boolean =>
+	s.left !== null && s.right !== null && s.left !== s.right;
+
+export function openSplitThread(
+	state: SplitThreadState,
+	threadId: string,
+	side: "left" | "right" = "right",
+): SplitThreadState {
+	const other =
+		side === "left"
+			? state.right === threadId
+				? state.left
+				: state.right
+			: state.left === threadId
+				? state.right
+				: state.left;
+	const clean = other === threadId ? null : other;
+	return side === "left"
+		? { ...state, left: threadId, right: clean, focus: "left" }
+		: { ...state, left: clean, right: threadId, focus: "right" };
+}
+
+export const closeSplitThread = (
+	state: SplitThreadState,
+	side: "left" | "right",
+): SplitThreadState =>
+	side === "left"
+		? { ...state, left: state.right, right: null, focus: "left" }
+		: { ...state, right: null, focus: "left" };
+
+export const swapSplitThreads = (state: SplitThreadState): SplitThreadState =>
+	!isSplitViewActive(state)
+		? state
+		: {
+				...state,
+				left: state.right,
+				right: state.left,
+				ratio: clampNumber(1 - state.ratio, 0.15, 0.85),
+				focus: state.focus === "left" ? "right" : "left",
+			};
+
+export function setSplitThreadRatio(
+	state: SplitThreadState,
+	ratio: number,
+	containerWidthPx?: number,
+): SplitThreadState {
+	const minR =
+		containerWidthPx !== undefined && containerWidthPx > SPLIT_PANE_MIN_PX * 2 + 1
+			? SPLIT_PANE_MIN_PX / containerWidthPx
+			: 0.15;
+	return { ...state, ratio: clampNumber(ratio, minR, 1 - minR) };
+}
+
+export const focusSplitPane = (
+	state: SplitThreadState,
+	side: "left" | "right",
+): SplitThreadState => (state.focus === side ? state : { ...state, focus: side });
+
+export function stepSplitThreadRatio(state: SplitThreadState, key: string): SplitThreadState {
+	const map: Record<string, number> = {
+		ArrowLeft: state.ratio - SPLIT_STEP_RATIO,
+		ArrowRight: state.ratio + SPLIT_STEP_RATIO,
+		Home: 0.25,
+		End: 0.75,
+		Enter: 0.5,
+	};
+	const next = map[key];
+	return next === undefined ? state : setSplitThreadRatio(state, next);
+}
+
+export function orderedSplitPaneSlots(state: SplitThreadState): readonly SplitPaneDomSlot[] {
+	if (!isSplitViewActive(state) || !state.left || !state.right) return [];
+	// invariant(02-desktop-ui-§4.4): keep split panes sorted by threadId in DOM order so swaps only flip gridColumn without unmounting
+	const mk = (threadId: string, side: "left" | "right", gridColumn: 1 | 3): SplitPaneDomSlot => ({
+		threadId,
+		side,
+		gridColumn,
+		focused: state.focus === side,
+	});
+	return [mk(state.left, "left", 1), mk(state.right, "right", 3)].sort((a, b) =>
+		a.threadId.localeCompare(b.threadId),
+	);
+}
+
+export const isMiddleThirdSplitBand = (y: number, top: number, h: number): boolean =>
+	Number.isFinite(h) && h > 0 && Math.abs(y - (top + h / 2)) <= h / 6;

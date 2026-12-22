@@ -2,6 +2,30 @@ import { resolveRepositoryRef } from "@hudson/agent/scm";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import {
+	BranchProtectionRequired,
+	CheckRuns,
+	CommitStatuses,
+	GitLabApprovals,
+	GitLabCommitStatuses,
+	GitLabDiscussion,
+	GitLabDiscussions,
+	GitLabJobs,
+	GitLabMerged,
+	GitLabMergeRequest,
+	GitLabMergeRequests,
+	GitLabPipelines,
+	GitLabProject,
+	GitLabUsers,
+	GraphReply,
+	Merged,
+	Pull,
+	Pulls,
+	Repository,
+	Reviews,
+	ReviewThreads,
+	ThreadParent,
+} from "./runner-forge-schemas.ts";
 
 const REQUEST_TIMEOUT_MS = 30_000;
 const PAGE = 100;
@@ -114,185 +138,6 @@ export const resolveForgeBinding = (
 		};
 	});
 
-const Pull = Schema.Struct({
-	number: Schema.Int,
-	html_url: Schema.String,
-	state: Schema.String,
-	title: Schema.String,
-	body: Schema.NullOr(Schema.String),
-	node_id: Schema.String,
-	draft: Schema.optionalKey(Schema.Boolean),
-	merged: Schema.optionalKey(Schema.Boolean),
-	mergeable_state: Schema.optionalKey(Schema.NullOr(Schema.String)),
-	head: Schema.Struct({ ref: Schema.String, sha: Schema.String }),
-	base: Schema.Struct({ ref: Schema.String }),
-});
-const Pulls = Schema.Array(Pull);
-const Repository = Schema.Struct({ default_branch: Schema.String });
-const CheckRuns = Schema.Struct({
-	check_runs: Schema.Array(
-		Schema.Struct({
-			name: Schema.String,
-			status: Schema.String,
-			conclusion: Schema.NullOr(Schema.String),
-			details_url: Schema.optionalKey(Schema.NullOr(Schema.String)),
-			output: Schema.optionalKey(
-				Schema.Struct({
-					summary: Schema.optionalKey(Schema.NullOr(Schema.String)),
-					text: Schema.optionalKey(Schema.NullOr(Schema.String)),
-				}),
-			),
-		}),
-	),
-});
-const Reviews = Schema.Array(
-	Schema.Struct({
-		state: Schema.String,
-		body: Schema.optionalKey(Schema.NullOr(Schema.String)),
-		user: Schema.NullOr(Schema.Struct({ login: Schema.String })),
-	}),
-);
-const Author = Schema.NullOr(Schema.Struct({ login: Schema.String }));
-const ReviewThreads = Schema.Struct({
-	repository: Schema.Struct({
-		pullRequest: Schema.Struct({
-			headRefOid: Schema.String,
-			reviewThreads: Schema.Struct({
-				nodes: Schema.Array(
-					Schema.Struct({
-						id: Schema.String,
-						isResolved: Schema.Boolean,
-						path: Schema.NullOr(Schema.String),
-						line: Schema.NullOr(Schema.Int),
-						comments: Schema.Struct({
-							nodes: Schema.Array(
-								Schema.Struct({ id: Schema.String, body: Schema.String, author: Author }),
-							),
-							pageInfo: Schema.Struct({ hasNextPage: Schema.Boolean }),
-						}),
-					}),
-				),
-				pageInfo: Schema.Struct({
-					hasNextPage: Schema.Boolean,
-					endCursor: Schema.NullOr(Schema.String),
-				}),
-			}),
-		}),
-	}),
-});
-const ThreadParent = Schema.Struct({
-	node: Schema.NullOr(
-		Schema.Struct({
-			pullRequest: Schema.optionalKey(
-				Schema.Struct({
-					number: Schema.Int,
-					repository: Schema.Struct({ nameWithOwner: Schema.String }),
-				}),
-			),
-		}),
-	),
-});
-const Merged = Schema.Struct({ merged: Schema.Boolean });
-const GraphReply = Schema.Struct({
-	data: Schema.optionalKey(Schema.NullOr(Schema.Unknown)),
-	errors: Schema.optionalKey(Schema.Array(Schema.Struct({ message: Schema.String }))),
-});
-
-const GitLabProject = Schema.Struct({ default_branch: Schema.NullOr(Schema.String) });
-const GitLabMergeRequest = Schema.Struct({
-	iid: Schema.Int,
-	web_url: Schema.String,
-	state: Schema.String,
-	title: Schema.String,
-	description: Schema.optionalKey(Schema.NullOr(Schema.String)),
-	draft: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
-	work_in_progress: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
-	source_branch: Schema.String,
-	target_branch: Schema.String,
-	sha: Schema.optionalKey(Schema.NullOr(Schema.String)),
-	diff_refs: Schema.optionalKey(
-		Schema.NullOr(
-			Schema.Struct({
-				head_sha: Schema.optionalKey(Schema.NullOr(Schema.String)),
-			}),
-		),
-	),
-	has_conflicts: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
-	detailed_merge_status: Schema.optionalKey(Schema.NullOr(Schema.String)),
-	merge_status: Schema.optionalKey(Schema.NullOr(Schema.String)),
-	head_pipeline: Schema.optionalKey(
-		Schema.NullOr(
-			Schema.Struct({
-				id: Schema.Int,
-				sha: Schema.optionalKey(Schema.NullOr(Schema.String)),
-			}),
-		),
-	),
-	reviewers: Schema.optionalKey(
-		Schema.NullOr(
-			Schema.Array(
-				Schema.Struct({
-					username: Schema.String,
-					state: Schema.optionalKey(Schema.NullOr(Schema.String)),
-				}),
-			),
-		),
-	),
-});
-const GitLabMergeRequests = Schema.Array(GitLabMergeRequest);
-const GitLabPipelines = Schema.Array(Schema.Struct({ id: Schema.Int, sha: Schema.String }));
-const GitLabJobs = Schema.Array(
-	Schema.Struct({
-		id: Schema.Int,
-		name: Schema.String,
-		status: Schema.String,
-		allow_failure: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
-		web_url: Schema.optionalKey(Schema.NullOr(Schema.String)),
-	}),
-);
-const GitLabCommitStatuses = Schema.Array(
-	Schema.Struct({
-		name: Schema.String,
-		status: Schema.String,
-		allow_failure: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
-		target_url: Schema.optionalKey(Schema.NullOr(Schema.String)),
-		description: Schema.optionalKey(Schema.NullOr(Schema.String)),
-	}),
-);
-const GitLabApprovals = Schema.Struct({
-	approved_by: Schema.Array(Schema.Struct({ user: Schema.Struct({ username: Schema.String }) })),
-});
-const GitLabNote = Schema.Struct({
-	id: Schema.Int,
-	body: Schema.String,
-	system: Schema.optionalKey(Schema.Boolean),
-	resolvable: Schema.optionalKey(Schema.Boolean),
-	resolved: Schema.optionalKey(Schema.Boolean),
-	author: Schema.NullOr(Schema.Struct({ username: Schema.String })),
-	position: Schema.optionalKey(
-		Schema.NullOr(
-			Schema.Struct({
-				new_path: Schema.optionalKey(Schema.NullOr(Schema.String)),
-				old_path: Schema.optionalKey(Schema.NullOr(Schema.String)),
-				new_line: Schema.optionalKey(Schema.NullOr(Schema.Int)),
-				old_line: Schema.optionalKey(Schema.NullOr(Schema.Int)),
-			}),
-		),
-	),
-});
-const GitLabDiscussion = Schema.Struct({
-	id: Schema.String,
-	individual_note: Schema.optionalKey(Schema.Boolean),
-	notes: Schema.Array(GitLabNote),
-});
-const GitLabDiscussions = Schema.Array(GitLabDiscussion);
-const GitLabUsers = Schema.Array(Schema.Struct({ id: Schema.Int, username: Schema.String }));
-const GitLabMerged = Schema.Struct({
-	state: Schema.String,
-	auto_merge_enabled: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
-	merge_when_pipeline_succeeds: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
-});
-
 const DRAFT_PREFIX_RE = /^(?:Draft:|WIP:|\[Draft\]|\(Draft\))\s*/iu;
 
 const stripDraftPrefix = (title: string) => {
@@ -303,18 +148,14 @@ const stripDraftPrefix = (title: string) => {
 
 const formatErrorValue = (value: unknown): string => {
 	if (typeof value === "string") return value;
-	if (Array.isArray(value))
-		return value
-			.map(formatErrorValue)
-			.filter((item) => item !== "")
-			.join("; ");
+	if (Array.isArray(value)) return value.map(formatErrorValue).filter(Boolean).join("; ");
 	if (value !== null && typeof value === "object") {
 		const entries = Object.entries(value as Record<string, unknown>)
-			.map(([key, item]) => {
-				const formatted = formatErrorValue(item);
-				return formatted === "" ? "" : `${key}: ${formatted}`;
+			.map(([k, v]) => {
+				const f = formatErrorValue(v);
+				return f === "" ? "" : `${k}: ${f}`;
 			})
-			.filter((item) => item !== "");
+			.filter(Boolean);
 		return entries.length > 0 ? entries.join("; ") : JSON.stringify(value);
 	}
 	return value === null || value === undefined ? "" : String(value);
@@ -322,41 +163,35 @@ const formatErrorValue = (value: unknown): string => {
 
 const extractErrorDetail = (text: string): string => {
 	try {
-		const parsed = JSON.parse(text) as {
+		const p = JSON.parse(text) as {
 			message?: unknown;
 			error_description?: unknown;
 			error?: unknown;
 		};
-		if (parsed.message !== undefined) return formatErrorValue(parsed.message);
-		if (typeof parsed.error_description === "string") return parsed.error_description;
-		if (typeof parsed.error === "string") return parsed.error;
-		return "";
+		if (p.message !== undefined) return formatErrorValue(p.message);
+		if (typeof p.error_description === "string") return p.error_description;
+		return typeof p.error === "string" ? p.error : "";
 	} catch {
 		return "";
 	}
 };
 
 const REVIEW_THREADS =
-	"query($owner:String!,$name:String!,$n:Int!,$after:String){repository(owner:$owner,name:$name){pullRequest(number:$n){headRefOid reviewThreads(first:100,after:$after){nodes{id isResolved path line comments(first:100){nodes{id body author{login}} pageInfo{hasNextPage}}} pageInfo{hasNextPage endCursor}}}}}";
+	"query($owner:String!,$name:String!,$n:Int!,$after:String){repository(owner:$owner,name:$name){pullRequest(number:$n){headRefOid mergeQueueEntry{position state enqueuedAt} timelineItems(last:5,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{... on RemovedFromMergeQueueEvent{reason createdAt}}} reviewThreads(first:10,after:$after){nodes{id isResolved path line comments(first:10){nodes{id body author{login}} pageInfo{hasNextPage}}} pageInfo{hasNextPage endCursor}}}}}";
 const THREAD_PARENT =
 	"query($id:ID!){node(id:$id){... on PullRequestReviewThread{pullRequest{number repository{nameWithOwner}}}}}";
-
-const tail = (value: string) =>
-	value.replace(/\r\n?/gu, "\n").trimEnd().split("\n").slice(-60).join("\n").slice(-32_000);
-
+const tail = (v: string) =>
+	v.replace(/\r\n?/gu, "\n").trimEnd().split("\n").slice(-60).join("\n").slice(-32_000);
 const statusFailure = (status: number, detail: string, ambiguous: boolean) => {
-	const said = detail === "" ? "" : ` ${detail}`;
-	return status === 401
-		? failure("authentication_required", `The forge refused the stored login (401).${said}`)
-		: status === 403
-			? failure("permission_denied", `The forge denied this request (403).${said}`)
-			: status === 404
-				? failure("not_found", `The forge has no such resource (404).${said}`)
-				: status === 429
-					? failure("rate_limited", `The forge rate limit was reached (429).${said}`)
-					: status >= 500
-						? failure("unavailable", `The forge answered ${status}.${said}`, ambiguous)
-						: failure("rejected", `The forge rejected the request (${status}).${said}`);
+	const s = detail === "" ? "" : ` ${detail}`;
+	if (status === 401)
+		return failure("authentication_required", `The forge refused the stored login (401).${s}`);
+	if (status === 403)
+		return failure("permission_denied", `The forge denied this request (403).${s}`);
+	if (status === 404) return failure("not_found", `The forge has no such resource (404).${s}`);
+	if (status === 429) return failure("rate_limited", `The forge rate limit was reached (429).${s}`);
+	if (status >= 500) return failure("unavailable", `The forge answered ${status}.${s}`, ambiguous);
+	return failure("rejected", `The forge rejected the request (${status}).${s}`);
 };
 
 interface ForgeCheck {
@@ -367,10 +202,21 @@ interface ForgeCheck {
 }
 
 interface ForgeReview {
+	readonly id?: string;
 	readonly author: string;
 	readonly state: string;
 	readonly body?: string;
 }
+
+type MergeQueueState =
+	| { readonly status: "none" }
+	| {
+			readonly status: "queued";
+			readonly position: number | null;
+			readonly entryState: string;
+			readonly enqueuedAt: string;
+	  }
+	| { readonly status: "ejected"; readonly reason: string; readonly at: string };
 
 interface ForgeReviewThread {
 	readonly id: string;
@@ -390,6 +236,8 @@ interface ChangeRequestDetails extends ChangeRequest {
 	readonly checks: readonly ForgeCheck[];
 	readonly reviews: readonly ForgeReview[];
 	readonly unresolvedThreads: readonly ForgeReviewThread[];
+	readonly requiredChecks?: readonly string[];
+	readonly mergeQueue?: MergeQueueState;
 }
 
 export interface ForgeClient {
@@ -811,12 +659,17 @@ export const makeForgeClient = (binding: ForgeBinding, token: string): ForgeClie
 						),
 					);
 					const reviews: ForgeReview[] = approvals.approved_by.map((entry) => ({
+						id: `gl:approval:${entry.user.username}`,
 						author: entry.user.username,
 						state: "APPROVED",
 					}));
 					for (const reviewer of current.reviewers ?? [])
 						if (reviewer.state === "requested_changes" || reviewer.state === "changes_requested")
-							reviews.push({ author: reviewer.username, state: "CHANGES_REQUESTED" });
+							reviews.push({
+								id: `gl:changes:${reviewer.username}`,
+								author: reviewer.username,
+								state: "CHANGES_REQUESTED",
+							});
 					const discussions = yield* gitlabPages((page) =>
 						sendPage(
 							GitLabDiscussions,
@@ -847,6 +700,7 @@ export const makeForgeClient = (binding: ForgeBinding, token: string): ForgeClie
 							for (const note of humanNotes)
 								if (note.body.trim() !== "")
 									reviews.push({
+										id: `gl:note:${note.id}`,
 										author: note.author?.username ?? "ghost",
 										state: "COMMENTED",
 										body: note.body,
@@ -1065,6 +919,19 @@ export const makeForgeClient = (binding: ForgeBinding, token: string): ForgeClie
 				const reviews = yield* pages((page) =>
 					rest(Reviews, "GET", `${root}/pulls/${number}/reviews?per_page=${PAGE}&page=${page}`),
 				);
+				const commitStatus = yield* rest(
+					CommitStatuses,
+					"GET",
+					`${root}/commits/${encodeURIComponent(current.head.sha)}/status`,
+				).pipe(Effect.catchTag("ForgeFailure", () => Effect.succeed({ statuses: [] })));
+				const requiredChecks = yield* rest(
+					BranchProtectionRequired,
+					"GET",
+					`${root}/branches/${encodeURIComponent(current.base.ref)}/protection/required_status_checks`,
+				).pipe(
+					Effect.map((r) => r.contexts ?? []),
+					Effect.catchTag("ForgeFailure", () => Effect.succeed([] as string[])),
+				);
 				const threads: {
 					id: string;
 					path?: string;
@@ -1072,6 +939,7 @@ export const makeForgeClient = (binding: ForgeBinding, token: string): ForgeClie
 					comments: { id: string; author: string; body: string }[];
 					moreComments?: true;
 				}[] = [];
+				let mergeQueue: MergeQueueState = { status: "none" };
 				let cursor: string | null = null;
 				for (;;) {
 					const page: typeof ReviewThreads.Type = yield* graph(
@@ -1086,6 +954,23 @@ export const makeForgeClient = (binding: ForgeBinding, token: string): ForgeClie
 							"head_changed",
 							"The change request moved to a new head while it was being read. Read it again.",
 						);
+					if (cursor === null) {
+						if (found.mergeQueueEntry) {
+							mergeQueue = {
+								status: "queued",
+								position: found.mergeQueueEntry.position,
+								entryState: found.mergeQueueEntry.state,
+								enqueuedAt: found.mergeQueueEntry.enqueuedAt,
+							};
+						} else if (current.state === "open") {
+							const ev = found.timelineItems?.nodes.findLast(
+								(n) => n?.reason && n.reason.toLowerCase() !== "merged",
+							);
+							if (ev?.reason) {
+								mergeQueue = { status: "ejected", reason: ev.reason, at: ev.createdAt ?? "" };
+							}
+						}
+					}
 					for (const thread of found.reviewThreads.nodes)
 						if (!thread.isResolved)
 							threads.push({
@@ -1108,26 +993,41 @@ export const makeForgeClient = (binding: ForgeBinding, token: string): ForgeClie
 						);
 					cursor = next.endCursor;
 				}
+				const checkItems = checks.map((check) => {
+					const status = check.conclusion ?? check.status;
+					const output = check.output?.text ?? check.output?.summary ?? "";
+					return {
+						name: check.name,
+						status,
+						...(check.details_url ? { detailsUrl: check.details_url } : {}),
+						...(FAILED_CHECK.has(status) && output !== "" ? { log: tail(output) } : {}),
+					};
+				});
+				const seenCheckNames = new Set(checkItems.map((c) => c.name));
+				for (const s of commitStatus.statuses) {
+					if (seenCheckNames.has(s.context)) continue;
+					seenCheckNames.add(s.context);
+					checkItems.push({
+						name: s.context,
+						status: s.state === "error" ? "failure" : s.state,
+						...(s.target_url ? { detailsUrl: s.target_url } : {}),
+						...(FAILED_CHECK.has(s.state) && s.description ? { log: tail(s.description) } : {}),
+					});
+				}
 				return {
 					...toRequest(current),
 					description: current.body ?? "",
 					conflict: current.mergeable_state === "dirty",
-					checks: checks.map((check) => {
-						const status = check.conclusion ?? check.status;
-						const output = check.output?.text ?? check.output?.summary ?? "";
-						return {
-							name: check.name,
-							status,
-							...(check.details_url ? { detailsUrl: check.details_url } : {}),
-							...(FAILED_CHECK.has(status) && output !== "" ? { log: tail(output) } : {}),
-						};
-					}),
+					checks: checkItems,
 					reviews: reviews.map((review) => ({
+						...(review.id !== undefined ? { id: String(review.id) } : {}),
 						author: review.user?.login ?? "ghost",
 						state: review.state,
 						...(review.body ? { body: review.body } : {}),
 					})),
 					unresolvedThreads: threads,
+					...(requiredChecks.length > 0 ? { requiredChecks } : {}),
+					mergeQueue,
 				};
 			}),
 

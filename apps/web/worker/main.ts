@@ -185,11 +185,15 @@ export function installWebWorker(
 				scope.caches.open(initialPlan.cacheName).then(async (cache) => {
 					const hit = await cache.match(request);
 					if (hit) return hit;
-					const response = await fetch(request);
-					if (response.ok && response.type === "basic" && !response.redirected) {
-						await cache.put(request, response.clone()).catch(() => undefined);
+					try {
+						const response = await fetch(request);
+						if (response.ok && response.type === "basic" && !response.redirected) {
+							await cache.put(request, response.clone()).catch(() => undefined);
+						}
+						return response;
+					} catch {
+						return Response.error();
 					}
-					return response;
 				}),
 			);
 		} else if (request.mode === "navigate") {

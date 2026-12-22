@@ -3,72 +3,25 @@ import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "no
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { ExecutiveAction } from "@hudson/policy/executive-floors";
 import { sha256Hex } from "@hudson/protocol/canonical";
+import {
+	inspectAndNeutralizeGitEnvSync,
+	isDisallowedGitConfigEntry,
+	isIncludePathKey,
+	parseGitConfigNull,
+	SAFE_GIT_CONFIG_ARGS,
+	SAFE_GIT_ENV_BASE,
+	withNoExtDiffArgs,
+} from "@hudson/shared/git-safety";
 import { containsCommitCredential } from "@hudson/telemetry/redact";
+import { assertNotSandboxedCheckout } from "./sandboxed-checkout-guard.ts";
 
-export const SAFE_GIT_ENV_BASE = {
-	LC_ALL: "C",
-	GIT_CONFIG_NOSYSTEM: "1",
-	GIT_CONFIG_GLOBAL: "/dev/null",
-	GIT_TERMINAL_PROMPT: "0",
-	GIT_NO_LAZY_FETCH: "1",
-	GIT_ALLOW_PROTOCOL: "",
-} as const;
-
-export const SAFE_GIT_CONFIG_ARGS: readonly string[] = [
-	"--no-replace-objects",
-	"-c",
-	"protocol.file.allow=never",
-	"-c",
-	"core.hooksPath=/dev/null",
-	"-c",
-	"core.fsmonitor=false",
-	"-c",
-	"core.untrackedCache=false",
-	"-c",
-	"commit.gpgSign=false",
-	"-c",
-	"tag.gpgSign=false",
-	"-c",
-	"core.sshCommand=false",
-	"-c",
-	"core.askPass=",
-	"-c",
-	"core.pager=cat",
-	"-c",
-	"core.editor=false",
-	"-c",
-	"core.gitProxy=",
-	"-c",
-	"core.alternateRefsCommand=",
-	"-c",
-	"diff.external=",
-	"-c",
-	"credential.helper=",
-];
-
-const DISALLOWED_GIT_CONFIG_KEY_PATTERNS: readonly RegExp[] = [
-	/^filter\..*\.(clean|smudge|process)$/su,
-	/^diff\.external$/u,
-	/^diff\..*\.(command|textconv)$/su,
-	/^merge\..*\.driver$/su,
-	/^core\.(fsmonitor|hookspath|sshcommand|askpass|editor|alternaterefscommand|gitproxy|worktree)$/u,
-];
+export { SAFE_GIT_CONFIG_ARGS, SAFE_GIT_ENV_BASE };
 
 const UNSAFE_GIT_CONFIG_MESSAGE = "Repository defines disallowed executable git configuration.";
 const UNSAFE_GIT_ALTERNATES_MESSAGE =
 	"Repository defines disallowed external git references or alternates.";
 const UNAUTHORIZED_REPO_MESSAGE = "Predecessor root is not authorized for this thread.";
 const MAX_DOT_GIT_FILE_BYTES = 16 * 1024;
-
-const isDisallowedGitConfigKey = (key: string): boolean => {
-	const normalized = key.trim().toLowerCase();
-	return DISALLOWED_GIT_CONFIG_KEY_PATTERNS.some((pattern) => pattern.test(normalized));
-};
-
-const isIncludePathKey = (key: string): boolean => {
-	const normalized = key.trim().toLowerCase();
-	return normalized === "include.path" || /^includeif\..*\.path$/su.test(normalized);
-};
 
 export const isContainedPath = (rootReal: string, candidateReal: string): boolean => {
 	const rel = relative(rootReal, candidateReal);
@@ -102,37 +55,14 @@ export const resolveCanonicalPath = (targetPath: string): string | null => {
 	}
 };
 
-const gitEnv: NodeJS.ProcessEnv = {
-	PATH: process.env.PATH,
-	...SAFE_GIT_ENV_BASE,
+const gitEnv: NodeJS.ProcessEnv = { PATH: process.env.PATH, ...SAFE_GIT_ENV_BASE };
+const gitPrepared = (cwd: string, args: readonly string[]) => {
+	const safe = inspectAndNeutralizeGitEnvSync(cwd, {
+		extraEnv: { PATH: process.env.PATH },
+	});
+	return { args: [...safe.argsPrefix, "-C", cwd, ...withNoExtDiffArgs(args)], env: safe.env };
 };
-const gitArgs = (cwd: string, args: readonly string[]) => [
-	...SAFE_GIT_CONFIG_ARGS,
-	"-C",
-	cwd,
-	...args,
-];
 const limit = 16 * 1024 * 1024;
-
-interface GitConfigEntry {
-	readonly key: string;
-	readonly value: string | undefined;
-}
-
-const parseGitConfigNull = (buf: Buffer): readonly GitConfigEntry[] => {
-	const records = buf.toString("utf8").split("\0");
-	const entries: GitConfigEntry[] = [];
-	for (const rec of records) {
-		if (!rec) continue;
-		const nl = rec.indexOf("\n");
-		if (nl === -1) {
-			entries.push({ key: rec, value: undefined });
-		} else {
-			entries.push({ key: rec.slice(0, nl), value: rec.slice(nl + 1) });
-		}
-	}
-	return entries;
-};
 
 const runSafeGitConfigQuery = (args: readonly string[]): Buffer | null => {
 	const res = spawnSync("git", [...SAFE_GIT_CONFIG_ARGS, ...args], {
@@ -232,7 +162,7 @@ const validateIncludedConfigFile = (
 	const baseDir = dirname(fileReal);
 	let hasIncludes = false;
 	for (const entry of entries) {
-		if (isDisallowedGitConfigKey(entry.key)) return false;
+		if (isDisallowedGitConfigEntry(entry.key, entry.value)) return false;
 		if (isIncludePathKey(entry.key)) {
 			hasIncludes = true;
 			const nested = resolveIncludeTarget(baseDir, allowedContainerReal, entry.value);
@@ -253,7 +183,7 @@ const validateIncludedConfigFile = (
 		]);
 		if (includedRaw === null) return false;
 		for (const entry of parseGitConfigNull(includedRaw)) {
-			if (isDisallowedGitConfigKey(entry.key)) return false;
+			if (isDisallowedGitConfigEntry(entry.key, entry.value)) return false;
 			if (
 				isIncludePathKey(entry.key) &&
 				resolveIncludeTarget(baseDir, allowedContainerReal, entry.value) === null
@@ -540,7 +470,7 @@ const validateGitDirConfig = (
 	const visitedIncludes = new Set<string>();
 
 	for (const entry of pass1Entries) {
-		if (isDisallowedGitConfigKey(entry.key)) {
+		if (isDisallowedGitConfigEntry(entry.key, entry.value)) {
 			return { status: "unsafe", message: UNSAFE_GIT_CONFIG_MESSAGE };
 		}
 		if (isIncludePathKey(entry.key)) {
@@ -579,7 +509,7 @@ const validateGitDirConfig = (
 		}
 		const pass2Entries = parseGitConfigNull(pass2Buf);
 		for (const entry of pass2Entries) {
-			if (isDisallowedGitConfigKey(entry.key)) {
+			if (isDisallowedGitConfigEntry(entry.key, entry.value)) {
 				return { status: "unsafe", message: UNSAFE_GIT_CONFIG_MESSAGE };
 			}
 			if (isIncludePathKey(entry.key)) {
@@ -730,15 +660,14 @@ export const validateRepoGitSafety = (
 	}
 
 	const configCheck = validateGitDirConfig(gitDirReal, authorizedRoots);
-	if (configCheck.status === "unsafe") {
-		return configCheck;
-	}
-
+	if (configCheck.status === "unsafe") return configCheck;
 	return { status: "ok", repoTop: candidateTopReal, gitDir: gitDirReal };
 };
 function git(cwd: string, args: readonly string[], input?: string, optional = false): Buffer {
-	const res = spawnSync("git", gitArgs(cwd, args), {
-		env: gitEnv,
+	assertNotSandboxedCheckout(cwd);
+	const prepared = gitPrepared(cwd, args);
+	const res = spawnSync("git", prepared.args, {
+		env: prepared.env,
 		maxBuffer: limit,
 		timeout: 5000,
 		input,
@@ -748,8 +677,10 @@ function git(cwd: string, args: readonly string[], input?: string, optional = fa
 	return res.stdout;
 }
 async function gitRead(cwd: string, args: readonly string[], input = "") {
-	const child = Bun.spawn(["git", ...gitArgs(cwd, args)], {
-		env: gitEnv,
+	assertNotSandboxedCheckout(cwd);
+	const prepared = gitPrepared(cwd, args);
+	const child = Bun.spawn(["git", ...prepared.args], {
+		env: prepared.env,
 		stdin: new Blob([input]),
 		stdout: "pipe",
 		stderr: "ignore",
@@ -837,18 +768,16 @@ export async function scanCommitTree(cwd: string, tree: string, message: string)
 	return tree;
 }
 function ownRoot(cwd: string) {
+	assertNotSandboxedCheckout(cwd);
 	const cwdReal = realpathSync(cwd);
 	const safety = validateRepoGitSafety(cwdReal, [cwdReal]);
-	if (safety.status === "unsafe") {
-		throw new Error(safety.message);
-	}
+	if (safety.status === "unsafe") throw new Error(safety.message);
 	if (
 		safety.status !== "ok" ||
 		safety.repoTop !== cwdReal ||
 		cwdReal !== realpathSync(git(cwdReal, ["rev-parse", "--show-toplevel"]).toString().trim())
-	) {
+	)
 		throw new Error("Workspace must own the repository root.");
-	}
 }
 function stagedHead(cwd: string) {
 	return {

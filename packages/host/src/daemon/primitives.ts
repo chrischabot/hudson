@@ -85,6 +85,9 @@ export class DaemonCalls {
 export class DaemonControl {
 	#trial: TrialJournalEntry | null;
 	#shutdownReason: ShutdownReason | null = null;
+	#drainingReason: string | null = null;
+	#drainedToHost: string | null = null;
+	#drainedAtMs: number | null = null;
 	#commitDeferred: Deferred.Deferred<TrialJournalEntry, HostCallError> | undefined;
 
 	constructor(initialTrial: TrialJournalEntry | null = null) {
@@ -103,6 +106,40 @@ export class DaemonControl {
 
 	get shutdownReason(): ShutdownReason | null {
 		return this.#shutdownReason;
+	}
+
+	get draining(): boolean {
+		return this.#drainingReason !== null;
+	}
+
+	get drainState(): {
+		readonly draining: boolean;
+		readonly reason: string | null;
+		readonly toHost: string | null;
+		readonly drainedAtMs: number | null;
+	} {
+		return {
+			draining: this.#drainingReason !== null,
+			reason: this.#drainingReason,
+			toHost: this.#drainedToHost,
+			drainedAtMs: this.#drainedAtMs,
+		};
+	}
+
+	beginDrain(input: {
+		readonly reason: string;
+		readonly toHost?: string;
+		readonly nowMs: number;
+	}): void {
+		this.#drainingReason = input.reason;
+		this.#drainedToHost = input.toHost ?? null;
+		this.#drainedAtMs = input.nowMs;
+	}
+
+	clearDrain(): void {
+		this.#drainingReason = null;
+		this.#drainedToHost = null;
+		this.#drainedAtMs = null;
 	}
 
 	markPrepared(): Effect.Effect<TrialJournalEntry, HostCallError> {

@@ -40,6 +40,7 @@ const ANTHROPIC_OVERFLOW_PATTERNS: readonly RegExp[] = [
 	/prompt\s+is\s+too\s+long:\s*(\d+)\s*tokens?\s*>\s*(\d+)\s*maximum/iu,
 	/prompt\s+is\s+too\s+long/iu,
 	/request_too_large/iu,
+	/model_context_window_exceeded/iu,
 	/exceeds?\s+(?:the\s+)?maximum\s+context/iu,
 ];
 
@@ -104,7 +105,10 @@ export function classifyContextOverflow(
 			...counts,
 		};
 	}
-	if (OPENAI_OVERFLOW_CODES.has(normalizedCode)) {
+	if (
+		OPENAI_OVERFLOW_CODES.has(normalizedCode) &&
+		!/exceeds\s+(?:refusal|transport)\s+limit/iu.test(text)
+	) {
 		return {
 			isOverflow: true,
 			providerHint: "openai",
@@ -208,6 +212,7 @@ function extractErrorDetails(body: unknown): {
 	readonly message?: string;
 	readonly param?: string;
 	readonly type?: string;
+	readonly retryable?: boolean;
 } {
 	if (typeof body === "string") {
 		try {
@@ -244,13 +249,108 @@ function extractErrorDetails(body: unknown): {
 			: typeof body.type === "string"
 				? body.type
 				: undefined;
+	const retryable =
+		typeof inner.retryable === "boolean"
+			? inner.retryable
+			: typeof body.retryable === "boolean"
+				? body.retryable
+				: undefined;
 	return {
 		...(code !== undefined ? { code } : {}),
 		...(message !== undefined ? { message } : {}),
 		...(param !== undefined ? { param } : {}),
 		...(type !== undefined ? { type } : {}),
+		...(retryable !== undefined ? { retryable } : {}),
 	};
 }
+
+export function parseAffordableOutputTokens(body: unknown): number | undefined {
+	if (isPlainRecord(body)) {
+		const inner = isPlainRecord(body.error) ? body.error : body;
+		const metadata = isPlainRecord(inner.metadata) ? inner.metadata : undefined;
+		for (const candidate of [
+			inner.affordable_output,
+			inner.affordable_tokens,
+			metadata?.affordable_tokens,
+			metadata?.affordable_output,
+			body.affordable_output,
+			body.affordable_tokens,
+		]) {
+			if (typeof candidate === "number" && Number.isSafeInteger(candidate) && candidate > 0) {
+				return candidate;
+			}
+		}
+		const msg =
+			typeof inner.message === "string"
+				? inner.message
+				: typeof body.message === "string"
+					? body.message
+					: undefined;
+		if (msg) return parseAffordableOutputTokens(msg);
+		return undefined;
+	}
+	if (typeof body !== "string" || body.trim().length === 0) return undefined;
+	try {
+		const parsed: unknown = JSON.parse(body);
+		if (isPlainRecord(parsed)) return parseAffordableOutputTokens(parsed);
+	} catch {}
+	const affordMatch =
+		/(?:can\s+only\s+afford|affordable[_\s]+(?:output|tokens)(?:\s+is|\s*:)?)\s*(\d+)/iu.exec(body);
+	if (affordMatch) {
+		const n = Number(affordMatch[1]);
+		if (Number.isSafeInteger(n) && n > 0) return n;
+	}
+	return undefined;
+}
+
+function parseRetryInfoMs(body: unknown): number | undefined {
+	let obj: unknown = body;
+	if (typeof body === "string") {
+		try {
+			obj = JSON.parse(body);
+		} catch {
+			return undefined;
+		}
+	}
+	if (!isPlainRecord(obj)) return undefined;
+	const inner = isPlainRecord(obj.error) ? obj.error : obj;
+	const details = Array.isArray(inner.details) ? inner.details : [];
+	for (const entry of details) {
+		if (!isPlainRecord(entry)) continue;
+		const typeUrl = typeof entry["@type"] === "string" ? entry["@type"] : "";
+		if (!typeUrl.endsWith("google.rpc.RetryInfo")) continue;
+		const delay = entry.retryDelay;
+		if (typeof delay === "string") {
+			const match = /^(\d+(?:\.\d+)?)s$/u.exec(delay.trim());
+			if (match) {
+				const ms = Math.round(Number(match[1]) * 1000);
+				if (Number.isFinite(ms) && ms >= 0) return ms;
+			}
+		} else if (isPlainRecord(delay)) {
+			const seconds = typeof delay.seconds === "number" ? delay.seconds : 0;
+			const nanos = typeof delay.nanos === "number" ? delay.nanos : 0;
+			const ms = Math.round(seconds * 1000 + nanos / 1_000_000);
+			if (Number.isFinite(ms) && ms >= 0) return ms;
+		}
+	}
+	return undefined;
+}
+
+function isEmptyBody(body: unknown): boolean {
+	if (body === undefined || body === null) return true;
+	if (typeof body === "string") return body.trim().length === 0;
+	return false;
+}
+
+const TERMINAL_QUOTA_CODES = new Set([
+	"insufficient_quota",
+	"billing_hard_limit_reached",
+	"quota_exceeded",
+	"billing_not_active",
+	"usage_not_included",
+	"account_deactivated",
+	"credit_balance_too_low",
+]);
 
 function canonicalCode(code: string | undefined): string {
 	if (!code) return "";
@@ -273,6 +373,7 @@ export interface ProviderFailureInput {
 	readonly partialDiscarded?: boolean;
 	readonly reasoningRemoved?: boolean;
 	readonly aborted?: boolean;
+	readonly usageRefusals?: readonly string[];
 }
 
 export function classifyProviderFailure(
@@ -314,12 +415,12 @@ export function classifyProviderFailure(
 					retryOwner: "none",
 				});
 			case "payload_too_large":
-				return new InferenceRetryDeferred({
-					reason: "context_overflow",
-					retryAfterMs: 0,
+				return new InferenceFailure({
+					code: "bad_request",
+					...(err.status !== undefined ? { status: err.status } : {}),
 					message: err.message,
-					partialDiscarded,
-					retryOwner: "compaction",
+					fatal: true,
+					retryOwner: "none",
 				});
 			case "proxy_large_503":
 				return new InferenceRetryDeferred({
@@ -412,7 +513,7 @@ export function classifyProviderFailure(
 		input.message ??
 		extracted.message ??
 		(input.error instanceof Error ? input.error.message : "Provider inference failure");
-	const retryAfterMs = input.retryAfterMs;
+	const retryAfterMs = input.retryAfterMs ?? parseRetryInfoMs(input.body ?? input.error);
 	const retryAtMs = retryAfterMs !== undefined ? nowMs + retryAfterMs : undefined;
 
 	if (input.reasoningRemoved) {
@@ -440,6 +541,36 @@ export function classifyProviderFailure(
 		});
 	}
 
+	if (input.usageRefusals && input.usageRefusals.length > 0) {
+		const rawBodyText =
+			typeof input.body === "string"
+				? input.body
+				: isPlainRecord(input.body)
+					? JSON.stringify(input.body)
+					: "";
+		const haystack = `${message}\n${rawBodyText}`.toLowerCase();
+		for (const pattern of input.usageRefusals) {
+			if (pattern.length > 0 && haystack.includes(pattern.toLowerCase())) {
+				return new InferenceSuspend({
+					reason: "plan_limited",
+					...(input.profileId !== undefined ? { profileId: input.profileId } : {}),
+					message,
+					retryOwner: "owner",
+				});
+			}
+		}
+	}
+
+	if (code === "service_paused" || extracted.type === "service_paused") {
+		return new InferenceSuspend({
+			reason: "unavailable",
+			...(retryAtMs !== undefined ? { retryAtMs } : {}),
+			...(input.profileId !== undefined ? { profileId: input.profileId } : {}),
+			message,
+			retryOwner: "governor",
+		});
+	}
+
 	if (
 		code === "subscription_sharing_usage_limit_exceeded" ||
 		code === "subscription_sharing_workplace_individual_usage_limit_exceeded"
@@ -450,6 +581,29 @@ export function classifyProviderFailure(
 			...(input.profileId !== undefined ? { profileId: input.profileId } : {}),
 			message,
 			retryOwner: "governor",
+		});
+	}
+
+	if (TERMINAL_QUOTA_CODES.has(code)) {
+		return new InferenceFailure({
+			code: "unavailable",
+			...(status !== undefined ? { status } : {}),
+			message,
+			fatal: true,
+			retryOwner: "none",
+		});
+	}
+
+	if (status === 402 || code === "affordable_output" || code === "payment_required") {
+		const affordableTokens = parseAffordableOutputTokens(input.body ?? message);
+		return new InferenceSuspend({
+			reason: "budget_paused",
+			...(input.profileId !== undefined ? { profileId: input.profileId } : {}),
+			message:
+				affordableTokens !== undefined
+					? `affordable_output (${String(affordableTokens)} tokens): ${message}`
+					: message,
+			retryOwner: "owner",
 		});
 	}
 
@@ -503,6 +657,7 @@ export function classifyProviderFailure(
 
 	if (
 		status === 503 ||
+		status === 529 ||
 		code === "subscription_sharing_usage_unavailable" ||
 		code === "subscription_sharing_user_unavailable" ||
 		code === "temporarily_unavailable" ||
@@ -515,6 +670,26 @@ export function classifyProviderFailure(
 			...(input.profileId !== undefined ? { profileId: input.profileId } : {}),
 			message,
 			retryOwner: "governor",
+		});
+	}
+
+	if (status === 408) {
+		return new InferenceRetryDeferred({
+			reason: "transient_http",
+			retryAfterMs: retryAfterMs ?? 1_000,
+			message,
+			partialDiscarded,
+			retryOwner: "runner",
+		});
+	}
+
+	if (status === 404 && code === "" && isEmptyBody(input.body)) {
+		return new InferenceRetryDeferred({
+			reason: "transient_http",
+			retryAfterMs: retryAfterMs ?? 1_000,
+			message: input.message ?? "Empty-body HTTP 404",
+			partialDiscarded,
+			retryOwner: "runner",
 		});
 	}
 
@@ -532,6 +707,16 @@ export function classifyProviderFailure(
 			...(rejectedCapability !== undefined ? { rejectedCapability } : {}),
 			partialDiscarded,
 			retryOwner: "runner",
+		});
+	}
+
+	if (extracted.retryable === false && status !== undefined && status >= 500) {
+		return new InferenceFailure({
+			code: "provider_error",
+			status,
+			message,
+			fatal: true,
+			retryOwner: "none",
 		});
 	}
 

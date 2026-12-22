@@ -57,6 +57,7 @@ const One = stored({ sitting: Schema.NullOr(Sitting) });
 export const studioContracts = {
 	"studio.open": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			scope: Scope,
 			placeId: NonEmptyText,
@@ -66,6 +67,7 @@ export const studioContracts = {
 	},
 	"studio.direct": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			scope: Scope,
 			placeId: NonEmptyText,
@@ -76,6 +78,7 @@ export const studioContracts = {
 	},
 	"studio.follow": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			scope: Scope,
 			placeId: NonEmptyText,
@@ -87,16 +90,19 @@ export const studioContracts = {
 	},
 	"studio.board": {
 		mutation: false,
+		replay: "safe",
 		params: args({ threadId: ThreadIdString }),
 		result: One,
 	},
 	"studio.mark": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ threadId: ThreadIdString, change: BoardChange }),
 		result: One,
 	},
 	"studio.allow": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			threadId: ThreadIdString,
 			pictures: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 20 })),

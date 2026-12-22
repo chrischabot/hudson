@@ -32,10 +32,12 @@ test("J71 the owner stays in the project, writes, sends one sentence, tries what
 	await page.keyboard.press("Tab");
 	await page.keyboard.press("Tab");
 	await page.keyboard.press("Enter");
-	await plan.getByText(OWN).waitFor();
+	await plan.getByText(OWN).first().waitFor();
 	expect((await open()).blocks.at(-1)?.text).toBe(OWN);
 
-	const rule = plan.getByRole("listitem").filter({ hasText: "Support asked for one thing." });
+	const rule = plan
+		.locator('[data-slot="document-block"]')
+		.filter({ hasText: "Support asked for one thing." });
 	await rule.getByText(RULE).evaluate((element, words) => {
 		const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
 		while (walker.nextNode()) {
@@ -107,10 +109,10 @@ test("J71 the owner stays in the project, writes, sends one sentence, tries what
 	await plan.getByText("In your other window:").waitFor();
 	await plan.getByText("Stop, but say who.").waitFor();
 	await plan.getByRole("button", { name: "Keep mine" }).click();
-	await plan.getByText(HOLD).waitFor();
+	await plan.getByText(HOLD).first().waitFor();
 	await plan.getByText("Made before you changed this").waitFor();
 
-	const own = plan.getByRole("listitem").filter({ hasText: OWN });
+	const own = plan.locator('[data-slot="document-block"]').filter({ hasText: OWN });
 	await own.hover();
 	await own.getByRole("button", { name: /^Edit/u }).click();
 	await editor.fill("");
@@ -123,7 +125,7 @@ test("J71 the owner stays in the project, writes, sends one sentence, tries what
 	});
 	expect((await open()).blocks.map(({ text }) => text)).not.toContain(OWN);
 	await page.reload();
-	await plan.getByText(HOLD).waitFor();
+	await plan.getByText(HOLD).first().waitFor();
 	expect(await plan.getByRole("button", { name: "Save to the plan" }).count()).toBe(0);
 	await plan.getByRole("button", { name: "Close the plan" }).click();
 	await plan.waitFor({ state: "detached" });

@@ -216,80 +216,121 @@ export function makeBlobService(storage: DurableStoragePort): BlobServiceApi {
 		},
 
 		recordUploadStart(params) {
-			return runTx(storage, () => {
-				const row = queryOne<BlobGrantRow>(
-					storage.sql,
-					`SELECT * FROM blob_grants WHERE blob_id = ?`,
-					params.blobId,
-				);
-				if (!row || row.deleted === 1) throw hubError("not_found", 404, "Blob grant not found");
-				if (row.lease_id !== params.leaseId) throw hubError("forbidden", 403, "Lease mismatch");
-				execRun(
-					storage.sql,
-					`UPDATE blob_grants SET upload_id = ? WHERE blob_id = ?`,
-					params.uploadId,
-					params.blobId,
-				);
-				const updated = queryOne<BlobGrantRow>(
-					storage.sql,
-					`SELECT * FROM blob_grants WHERE blob_id = ?`,
-					params.blobId,
-				);
-				if (!updated) throw hubError("storage_error", 500, "Missing grant after upload start");
-				return rowToGrant(updated);
+			return Effect.gen(function* () {
+				const nowMs = yield* Clock.currentTimeMillis;
+				return yield* runTx(storage, () => {
+					const row = queryOne<BlobGrantRow>(
+						storage.sql,
+						`SELECT * FROM blob_grants WHERE blob_id = ?`,
+						params.blobId,
+					);
+					if (!row || row.deleted === 1) throw hubError("not_found", 404, "Blob grant not found");
+					if (row.lease_id !== params.leaseId) throw hubError("forbidden", 403, "Lease mismatch");
+					if (row.expires_at <= nowMs) throw hubError("expired", 410, "Blob grant expired");
+					if (row.complete === 1) throw hubError("conflict", 409, "Blob grant already completed");
+					if (row.upload_id !== null && row.upload_id !== params.uploadId) {
+						throw hubError("conflict", 409, "Blob upload already started");
+					}
+					execRun(
+						storage.sql,
+						`UPDATE blob_grants SET upload_id = ? WHERE blob_id = ?`,
+						params.uploadId,
+						params.blobId,
+					);
+					const updated = queryOne<BlobGrantRow>(
+						storage.sql,
+						`SELECT * FROM blob_grants WHERE blob_id = ?`,
+						params.blobId,
+					);
+					if (!updated) throw hubError("storage_error", 500, "Missing grant after upload start");
+					return rowToGrant(updated);
+				});
 			});
 		},
 
 		recordPart(params) {
-			return runTx(storage, () => {
-				const row = queryOne<BlobGrantRow>(
-					storage.sql,
-					`SELECT * FROM blob_grants WHERE blob_id = ?`,
-					params.blobId,
-				);
-				if (!row || row.deleted === 1) throw hubError("not_found", 404, "Blob grant not found");
-				if (row.lease_id !== params.leaseId) throw hubError("forbidden", 403, "Lease mismatch");
-				const parts = JSON.parse(row.parts_json) as BlobGrantPart[];
-				const filtered = parts.filter((p) => p.partNumber !== params.partNumber);
-				filtered.push({ partNumber: params.partNumber, etag: params.etag });
-				filtered.sort((a, b) => a.partNumber - b.partNumber);
-				execRun(
-					storage.sql,
-					`UPDATE blob_grants SET parts_json = ? WHERE blob_id = ?`,
-					JSON.stringify(filtered),
-					params.blobId,
-				);
-				const updated = queryOne<BlobGrantRow>(
-					storage.sql,
-					`SELECT * FROM blob_grants WHERE blob_id = ?`,
-					params.blobId,
-				);
-				if (!updated) throw hubError("storage_error", 500, "Missing grant after part record");
-				return rowToGrant(updated);
+			return Effect.gen(function* () {
+				const nowMs = yield* Clock.currentTimeMillis;
+				return yield* runTx(storage, () => {
+					const row = queryOne<BlobGrantRow>(
+						storage.sql,
+						`SELECT * FROM blob_grants WHERE blob_id = ?`,
+						params.blobId,
+					);
+					if (!row || row.deleted === 1) throw hubError("not_found", 404, "Blob grant not found");
+					if (row.lease_id !== params.leaseId) throw hubError("forbidden", 403, "Lease mismatch");
+					if (row.expires_at <= nowMs) throw hubError("expired", 410, "Blob grant expired");
+					if (row.complete === 1) throw hubError("conflict", 409, "Blob grant already completed");
+					if (params.etag.trim().length === 0) {
+						throw hubError("invalid_request", 400, "Blob part etag must be non-empty");
+					}
+					if (row.expected_parts > 1 && row.upload_id === null) {
+						throw hubError("precondition_failed", 412, "Multipart blob upload has not started");
+					}
+					if (
+						!Number.isSafeInteger(params.partNumber) ||
+						params.partNumber < 1 ||
+						params.partNumber > row.expected_parts
+					) {
+						throw hubError("invalid_request", 400, "Invalid blob part number");
+					}
+					const parts = JSON.parse(row.parts_json) as BlobGrantPart[];
+					const filtered = parts.filter((p) => p.partNumber !== params.partNumber);
+					filtered.push({ partNumber: params.partNumber, etag: params.etag });
+					filtered.sort((a, b) => a.partNumber - b.partNumber);
+					execRun(
+						storage.sql,
+						`UPDATE blob_grants SET parts_json = ? WHERE blob_id = ?`,
+						JSON.stringify(filtered),
+						params.blobId,
+					);
+					const updated = queryOne<BlobGrantRow>(
+						storage.sql,
+						`SELECT * FROM blob_grants WHERE blob_id = ?`,
+						params.blobId,
+					);
+					if (!updated) throw hubError("storage_error", 500, "Missing grant after part record");
+					return rowToGrant(updated);
+				});
 			});
 		},
 
 		completeGrant(params) {
-			return runTx(storage, () => {
-				const row = queryOne<BlobGrantRow>(
-					storage.sql,
-					`SELECT * FROM blob_grants WHERE blob_id = ?`,
-					params.blobId,
-				);
-				if (!row || row.deleted === 1) throw hubError("not_found", 404, "Blob grant not found");
-				if (row.lease_id !== params.leaseId) throw hubError("forbidden", 403, "Lease mismatch");
-				execRun(
-					storage.sql,
-					`UPDATE blob_grants SET complete = 1 WHERE blob_id = ?`,
-					params.blobId,
-				);
-				const updated = queryOne<BlobGrantRow>(
-					storage.sql,
-					`SELECT * FROM blob_grants WHERE blob_id = ?`,
-					params.blobId,
-				);
-				if (!updated) throw hubError("storage_error", 500, "Missing grant after completion");
-				return rowToGrant(updated);
+			return Effect.gen(function* () {
+				const nowMs = yield* Clock.currentTimeMillis;
+				return yield* runTx(storage, () => {
+					const row = queryOne<BlobGrantRow>(
+						storage.sql,
+						`SELECT * FROM blob_grants WHERE blob_id = ?`,
+						params.blobId,
+					);
+					if (!row || row.deleted === 1) throw hubError("not_found", 404, "Blob grant not found");
+					if (row.lease_id !== params.leaseId) throw hubError("forbidden", 403, "Lease mismatch");
+					if (row.complete === 1) return rowToGrant(row);
+					if (row.expires_at <= nowMs) throw hubError("expired", 410, "Blob grant expired");
+					const parts = JSON.parse(row.parts_json) as BlobGrantPart[];
+					const partNumbers = new Set(parts.map((part) => part.partNumber));
+					if (parts.length !== row.expected_parts || partNumbers.size !== row.expected_parts) {
+						throw hubError("precondition_failed", 412, "Missing blob upload parts");
+					}
+					for (let part = 1; part <= row.expected_parts; part++) {
+						if (!partNumbers.has(part)) {
+							throw hubError("precondition_failed", 412, "Missing blob upload parts");
+						}
+					}
+					execRun(
+						storage.sql,
+						`UPDATE blob_grants SET complete = 1 WHERE blob_id = ?`,
+						params.blobId,
+					);
+					const updated = queryOne<BlobGrantRow>(
+						storage.sql,
+						`SELECT * FROM blob_grants WHERE blob_id = ?`,
+						params.blobId,
+					);
+					if (!updated) throw hubError("storage_error", 500, "Missing grant after completion");
+					return rowToGrant(updated);
+				});
 			});
 		},
 

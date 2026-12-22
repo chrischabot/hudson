@@ -1,8 +1,12 @@
 import { connect, type Socket } from "node:net";
+import { constantTimeEqual } from "@hudson/protocol/crypto";
 import * as Effect from "effect/Effect";
 import type * as Scope from "effect/Scope";
 import { HostCallError } from "./errors.ts";
 import { loopbackPeerUid } from "./loopback-peer.ts";
+import { handleMediaRangeHttpRequest } from "./ssp/media.ts";
+import type { TeamSharingService } from "./team-sharing/index.ts";
+import type { HostTeamDispatchContext } from "./team-sharing-hooks.ts";
 
 const SSP_WEBSOCKET_SUBPROTOCOL = "hudson.ssp.v1";
 const MAX_MESSAGE_BYTES = 16 * 1024 * 1024;
@@ -18,6 +22,10 @@ interface SspWebSocketListenerOptions {
 	readonly allowAnyLoopbackOrigin?: boolean;
 	readonly maxPendingBytes?: number;
 	readonly expectedUid?: number;
+	readonly mediaCaptureRoot?: string;
+	readonly mediaAuthToken?: string;
+	readonly teamSharing?: TeamSharingService;
+	readonly teamDispatchHooks?: HostTeamDispatchContext;
 }
 
 interface SspWebSocketListener {
@@ -73,8 +81,89 @@ export function startSspWebSocketListener(
 				const server = Bun.serve<BridgeData, never>({
 					hostname,
 					port: options.port ?? 0,
-					fetch(request, server) {
+					async fetch(request, server) {
 						const url = new URL(request.url);
+						if (options.teamSharing && url.pathname.startsWith("/v1/team-sharing/")) {
+							const ts = options.teamSharing;
+							const origin = request.headers.get("origin");
+							const hasAllowedOrigin = originAllowed(origin, allowed, allowAnyLoopbackOrigin);
+							const authHeader = request.headers.get("authorization") ?? "";
+							const bearer = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : "";
+							const enc = new TextEncoder();
+							const bearerOk =
+								options.mediaAuthToken !== undefined &&
+								bearer.length > 0 &&
+								constantTimeEqual(enc.encode(bearer), enc.encode(options.mediaAuthToken));
+							const peer = server.requestIP(request);
+							const peerUid =
+								peer === null
+									? undefined
+									: await Effect.runPromise(
+											loopbackPeerUid(peer, { address: hostname, port: listenPort() }),
+										);
+							const localOwnerOk = (hasAllowedOrigin || bearerOk) && peerUid === expectedUid;
+							const endpointId = request.headers.get("x-hudson-endpoint-id")?.trim() ?? "";
+							const carrierOk =
+								endpointId.length > 0 &&
+								(await Effect.runPromise(
+									ts.carrierAdapter
+										.verifyOnHello(endpointId)
+										.pipe(Effect.orElseSucceed(() => false)),
+								));
+							if (url.pathname === "/v1/team-sharing/state") {
+								if (!localOwnerOk && !carrierOk) {
+									return new Response("Forbidden", { status: 403 });
+								}
+							} else if (url.pathname === "/v1/team-sharing/rpc") {
+								const peerId = request.headers.get("x-hudson-peer-id")?.trim() ?? "";
+								if (!carrierOk || peerId.length === 0) {
+									return new Response("Forbidden", { status: 403 });
+								}
+								const peers = await Effect.runPromise(
+									ts.listPeers().pipe(Effect.orElseSucceed(() => [])),
+								);
+								const matchedPeer = peers.find(
+									(p) => p.peerId === peerId && p.endpointId === endpointId && p.state === "active",
+								);
+								if (!matchedPeer) {
+									return new Response("Forbidden", { status: 403 });
+								}
+							} else if (url.pathname === "/v1/team-sharing/pair/attempt") {
+								if (origin !== null && !hasAllowedOrigin) {
+									return new Response("Forbidden", { status: 403 });
+								}
+							} else {
+								return new Response(null, { status: 404 });
+							}
+							if (options.teamDispatchHooks) {
+								await Effect.runPromise(options.teamDispatchHooks.refreshMeta());
+							}
+							return await Effect.runPromise(
+								ts.carrierAdapter.handleHttpRequest(request, options.teamDispatchHooks),
+							);
+						}
+						if (
+							request.method === "GET" &&
+							options.mediaCaptureRoot !== undefined &&
+							options.mediaAuthToken !== undefined &&
+							url.pathname.startsWith("/media/")
+						) {
+							const authHeader = request.headers.get("authorization") ?? "";
+							const bearer = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : "";
+							const enc = new TextEncoder();
+							if (
+								bearer.length === 0 ||
+								!constantTimeEqual(enc.encode(bearer), enc.encode(options.mediaAuthToken))
+							) {
+								return new Response("Unauthorized", { status: 401 });
+							}
+							const subUrl = new URL(request.url);
+							subUrl.pathname = url.pathname.slice("/media".length) || "/";
+							return handleMediaRangeHttpRequest(
+								new Request(subUrl, { headers: request.headers }),
+								options.mediaCaptureRoot,
+							);
+						}
 						const target =
 							url.pathname === "/ssp"
 								? options.daemonSock

@@ -19,7 +19,7 @@ const CAPABILITY_MCP_CLIPPED_SUMMARY_CHARS = 80;
 const SKILL_CLIPPED_DESCRIPTION_CHARS = 80;
 
 const RESERVED_TAG_RE =
-	/<(?=\/?(?:hudson_|(?:source|skill_content|skills_reloaded|capabilities_update|capabilities)(?=[\s/>]|$)))/giu;
+	/<(?=\/?(?:hudson_|(?:source|skill_content|skills_reloaded|capabilities_update|capabilities|repository-skills?|repository-instructions)(?=[\s/>]|$)))/giu;
 
 const VALID_TOOL_NAME_RE = /^[A-Za-z0-9_.:-]{1,128}$/u;
 
@@ -33,6 +33,14 @@ const RAW_SKILLS_PREAMBLE = skillsPreamble;
 
 export function escapeReservedTags(text: string): string {
 	return text.replace(RESERVED_TAG_RE, "&lt;");
+}
+
+export function escapeXmlAttr(text: string): string {
+	return text
+		.replaceAll("&", "&amp;")
+		.replaceAll("<", "&lt;")
+		.replaceAll(">", "&gt;")
+		.replaceAll('"', "&quot;");
 }
 
 export function estimatedTokens(text: string, calibration = 1): number {

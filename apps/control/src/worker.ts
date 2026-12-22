@@ -18,7 +18,7 @@ import {
 	PASSKEY_DISCOVERY_PACKET_BYTES,
 } from "@hudson/hub/passkeys";
 import { issueSignedHubTicket, verifySignedHubTicket } from "@hudson/hub/sockets";
-import type { R2BucketPort } from "@hudson/hub/storage";
+import type { DurableStoragePort, R2BucketPort } from "@hudson/hub/storage";
 import { canonicalBytes, sha256Hex } from "@hudson/protocol/canonical";
 import {
 	base64UrlDecode,
@@ -63,7 +63,16 @@ import {
 } from "./authorization.ts";
 import { decisionHandoff } from "./decision-handoff.ts";
 import { keeperDeploymentKeys, TokenSigningKeys } from "./deployment-keys.ts";
-import { withMobileEnrollmentCors } from "./mobile-enrollment.ts";
+import {
+	handleReviewRelayRoute,
+	MAX_HOOK_BODY_BYTES,
+	MAX_PREAUTH_JSON_BYTES,
+	normalizedSourceIp,
+	readBoundedJsonText,
+	readBoundedRequest,
+	readBoundedStream,
+	withMobileEnrollmentCors,
+} from "./mobile-enrollment.ts";
 import { handlePasskeyPairPage } from "./passkey-pair.ts";
 
 export {
@@ -96,6 +105,18 @@ export interface CloudflareInboundEmailMessage {
 	readonly setReject: (reason: string) => void;
 }
 
+const fetchOrDeny = (run: () => Promise<Response>, errorCode: string) =>
+	Effect.tryPromise({ try: run, catch: () => denyJson(errorCode, 503) }).pipe(
+		Effect.orElseSucceed(() => denyJson(errorCode, 503)),
+	);
+
+const readJsonOrNull = <T>(res: Response | null) =>
+	res
+		? Effect.tryPromise({ try: () => res.json() as Promise<T>, catch: () => null }).pipe(
+				Effect.orElseSucceed(() => null),
+			)
+		: Effect.succeed(null);
+
 export interface ControlWorkerEnv extends ControlAuthEnvironment, AccessEnvironment {
 	readonly ACCOUNT_CREATION?: "open" | "invite" | "closed";
 	readonly ACCOUNT_INVITE_KEY?: string;
@@ -115,6 +136,8 @@ export interface ControlWorkerEnv extends ControlAuthEnvironment, AccessEnvironm
 	readonly KEEPER?: DurableObjectNamespacePort;
 	readonly GATEWAY?: DurableObjectNamespacePort;
 	readonly CHANNELS?: DurableObjectNamespacePort;
+	readonly REVIEW_RELAY?: DurableObjectNamespacePort;
+	readonly REVIEW_RELAY_STORAGE?: DurableStoragePort;
 	readonly BLOBS?: R2BucketPort;
 }
 
@@ -283,10 +306,9 @@ function handleRegister(request: Request, env: ControlWorkerEnv): Effect.Effect<
 				return denyJson("invite_required", 403);
 			}
 		}
-		const input = yield* Effect.tryPromise({
-			try: () => request.json() as Promise<unknown>,
-			catch: () => null,
-		}).pipe(Effect.orElseSucceed(() => null));
+		const rawBodyJson = yield* Effect.result(readBoundedJsonText(request, MAX_PREAUTH_JSON_BYTES));
+		if (rawBodyJson._tag === "Failure") return rawBodyJson.failure;
+		const input = rawBodyJson.success.value;
 		if (
 			!input ||
 			typeof input !== "object" ||
@@ -367,10 +389,13 @@ function handlePasskeyDiscovery(request: Request, env: ControlWorkerEnv): Effect
 		if (!key) {
 			return denyJson("passkey_unavailable", 503);
 		}
-		const payload = yield* Effect.tryPromise({
-			try: () => request.json() as Promise<unknown>,
-			catch: () => null,
-		}).pipe(Effect.orElseSucceed(() => null));
+		const parsedBody = yield* Effect.result(readBoundedJsonText(request, MAX_PREAUTH_JSON_BYTES));
+		if (parsedBody._tag === "Failure") {
+			return parsedBody.failure.status === 413
+				? parsedBody.failure
+				: denyJson("passkey_unavailable", 400);
+		}
+		const payload = parsedBody.success.value;
 		const url = new URL(request.url);
 		const isVerifyPath = url.pathname === "/v1/passkeys/discover/verify";
 		if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
@@ -623,15 +648,12 @@ function handlePairingRoute(request: Request, env: ControlWorkerEnv): Effect.Eff
 			let bodyText: string | undefined;
 			let bodyAccount: string | undefined;
 			if (request.method === "POST") {
-				bodyText = yield* Effect.tryPromise({
-					try: () => request.text(),
-					catch: () => "",
-				}).pipe(Effect.orElseSucceed(() => ""));
+				const rawRes = yield* Effect.result(readBoundedRequest(request, MAX_PREAUTH_JSON_BYTES));
+				if (rawRes._tag === "Failure") return rawRes.failure;
+				bodyText = new TextDecoder().decode(rawRes.success);
 				try {
 					const parsed = JSON.parse(bodyText) as { readonly account?: unknown };
-					if (typeof parsed.account === "string") {
-						bodyAccount = parsed.account;
-					}
+					if (typeof parsed.account === "string") bodyAccount = parsed.account;
 				} catch {}
 			}
 			const accountParam = url.searchParams.get("account") ?? bodyAccount ?? "";
@@ -706,27 +728,21 @@ function handleDeviceCodeRoute(request: Request, env: ControlWorkerEnv): Effect.
 		}
 
 		if (path === "/v1/device-codes") {
-			if (request.method !== "POST") {
+			if (request.method !== "POST")
 				return new Response(null, { status: 405, headers: { Allow: "POST" } });
-			}
-			const bodyText = yield* Effect.tryPromise({
-				try: () => request.text(),
-				catch: () => "",
-			}).pipe(Effect.orElseSucceed(() => ""));
-			let bodyAccount: string | undefined;
-			try {
-				const parsed = JSON.parse(bodyText) as { readonly account?: unknown };
-				if (typeof parsed.account === "string") {
-					bodyAccount = parsed.account;
-				}
-			} catch {
-				return denyJson("invalid_request", 400);
-			}
-			const accountParam = url.searchParams.get("account") ?? bodyAccount ?? "";
-			return yield* authorizeDpopOnlyGuest(request, env, accountParam, {
-				bodyText,
-				ratePrefix: "device-code",
-			});
+			const parsedBody = yield* Effect.result(readBoundedJsonText(request, MAX_PREAUTH_JSON_BYTES));
+			if (parsedBody._tag === "Failure") return parsedBody.failure;
+			const parsed = parsedBody.success.value as { readonly account?: unknown };
+			const bodyAccount = typeof parsed?.account === "string" ? parsed.account : "";
+			return yield* authorizeDpopOnlyGuest(
+				request,
+				env,
+				url.searchParams.get("account") ?? bodyAccount,
+				{
+					bodyText: parsedBody.success.text,
+					ratePrefix: "device-code",
+				},
+			);
 		}
 
 		const pollMatch = /^\/v1\/device-codes\/([^/]+)$/u.exec(path);
@@ -1027,27 +1043,19 @@ function handleConnectorOAuthCallback(
 				stub.fetch(
 					new Request("https://account.internal/internal/connector-callback/recipient", {
 						method: "POST",
-						headers: {
-							"x-hudson-account": account,
-							"content-type": "application/json",
-						},
+						headers: { "x-hudson-account": account, "content-type": "application/json" },
 						body: JSON.stringify({ host }),
 					}),
 				),
 			catch: () => null,
 		}).pipe(Effect.orElseSucceed(() => null));
-
 		if (!recipientRes?.ok) {
 			return oauthCallbackHtmlResponse(recipientRes && recipientRes.status >= 500 ? 503 : 200);
 		}
-		const record = yield* Effect.tryPromise({
-			try: () =>
-				recipientRes.json() as Promise<{ readonly id?: string; readonly kx?: P256PublicJwk }>,
-			catch: () => null,
-		}).pipe(Effect.orElseSucceed(() => null));
-		if (!record?.id || !record.kx) {
-			return oauthCallbackHtmlResponse(503);
-		}
+		const record = yield* readJsonOrNull<{ readonly id?: string; readonly kx?: P256PublicJwk }>(
+			recipientRes,
+		);
+		if (!record?.id || !record.kx) return oauthCallbackHtmlResponse(503);
 
 		const recipientKx = record.kx;
 		const recipientKey = yield* Effect.tryPromise({
@@ -1422,38 +1430,40 @@ export function handleControlFetch(
 					);
 				}
 
+				if (path === "/v1/reviews/put" || path === "/v1/reviews/take") {
+					return yield* handleReviewRelayRoute(request, env, path);
+				}
+
 				const hookMatch = /^\/h\/([^/]+)(?:(?:\/otlp)?\/v1\/(logs|traces))?$/u.exec(path);
 				if (hookMatch?.[1]) {
 					const token = hookMatch[1];
 					const otlpSignal = hookMatch[2];
-					const hookAllowed = yield* checkRateLimit(
-						env.HOOK_LIMIT,
-						`hook:${hookTokenDigest(token)}`,
-					);
-					if (!hookAllowed) return denyJson("rate_limited", 429);
+					const routeName = otlpSignal ? `hook:${otlpSignal}` : "hook";
+					const tokenHash = HOOK_TOKEN_PATTERN.test(token) ? hookTokenDigest(token) : "invalid";
+					if (
+						!(yield* checkRateLimit(
+							env.HOOK_LIMIT,
+							`${routeName}:${normalizedSourceIp(request)}:${tokenHash}`,
+						))
+					) {
+						return denyJson("rate_limited", 429);
+					}
 					if (request.method !== "POST" && request.method !== "GET") {
 						return new Response(null, { status: 405, headers: { Allow: "POST, GET" } });
 					}
 					const authHeader = request.headers.get("authorization");
 					const bearerMatch = authHeader?.match(/^Bearer +([^\s,]+)$/iu);
-					if (otlpSignal && !bearerMatch?.[1]) {
-						return denyJson("unauthorized", 401);
-					}
+					if (otlpSignal && !bearerMatch?.[1]) return denyJson("unauthorized", 401);
 					const headers = sanitizeForwardedHeaders(request.headers);
 					headers.set("x-hudson-hook-token", token);
-					if (otlpSignal) {
-						headers.set("x-hudson-otlp-signal", otlpSignal);
+					if (otlpSignal) headers.set("x-hudson-otlp-signal", otlpSignal);
+					if (bearerMatch?.[1]) headers.set("x-hudson-otlp-bearer", bearerMatch[1]);
+					let body: Uint8Array<ArrayBuffer> | undefined;
+					if (request.method !== "GET") {
+						const bodyRes = yield* Effect.result(readBoundedRequest(request, MAX_HOOK_BODY_BYTES));
+						if (bodyRes._tag === "Failure") return bodyRes.failure;
+						body = bodyRes.success;
 					}
-					if (bearerMatch?.[1]) {
-						headers.set("x-hudson-otlp-bearer", bearerMatch[1]);
-					}
-					const body =
-						request.method === "GET"
-							? undefined
-							: yield* Effect.tryPromise({
-									try: () => request.arrayBuffer(),
-									catch: () => new ArrayBuffer(0),
-								}).pipe(Effect.orElseSucceed(() => new ArrayBuffer(0)));
 
 					const explicitAccountParam = url.searchParams.get("account");
 					if (explicitAccountParam && decodeAccountId(explicitAccountParam)._tag === "Some") {
@@ -1467,8 +1477,8 @@ export function handleControlFetch(
 						if (!resolvedHookNs.ok) return resolvedHookNs.response;
 						headers.set("x-hudson-account", explicitAccountParam);
 						headers.set("x-hudson-account-jurisdiction", resolvedHookNs.jurisdiction);
-						return yield* Effect.tryPromise({
-							try: () =>
+						return yield* fetchOrDeny(
+							() =>
 								resolvedHookNs.namespace.getByName(explicitAccountParam).fetch(
 									new Request(request.url, {
 										method: request.method,
@@ -1476,40 +1486,32 @@ export function handleControlFetch(
 										...(body !== undefined ? { body } : {}),
 									}),
 								),
-							catch: () => denyJson("ingress_unavailable", 503),
-						}).pipe(Effect.orElseSucceed(() => denyJson("ingress_unavailable", 503)));
+							"ingress_unavailable",
+						);
 					}
-
-					if (!HOOK_TOKEN_PATTERN.test(token)) {
-						return denyJson("not_found", 404);
-					}
-
+					if (!HOOK_TOKEN_PATTERN.test(token)) return denyJson("not_found", 404);
 					if (env.SHARD) {
 						const shard = env.SHARD;
 						const tokenDigest = hookTokenDigest(token);
-						const digestStub = shard.getByName(shardBucketName("hook-idx", tokenDigest));
 						const routeRes = yield* Effect.tryPromise({
 							try: () =>
-								digestStub.fetch(
-									new Request(`https://shard.internal/__hudson/hook-route-digest/${tokenDigest}`),
-								),
+								shard
+									.getByName(shardBucketName("hook-idx", tokenDigest))
+									.fetch(
+										new Request(`https://shard.internal/__hudson/hook-route-digest/${tokenDigest}`),
+									),
 							catch: () => null,
 						}).pipe(Effect.orElseSucceed(() => null));
 						if (routeRes?.ok) {
-							const route = yield* Effect.tryPromise({
-								try: () =>
-									routeRes.json() as Promise<{
-										readonly accountId?: string;
-										readonly jurisdiction?: "default" | "eu";
-										readonly hookId?: string;
-										readonly source?: string;
-									}>,
-								catch: () => null,
-							}).pipe(Effect.orElseSucceed(() => null));
+							const route = yield* readJsonOrNull<{
+								readonly accountId?: string;
+								readonly jurisdiction?: "default" | "eu";
+								readonly hookId?: string;
+								readonly source?: string;
+							}>(routeRes);
 							if (route?.accountId && decodeAccountId(route.accountId)._tag === "Some") {
-								if (route.source === "otlp" && !bearerMatch?.[1]) {
+								if (route.source === "otlp" && !bearerMatch?.[1])
 									return denyJson("unauthorized", 401);
-								}
 								const acctId = route.accountId;
 								headers.set("x-hudson-account", acctId);
 								if (route.hookId) headers.set("x-hudson-hook", route.hookId);
@@ -1519,8 +1521,8 @@ export function handleControlFetch(
 									route.jurisdiction ?? "default",
 								);
 								if (!ns) return denyJson("invalid_jurisdiction", 400);
-								return yield* Effect.tryPromise({
-									try: () =>
+								return yield* fetchOrDeny(
+									() =>
 										ns.namespace.getByName(acctId).fetch(
 											new Request(request.url, {
 												method: request.method,
@@ -1528,8 +1530,8 @@ export function handleControlFetch(
 												...(body !== undefined ? { body } : {}),
 											}),
 										),
-									catch: () => denyJson("ingress_unavailable", 503),
-								}).pipe(Effect.orElseSucceed(() => denyJson("ingress_unavailable", 503)));
+									"ingress_unavailable",
+								);
 							}
 						}
 						return denyJson("not_found", 404);
@@ -1540,21 +1542,26 @@ export function handleControlFetch(
 				const channelMatch = /^\/ch\/([^/]+)$/u.exec(path);
 				if (channelMatch?.[1]) {
 					const bindingId = channelMatch[1];
-					const chAllowed = yield* checkRateLimit(env.HOOK_LIMIT, `ch:${bindingId}`);
-					if (!chAllowed) return denyJson("rate_limited", 429);
-					if (!CHANNEL_BINDING_ID_PATTERN.test(bindingId)) {
-						return denyJson("not_found", 404);
+					const validBinding = CHANNEL_BINDING_ID_PATTERN.test(bindingId);
+					const bindingKey = validBinding ? bindingId : "invalid";
+					const bindingHash = validBinding ? hookTokenDigest(bindingId) : "invalid";
+					if (
+						!(yield* checkRateLimit(
+							env.HOOK_LIMIT,
+							`ch:${bindingKey}:${normalizedSourceIp(request)}:${bindingHash}`,
+						))
+					) {
+						return denyJson("rate_limited", 429);
 					}
+					if (!validBinding) return denyJson("not_found", 404);
 					const headers = sanitizeForwardedHeaders(request.headers);
 					headers.set("x-hudson-channel-binding", bindingId);
-					const body =
-						request.method === "GET"
-							? undefined
-							: yield* Effect.tryPromise({
-									try: () => request.arrayBuffer(),
-									catch: () => new ArrayBuffer(0),
-								}).pipe(Effect.orElseSucceed(() => new ArrayBuffer(0)));
-
+					let body: Uint8Array<ArrayBuffer> | undefined;
+					if (request.method !== "GET") {
+						const bodyRes = yield* Effect.result(readBoundedRequest(request, MAX_HOOK_BODY_BYTES));
+						if (bodyRes._tag === "Failure") return bodyRes.failure;
+						body = bodyRes.success;
+					}
 					const gatewayNs = env.GATEWAY ?? env.CHANNELS;
 					if (gatewayNs) {
 						let targetGatewayNs = gatewayNs;
@@ -1571,29 +1578,20 @@ export function handleControlFetch(
 										),
 								catch: () => null,
 							}).pipe(Effect.orElseSucceed(() => null));
-							if (!routeRes?.ok) {
-								return denyJson("not_found", 404);
-							}
-							const route = yield* Effect.tryPromise({
-								try: () =>
-									routeRes.json() as Promise<{
-										readonly accountId?: string;
-										readonly jurisdiction?: "default" | "eu";
-									}>,
-								catch: () => null,
-							}).pipe(Effect.orElseSucceed(() => null));
-							if (!route?.accountId) {
-								return denyJson("not_found", 404);
-							}
-							if (route.jurisdiction === "eu") {
+							if (!routeRes?.ok) return denyJson("not_found", 404);
+							const route = yield* readJsonOrNull<{
+								readonly accountId?: string;
+								readonly jurisdiction?: "default" | "eu";
+							}>(routeRes);
+							if (!route?.accountId) return denyJson("not_found", 404);
+							if (route.jurisdiction === "eu")
 								targetGatewayNs = selectScopedNamespace(gatewayNs, "eu");
-							}
 						} else {
 							const nsHint = selectAccountNamespace(request, gatewayNs);
 							if (nsHint) targetGatewayNs = nsHint.namespace;
 						}
-						return yield* Effect.tryPromise({
-							try: () =>
+						return yield* fetchOrDeny(
+							() =>
 								targetGatewayNs.getByName(bindingId).fetch(
 									new Request(request.url, {
 										method: request.method,
@@ -1601,8 +1599,8 @@ export function handleControlFetch(
 										...(body !== undefined ? { body } : {}),
 									}),
 								),
-							catch: () => denyJson("channel_unavailable", 503),
-						}).pipe(Effect.orElseSucceed(() => denyJson("channel_unavailable", 503)));
+							"channel_unavailable",
+						);
 					}
 					const explicitAccount = url.searchParams.get("account");
 					if (explicitAccount && decodeAccountId(explicitAccount)._tag === "Some") {
@@ -1616,8 +1614,8 @@ export function handleControlFetch(
 						if (!resolvedChNs.ok) return resolvedChNs.response;
 						headers.set("x-hudson-account", explicitAccount);
 						headers.set("x-hudson-account-jurisdiction", resolvedChNs.jurisdiction);
-						return yield* Effect.tryPromise({
-							try: () =>
+						return yield* fetchOrDeny(
+							() =>
 								resolvedChNs.namespace.getByName(explicitAccount).fetch(
 									new Request(request.url, {
 										method: request.method,
@@ -1625,8 +1623,8 @@ export function handleControlFetch(
 										...(body !== undefined ? { body } : {}),
 									}),
 								),
-							catch: () => denyJson("channel_unavailable", 503),
-						}).pipe(Effect.orElseSucceed(() => denyJson("channel_unavailable", 503)));
+							"channel_unavailable",
+						);
 					}
 					return denyJson("channel_unavailable", 503);
 				}
@@ -2936,32 +2934,6 @@ export function handleControlFetch(
 			}),
 		);
 	});
-}
-
-async function readBoundedStream(
-	stream: ReadableStream<Uint8Array>,
-	maxBytes: number,
-): Promise<Uint8Array<ArrayBuffer> | null> {
-	const reader = stream.getReader();
-	const chunks: Uint8Array[] = [];
-	let total = 0;
-	for (;;) {
-		const next = await reader.read();
-		if (next.done) break;
-		total += next.value.byteLength;
-		if (total > maxBytes) {
-			await reader.cancel();
-			return null;
-		}
-		chunks.push(next.value);
-	}
-	const out = new Uint8Array(total);
-	let offset = 0;
-	for (const chunk of chunks) {
-		out.set(chunk, offset);
-		offset += chunk.byteLength;
-	}
-	return out;
 }
 
 export function handleControlEmail(

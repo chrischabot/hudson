@@ -94,8 +94,16 @@ export function loadOrCreateExtensionPairingKey(
 }
 
 export function makeExtensionOps(state: BrowserEngineState) {
-	const { ledger, sidecar, extensionPeersRef, nextTabNumRef, tabsRef, settingsRef, pairingKey } =
-		state;
+	const {
+		ledger,
+		sidecar,
+		liveView,
+		extensionPeersRef,
+		nextTabNumRef,
+		tabsRef,
+		settingsRef,
+		pairingKey,
+	} = state;
 
 	const saveSettings = (patch: Readonly<Record<string, unknown>>) =>
 		Ref.updateAndGet(settingsRef, (current) => mergeExtensionSettings(current, patch)).pipe(
@@ -304,6 +312,63 @@ export function makeExtensionOps(state: BrowserEngineState) {
 	const extensionSettings: BrowserEngineService["extensionSettings"] = (patch) =>
 		saveSettings(patch);
 
+	const dispatchOwnerInput = (tabId: string | number, event: Readonly<Record<string, unknown>>) =>
+		Effect.gen(function* () {
+			const current = yield* Ref.get(settingsRef);
+			if (!current.humanInput) {
+				return yield* Effect.fail(
+					brokerPreEffectFault(
+						"denied",
+						{ reason: "extension_human_input_disabled" },
+						"Owner input is disabled in extension settings.",
+					),
+				);
+			}
+			const tabs = yield* Ref.get(tabsRef);
+			const key = String(tabId);
+			const tab =
+				tabs.get(key) ?? [...tabs.values()].find((item) => item.numericId === Number(tabId));
+			const targetTabId = tab?.tabId ?? key;
+			const eventType = typeof event.type === "string" ? event.type : "";
+			if (eventType === "takeover" || eventType === "handback") {
+				const now = yield* Clock.currentTimeMillis;
+				return yield* liveView.publishControl({
+					seq: now,
+					tabId: targetTabId,
+					kind: eventType === "takeover" ? "owner_control" : "agent_control",
+					timestampMs: now,
+				});
+			}
+			const tool =
+				eventType === "mouse"
+					? event.action === "move"
+						? "hover"
+						: "click"
+					: eventType === "wheel"
+						? "scroll"
+						: eventType === "key"
+							? "press"
+							: eventType === "text"
+								? "type"
+								: eventType === "navigate"
+									? "navigate"
+									: undefined;
+			if (!tool) {
+				return yield* Effect.fail(
+					brokerPreEffectFault("invalid", { reason: "unsupported_owner_input", eventType }),
+				);
+			}
+			return yield* sidecar.invokeTool({
+				tool,
+				tabId: targetTabId,
+				docGen: tab?.docGen ?? 1,
+				args: event,
+				route: tab?.route ?? "owner_chrome",
+				...(tab?.driverKey !== undefined ? { driverKey: tab.driverKey } : {}),
+				...(tab?.profileDir !== undefined ? { profileDir: tab.profileDir } : {}),
+			});
+		});
+
 	return {
 		hasConnectedLocalOwnerChrome,
 		pairExtension,
@@ -314,5 +379,6 @@ export function makeExtensionOps(state: BrowserEngineState) {
 		pairList,
 		pairRevoke,
 		extensionSettings,
+		dispatchOwnerInput,
 	};
 }

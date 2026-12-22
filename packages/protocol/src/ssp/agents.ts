@@ -70,6 +70,7 @@ const Agents = stored({
 export const agentContracts = {
 	"agents.list": {
 		mutation: false,
+		replay: "safe",
 		params: args({
 			scope: Schema.optionalKey(Scope),
 			fresh: Schema.optionalKey(Schema.Boolean),
@@ -78,6 +79,7 @@ export const agentContracts = {
 	},
 	"agents.save": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			harness: ExternalHarnessKindSchema,
 			profileId: Schema.optionalKey(ProfileSlug),
@@ -89,21 +91,25 @@ export const agentContracts = {
 	},
 	"agents.remove": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ harness: ExternalHarnessKindSchema, profileId: ProfileSlug }),
 		result: stored({ removed: Schema.Boolean }),
 	},
 	"agents.favorite": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ ...connectionKey, model: Model, on: Schema.Boolean }),
 		result: stored({ favorites: Schema.Array(AgentFavorite) }),
 	},
 	"agents.allow": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ scope: Scope, ...connectionKey, allowed: Schema.Boolean }),
 		result: stored({ allowed: Schema.Boolean }),
 	},
 	"agents.assign": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			scope: Scope,
 			missionId: NonEmptyText,
@@ -116,6 +122,7 @@ export const agentContracts = {
 	},
 	"agents.thread": {
 		mutation: false,
+		replay: "safe",
 		params: args({ threadId: ThreadIdString }),
 		result: stored({
 			fixed: Schema.Boolean,
@@ -131,6 +138,7 @@ export const agentContracts = {
 	},
 	"agents.use": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ threadId: ThreadIdString, agent: Schema.NullOr(AgentChoice) }),
 		result: stored({ appliesAt: NonEmptyText }),
 	},

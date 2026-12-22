@@ -533,9 +533,40 @@ export function makePushService(
 
 					const unreadRow = queryOne<{ count: number }>(
 						storage.sql,
-						`SELECT COUNT(*) AS count FROM push_jobs WHERE state NOT IN ('resolved', 'suppressed')`,
+						`SELECT COUNT(*) AS count FROM push_jobs WHERE state NOT IN ('resolved', 'suppressed', 'expired', 'failed') AND expires_at > ?`,
+						nowMs,
 					);
 					const badge = (unreadRow?.count ?? 0) + 1;
+
+					const sealedBlob = input.sealed ? toSqlBlob(input.sealed) : null;
+					const insertPushJob = (
+						jobId: string,
+						jobState: string,
+						jobBadge: number,
+						jobDeliverAfter: number,
+						threadIdValue: string | null,
+					) =>
+						execRun(
+							storage.sql,
+							`INSERT INTO push_jobs (job_id, notification_id, host_id, thread_id, kind, urgency, collapse_tag, badge, title, body, sealed_blob, wraps_json, state, fold_count, deliver_after, expires_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`,
+							jobId,
+							input.notificationId,
+							input.hostId ?? null,
+							threadIdValue,
+							input.kind,
+							input.urgency,
+							input.collapseTag ?? null,
+							jobBadge,
+							title,
+							body,
+							sealedBlob,
+							wrapsJson,
+							jobState,
+							jobDeliverAfter,
+							expiresAt,
+							nowMs,
+							nowMs,
+						);
 
 					if (
 						input.threadId !== undefined &&
@@ -543,29 +574,7 @@ export function makePushService(
 						input.urgency !== "urgent"
 					) {
 						const jobId = `pj_${base64UrlEncode(randomBytes(12))}`;
-						execRun(
-							storage.sql,
-							`INSERT INTO push_jobs (
-								job_id, notification_id, host_id, thread_id, kind, urgency, collapse_tag,
-								badge, title, body, sealed_blob, wraps_json, state, fold_count, deliver_after, expires_at, created_at, updated_at
-							) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'suppressed', 1, ?, ?, ?, ?)`,
-							jobId,
-							input.notificationId,
-							input.hostId ?? null,
-							input.threadId,
-							input.kind,
-							input.urgency,
-							input.collapseTag ?? null,
-							badge - 1,
-							title,
-							body,
-							input.sealed ? toSqlBlob(input.sealed) : null,
-							wrapsJson,
-							nowMs,
-							expiresAt,
-							nowMs,
-							nowMs,
-						);
+						insertPushJob(jobId, "suppressed", badge - 1, nowMs, input.threadId);
 						return {
 							jobId,
 							notificationId: input.notificationId,
@@ -593,19 +602,19 @@ export function makePushService(
 							const deliverAfter =
 								nextUrgency === "urgent" ? nowMs : existingCollapse.deliver_after;
 							const nextState = nextUrgency === "urgent" ? "pending" : existingCollapse.state;
+							const nextId =
+								input.sealed !== undefined
+									? input.notificationId
+									: existingCollapse.notification_id;
 							execRun(
 								storage.sql,
-								`UPDATE push_jobs
-								 SET fold_count = ?, urgency = ?, title = ?, body = ?,
-								     sealed_blob = COALESCE(?, sealed_blob), wraps_json = COALESCE(?, wraps_json),
-								     badge = ?, state = ?,
-								     deliver_after = ?, updated_at = ?
-								 WHERE job_id = ?`,
+								`UPDATE push_jobs SET notification_id = ?, fold_count = ?, urgency = ?, title = ?, body = ?, sealed_blob = COALESCE(?, sealed_blob), wraps_json = COALESCE(?, wraps_json), badge = ?, state = ?, deliver_after = ?, updated_at = ? WHERE job_id = ?`,
+								nextId,
 								nextFold,
 								nextUrgency,
 								title,
 								`${body} (${nextFold} updates)`,
-								input.sealed ? toSqlBlob(input.sealed) : null,
+								sealedBlob,
 								wrapsJson,
 								badge,
 								nextState,
@@ -615,7 +624,7 @@ export function makePushService(
 							);
 							return {
 								jobId: existingCollapse.job_id,
-								notificationId: existingCollapse.notification_id,
+								notificationId: nextId,
 								disposition: "collapsed" as const,
 								badge,
 								foldCount: nextFold,
@@ -642,30 +651,7 @@ export function makePushService(
 					}
 
 					const jobId = `pj_${base64UrlEncode(randomBytes(12))}`;
-					execRun(
-						storage.sql,
-						`INSERT INTO push_jobs (
-							job_id, notification_id, host_id, thread_id, kind, urgency, collapse_tag,
-							badge, title, body, sealed_blob, wraps_json, state, fold_count, deliver_after, expires_at, created_at, updated_at
-						) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`,
-						jobId,
-						input.notificationId,
-						input.hostId ?? null,
-						input.threadId ?? null,
-						input.kind,
-						input.urgency,
-						input.collapseTag ?? null,
-						badge,
-						title,
-						body,
-						input.sealed ? toSqlBlob(input.sealed) : null,
-						wrapsJson,
-						state,
-						deliverAfter,
-						expiresAt,
-						nowMs,
-						nowMs,
-					);
+					insertPushJob(jobId, state, badge, deliverAfter, input.threadId ?? null);
 					return {
 						jobId,
 						notificationId: input.notificationId,

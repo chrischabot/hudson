@@ -5,7 +5,7 @@ import * as Effect from "effect/Effect";
 import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
 import { runElementsEvent } from "../elements-actions.ts";
-import type { ThreadActionKind } from "../workspace-views.ts";
+import type { ThreadActionKind, ThreadViewData } from "../workspace-views.ts";
 import { paletteFocusReturns } from "./palette.ts";
 import { controllerRegistry, runControllerEffect } from "./registry.ts";
 import {
@@ -15,6 +15,7 @@ import {
 	applySettingsFieldChange,
 	applyToolDisclosure,
 	buildShellViewCallbacks,
+	buildWorkbenchHooks,
 	executePaletteSelection,
 } from "./root-handlers.ts";
 import { type AppRootMessage, AppRootMsg } from "./root-messages.ts";
@@ -30,10 +31,81 @@ import {
 const systemTheme = (): ThemeMode =>
 	globalThis.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 
-const publishRoomIntent = (controllerId: string, intent: RoomIntent) => {
-	const ctrl = controllerRegistry.get(controllerId);
-	if (ctrl !== undefined) Effect.runSync(PubSub.publish(ctrl.roomIntents, intent));
+type Ctrl = NonNullable<ReturnType<typeof controllerRegistry.get>>;
+const withCtrl = (id: string, fn: (ctrl: Ctrl) => void) => {
+	const ctrl = controllerRegistry.get(id);
+	if (ctrl !== undefined) fn(ctrl);
 };
+const runCtrl = (id: string, fn: (ctrl: Ctrl) => Effect.Effect<unknown, unknown>) =>
+	withCtrl(id, (ctrl) => runControllerEffect(ctrl.controllerId, fn(ctrl)));
+const updateCtrl = (id: string, fn: Parameters<Ctrl["updateWorkspace"]>[0]) =>
+	withCtrl(id, (ctrl) => ctrl.updateWorkspace(fn));
+const patchOrNewThread = (
+	id: string,
+	threadId: string,
+	fn: (thread: ThreadViewData) => ThreadViewData,
+) =>
+	updateCtrl(id, (prev) => {
+		const existing =
+			prev.threads[threadId] ??
+			(threadId === "_new_"
+				? createThreadViewData({
+						threadId: "_new_",
+						hostId: prev.settings.hostId,
+						title: "Start a new thread",
+						rows: [],
+						composerWhenBusy: whenBusyFor(prev.settings),
+					})
+				: undefined);
+		return existing === undefined
+			? prev
+			: { ...prev, threads: { ...prev.threads, [threadId]: fn(existing) } };
+	});
+
+const room =
+	<P>(fn: (payload: P) => RoomIntent) =>
+	($: RootCtx, payload: P) => {
+		withCtrl($.props.controllerId, (ctrl) =>
+			Effect.runSync(PubSub.publish(ctrl.roomIntents, fn(payload))),
+		);
+		return $.model;
+	};
+type RootCtx = {
+	readonly props: { readonly controllerId: string };
+	readonly model: { readonly revision: number };
+};
+const eff =
+	<P>(fn: (ctrl: Ctrl, payload: P) => Effect.Effect<unknown, unknown>) =>
+	($: RootCtx, payload: P) => {
+		runCtrl($.props.controllerId, (ctrl) => fn(ctrl, payload));
+		return $.model;
+	};
+const upd =
+	<P>(fn: (ctrl: Ctrl, payload: P) => void) =>
+	($: RootCtx, payload: P) => {
+		withCtrl($.props.controllerId, (ctrl) => fn(ctrl, payload));
+		return $.model;
+	};
+const ws =
+	<P>(
+		fn: (
+			prev: Parameters<Parameters<Ctrl["updateWorkspace"]>[0]>[0],
+			payload: P,
+		) => Parameters<Parameters<Ctrl["updateWorkspace"]>[0]>[0],
+	) =>
+	($: RootCtx, payload: P) => {
+		updateCtrl($.props.controllerId, (prev) => fn(prev, payload));
+		return $.model;
+	};
+const th =
+	<P extends { readonly threadId: string }>(fn: (t: ThreadViewData, p: P) => ThreadViewData) =>
+	($: RootCtx, p: P) => {
+		patchOrNewThread($.props.controllerId, p.threadId, (t) => fn(t, p));
+		return $.model;
+	};
+const qa = <P extends { readonly interactionId: string; readonly questionId: string }>(
+	fn: (p: P) => Parameters<typeof applyQuestionnaireAnswer>[3],
+) => ws((prev, p: P) => applyQuestionnaireAnswer(prev, p.interactionId, p.questionId, fn(p)));
 
 export const HudsonAppRoot = Html.component({
 	name: "HudsonAppRoot",
@@ -50,441 +122,305 @@ export const HudsonAppRoot = Html.component({
 	update: {
 		Refresh: ($) => $.evolve({ revision: $.model.revision + 1 }),
 		Navigate: ($, { href }) => {
-			const ctrl = controllerRegistry.get($.props.controllerId);
-			if (ctrl !== undefined) {
-				runControllerEffect(ctrl.controllerId, ctrl.navigate(href));
+			runCtrl($.props.controllerId, (ctrl) => ctrl.navigate(href));
+			return $.evolve({ revision: $.model.revision + 1 });
+		},
+		OpenSettings: eff((c, p: { readonly screenId: string; readonly triggerId?: string }) =>
+			c.openSettings(p.screenId, p.triggerId),
+		),
+		CloseSettings: eff((c) => c.closeSettings()),
+		OpenSessionDetails: upd((c) => {
+			if (c.getState().layout.inspectorPlacement === "docked")
+				c.handleSplitKey("inspector", "Enter");
+			else runControllerEffect(c.controllerId, c.openCompactPanel("inspector"));
+		}),
+		CloseCompactPanel: eff((c) => c.closeCompactPanel()),
+		ToggleSidebar: eff((c, { open }: { readonly open: boolean }) => c.setSidebarOpen(open)),
+		SidebarResizeKey: upd((c, { key }: { readonly key: string }) => c.handleSidebarResizeKey(key)),
+		SplitDrag: upd(
+			(
+				c,
+				{
+					region,
+					size,
+					container,
+				}: {
+					readonly region: "inspector" | "bottom";
+					readonly size: number;
+					readonly container: number;
+				},
+			) => c.resizeSplit(region, size, container),
+		),
+		SplitKey: upd(
+			(c, { region, key }: { readonly region: "inspector" | "bottom"; readonly key: string }) =>
+				c.handleSplitKey(region, key),
+		),
+		OpenPalette: eff((c) => c.openCommandPalette()),
+		ClosePalette: upd((c) => {
+			if (c.getState().sidebarState.mode === "overlay" && typeof document !== "undefined") {
+				paletteFocusReturns.add(document);
 			}
-			return $.model;
-		},
-		OpenSettings: ($, { screenId, triggerId }) => {
-			const ctrl = controllerRegistry.get($.props.controllerId);
-			if (ctrl !== undefined) {
-				runControllerEffect(ctrl.controllerId, ctrl.openSettings(screenId, triggerId));
-			}
-			return $.model;
-		},
-		CloseSettings: ($) => {
-			const ctrl = controllerRegistry.get($.props.controllerId);
-			if (ctrl !== undefined) {
-				runControllerEffect(ctrl.controllerId, ctrl.closeSettings());
-			}
-			return $.model;
-		},
-		OpenSessionDetails: ($) => {
-			const ctrl = controllerRegistry.get($.props.controllerId);
-			if (ctrl) {
-				if (ctrl.getState().layout.inspectorPlacement === "docked")
-					ctrl.handleSplitKey("inspector", "Enter");
-				else runControllerEffect(ctrl.controllerId, ctrl.openCompactPanel("inspector"));
-			}
-			return $.model;
-		},
-		CloseCompactPanel: ($) => {
-			const ctrl = controllerRegistry.get($.props.controllerId);
-			if (ctrl !== undefined) {
-				runControllerEffect(ctrl.controllerId, ctrl.closeCompactPanel());
-			}
-			return $.model;
-		},
-		ToggleSidebar: ($, { open }) => {
-			const ctrl = controllerRegistry.get($.props.controllerId);
-			if (ctrl !== undefined) {
-				runControllerEffect(ctrl.controllerId, ctrl.setSidebarOpen(open));
-			}
-			return $.model;
-		},
-		SidebarResizeKey: ($, { key }) => {
-			const ctrl = controllerRegistry.get($.props.controllerId);
-			ctrl?.handleSidebarResizeKey(key);
-			return $.model;
-		},
-		SplitDrag: ($, { region, size, container }) => {
-			controllerRegistry.get($.props.controllerId)?.resizeSplit(region, size, container);
-			return $.model;
-		},
-		SplitKey: ($, { region, key }) => {
-			const ctrl = controllerRegistry.get($.props.controllerId);
-			ctrl?.handleSplitKey(region, key);
-			return $.model;
-		},
-		OpenPalette: ($) => {
-			const ctrl = controllerRegistry.get($.props.controllerId);
-			if (ctrl !== undefined) {
-				runControllerEffect(ctrl.controllerId, ctrl.openCommandPalette());
-			}
-			return $.model;
-		},
-		ClosePalette: ($) => {
-			const ctrl = controllerRegistry.get($.props.controllerId);
-			if (ctrl !== undefined) {
-				if (ctrl.getState().sidebarState.mode === "overlay" && typeof document !== "undefined") {
-					paletteFocusReturns.add(document);
-				}
-				runControllerEffect(ctrl.controllerId, ctrl.closeCommandPalette());
-			}
-			return $.model;
-		},
-		PaletteInput: ($, { input }) => {
-			const ctrl = controllerRegistry.get($.props.controllerId);
-			if (ctrl !== undefined) {
-				runControllerEffect(ctrl.controllerId, ctrl.setPaletteInput(input));
-			}
-			return $.model;
-		},
-		PaletteSelect: ($, { value }) => {
-			const ctrl = controllerRegistry.get($.props.controllerId);
-			if (ctrl !== undefined) {
-				runControllerEffect(ctrl.controllerId, executePaletteSelection(ctrl, value));
-			}
-			return $.model;
-		},
-		PaletteRetry: ($, { sourceName }) => {
-			const ctrl = controllerRegistry.get($.props.controllerId);
-			if (ctrl !== undefined) {
-				runControllerEffect(ctrl.controllerId, ctrl.retryPaletteSource(sourceName));
-			}
-			return $.model;
-		},
-		SelectDirectoryRow: ($, { threadId }) => {
-			const ctrl = controllerRegistry.get($.props.controllerId);
-			ctrl?.updateWorkspace((prev) => {
-				const next = new Set(prev.selectedThreadIds);
-				if (next.has(threadId)) next.delete(threadId);
-				else next.add(threadId);
-				return { ...prev, selectedThreadIds: next };
-			});
-			return $.model;
-		},
-		BulkArchive: ($, { threadIds }) => {
-			const ctrl = controllerRegistry.get($.props.controllerId);
-			if (ctrl !== undefined)
-				runControllerEffect(ctrl.controllerId, ctrl.archiveThreads(threadIds, true));
-			return $.model;
-		},
-		UndoArchive: ($) => {
-			const ctrl = controllerRegistry.get($.props.controllerId);
-			if (ctrl !== undefined)
-				runControllerEffect(ctrl.controllerId, ctrl.archiveThreads([], false));
-			return $.model;
-		},
-		ThreadActionConfirm: ($, { threadId, confirmed }) => {
-			const ctrl = controllerRegistry.get($.props.controllerId);
-			if (ctrl !== undefined)
-				runControllerEffect(ctrl.controllerId, ctrl.confirmThreadAction(threadId, confirmed));
-			return $.model;
-		},
-		ThreadRename: ($, { threadId, title }) => {
-			const ctrl = controllerRegistry.get($.props.controllerId);
-			if (ctrl !== undefined)
-				runControllerEffect(ctrl.controllerId, ctrl.renameThread(threadId, title));
-			return $.model;
-		},
-		ThreadApproval: ($, { threadId, interactionId, decision }) => {
-			const ctrl = controllerRegistry.get($.props.controllerId);
-			if (ctrl !== undefined)
-				runControllerEffect(
-					ctrl.controllerId,
-					ctrl.answerThreadApproval(threadId, interactionId, decision),
-				);
-			return $.model;
-		},
-		ThreadAction: ($, { threadId, action }) => {
-			const ctrl = controllerRegistry.get($.props.controllerId);
-			if (ctrl !== undefined) {
-				runControllerEffect(
-					ctrl.controllerId,
-					ctrl.runThreadAction(threadId, action as ThreadActionKind),
-				);
-			}
-			return $.model;
-		},
-		TranscriptAction: ($, { threadId, action }) => {
-			const ctrl = controllerRegistry.get($.props.controllerId);
-			if (ctrl !== undefined) {
-				runControllerEffect(ctrl.controllerId, ctrl.handleTranscriptAction(threadId, action));
-			}
-			return $.model;
-		},
+			runControllerEffect(c.controllerId, c.closeCommandPalette());
+		}),
+		PaletteInput: eff((c, { input }: { readonly input: string }) => c.setPaletteInput(input)),
+		PaletteSelect: eff((c, { value }: { readonly value: string }) =>
+			executePaletteSelection(c, value),
+		),
+		PaletteRetry: eff((c, { sourceName }: { readonly sourceName: string }) =>
+			c.retryPaletteSource(sourceName),
+		),
+		SelectDirectoryRow: ws((prev, { threadId }: { readonly threadId: string }) => {
+			const next = new Set(prev.selectedThreadIds);
+			if (next.has(threadId)) next.delete(threadId);
+			else next.add(threadId);
+			return { ...prev, selectedThreadIds: next };
+		}),
+		BulkArchive: eff((c, { threadIds }: { readonly threadIds: readonly string[] }) =>
+			c.archiveThreads(threadIds, true),
+		),
+		UndoArchive: eff((c) => c.archiveThreads([], false)),
+		ThreadActionConfirm: eff(
+			(c, { threadId, confirmed }: { readonly threadId: string; readonly confirmed: boolean }) =>
+				c.confirmThreadAction(threadId, confirmed),
+		),
+		ThreadRename: eff(
+			(c, { threadId, title }: { readonly threadId: string; readonly title: string }) =>
+				c.renameThread(threadId, title),
+		),
+		ThreadApproval: eff(
+			(
+				c,
+				{
+					threadId,
+					interactionId,
+					decision,
+				}: {
+					readonly threadId: string;
+					readonly interactionId: string;
+					readonly decision: "allow_once" | "deny";
+				},
+			) => c.answerThreadApproval(threadId, interactionId, decision),
+		),
+		ThreadAction: eff(
+			(c, { threadId, action }: { readonly threadId: string; readonly action: string }) =>
+				c.runThreadAction(threadId, action as ThreadActionKind),
+		),
+		TranscriptAction: eff(
+			(
+				c,
+				{
+					threadId,
+					action,
+				}: {
+					readonly threadId: string;
+					readonly action: Parameters<Ctrl["handleTranscriptAction"]>[1];
+				},
+			) => c.handleTranscriptAction(threadId, action),
+		),
 		ComposerChange: ($, { threadId, value, caret }) => {
-			const ctrl = controllerRegistry.get($.props.controllerId);
-			if (ctrl !== undefined)
-				runControllerEffect(ctrl.controllerId, ctrl.saveComposerDraft(threadId, value));
-			ctrl?.updateWorkspace((prev) => {
-				const existing =
-					prev.threads[threadId] ??
-					(threadId === "_new_"
-						? createThreadViewData({
-								threadId: "_new_",
-								hostId: prev.settings.hostId,
-								title: "Start a new thread",
-								rows: [],
-								composerDraft: value,
-								composerWhenBusy: whenBusyFor(prev.settings),
-							})
-						: undefined);
-				if (existing === undefined) return prev;
-				return {
-					...prev,
-					threads: {
-						...prev.threads,
-						[threadId]: {
-							...existing,
-							composerDraft: value,
-							composerCaret: caret,
-							composerCompletionIndex: 0,
-						},
-					},
-				};
-			});
-			return $.model;
+			runCtrl($.props.controllerId, (ctrl) => ctrl.saveComposerDraft(threadId, value));
+			patchOrNewThread($.props.controllerId, threadId, (existing) => ({
+				...existing,
+				composerDraft: value,
+				composerCaret: caret,
+				composerCompletionIndex: 0,
+			}));
+			return $.evolve({ revision: $.model.revision + 1 });
 		},
 		ComposerSubmit: ($, { threadId, whenBusy }) => {
-			const ctrl = controllerRegistry.get($.props.controllerId);
-			if (ctrl !== undefined) {
-				runControllerEffect(ctrl.controllerId, ctrl.submitComposer(threadId, whenBusy));
-			}
-			return $.model;
+			runCtrl($.props.controllerId, (ctrl) => ctrl.submitComposer(threadId, whenBusy));
+			return $.evolve({ revision: $.model.revision + 1 });
 		},
 		ComposerStop: ($, { threadId }) => {
-			const ctrl = controllerRegistry.get($.props.controllerId);
-			if (ctrl !== undefined) {
-				runControllerEffect(ctrl.controllerId, ctrl.runThreadAction(threadId, "interrupt"));
-			}
+			runCtrl($.props.controllerId, (ctrl) => ctrl.runThreadAction(threadId, "interrupt"));
 			return $.model;
 		},
-		ComposerWhenBusy: ($, { threadId, mode }) => {
-			const ctrl = controllerRegistry.get($.props.controllerId);
-			ctrl?.updateWorkspace((prev) => {
-				const existing =
-					prev.threads[threadId] ??
-					(threadId === "_new_"
-						? createThreadViewData({
-								threadId: "_new_",
-								hostId: prev.settings.hostId,
-								title: "Start a new thread",
-								rows: [],
-								composerWhenBusy: mode,
-							})
-						: undefined);
-				if (existing === undefined) return prev;
+		ComposerWhenBusy: th(
+			(
+				existing,
+				{
+					mode,
+				}: {
+					readonly threadId: string;
+					readonly mode: "steer" | "followUp";
+				},
+			) => ({
+				...existing,
+				composerWhenBusy: mode,
+			}),
+		),
+		ChangeDiffMode: th(
+			(
+				thread,
+				{
+					viewerId,
+					mode,
+				}: {
+					readonly threadId: string;
+					readonly viewerId: string;
+					readonly mode: "unified" | "split";
+				},
+			) =>
+				thread.activeViewer?.kind === "diff" && thread.activeViewer.viewerId === viewerId
+					? { ...thread, activeViewer: { ...thread.activeViewer, mode } }
+					: thread,
+		),
+		ChangePdfView: ws(
+			(
+				prev,
+				{
+					threadId,
+					viewerId,
+					change,
+				}: {
+					readonly threadId: string;
+					readonly viewerId: string;
+					readonly change: Parameters<typeof applyPdfViewChange>[3];
+				},
+			) => applyPdfViewChange(prev, threadId, viewerId, change),
+		),
+		ToggleToolDisclosure: ws(
+			(
+				prev,
+				{
+					threadId,
+					key,
+					kind,
+				}: {
+					readonly threadId: string;
+					readonly key: string;
+					readonly kind: Parameters<typeof applyToolDisclosure>[3];
+				},
+			) => applyToolDisclosure(prev, threadId, key, kind),
+		),
+		ThreadSearchChange: th(
+			(t, { query }: { readonly threadId: string; readonly query: string }) => ({
+				...t,
+				searchQuery: query,
+				searchActiveIndex: 0,
+			}),
+		),
+		ThreadSearchStep: th(
+			(t, { direction }: { readonly threadId: string; readonly direction: "next" | "prev" }) => {
+				const len = t.searchHits.length;
+				if (len === 0) return t;
 				return {
-					...prev,
-					threads: {
-						...prev.threads,
-						[threadId]: { ...existing, composerWhenBusy: mode },
-					},
+					...t,
+					searchActiveIndex: (t.searchActiveIndex + (direction === "next" ? 1 : -1) + len) % len,
 				};
-			});
-			return $.model;
-		},
-		ChangeDiffMode: ($, { threadId, viewerId, mode }) => {
-			const ctrl = controllerRegistry.get($.props.controllerId);
-			ctrl?.updateWorkspace((prev) => {
-				const thread = prev.threads[threadId];
-				const viewer = thread?.activeViewer;
-				if (thread === undefined || viewer?.kind !== "diff" || viewer.viewerId !== viewerId)
-					return prev;
-				return {
-					...prev,
-					threads: {
-						...prev.threads,
-						[threadId]: { ...thread, activeViewer: { ...viewer, mode } },
-					},
-				};
-			});
-			return $.model;
-		},
-		ChangePdfView: ($, { threadId, viewerId, change }) => {
-			controllerRegistry
-				.get($.props.controllerId)
-				?.updateWorkspace((prev) => applyPdfViewChange(prev, threadId, viewerId, change));
-			return $.model;
-		},
-		ToggleToolDisclosure: ($, { threadId, key, kind }) => {
-			controllerRegistry
-				.get($.props.controllerId)
-				?.updateWorkspace((prev) => applyToolDisclosure(prev, threadId, key, kind));
-			return $.model;
-		},
-		ThreadSearchChange: ($, { threadId, query }) => {
-			const ctrl = controllerRegistry.get($.props.controllerId);
-			ctrl?.updateWorkspace((prev) => {
-				const existing = prev.threads[threadId];
-				if (existing === undefined) return prev;
-				return {
-					...prev,
-					threads: {
-						...prev.threads,
-						[threadId]: { ...existing, searchQuery: query, searchActiveIndex: 0 },
-					},
-				};
-			});
-			return $.model;
-		},
-		ThreadSearchStep: ($, { threadId, direction }) => {
-			const ctrl = controllerRegistry.get($.props.controllerId);
-			ctrl?.updateWorkspace((prev) => {
-				const existing = prev.threads[threadId];
-				if (existing === undefined || existing.searchHits.length === 0) return prev;
-				const len = existing.searchHits.length;
-				const nextIdx =
-					direction === "next"
-						? (existing.searchActiveIndex + 1) % len
-						: (existing.searchActiveIndex - 1 + len) % len;
-				return {
-					...prev,
-					threads: {
-						...prev.threads,
-						[threadId]: { ...existing, searchActiveIndex: nextIdx },
-					},
-				};
-			});
-			return $.model;
-		},
-		DismissToast: ($, { id }) => {
-			const ctrl = controllerRegistry.get($.props.controllerId);
-			if (ctrl !== undefined)
-				runControllerEffect(ctrl.controllerId, ctrl.services.notifications.dismissToast(id));
-			return $.model;
-		},
-		PageThread: ($, { threadId, direction }) => {
-			const ctrl = controllerRegistry.get($.props.controllerId);
-			if (ctrl !== undefined)
-				runControllerEffect(ctrl.controllerId, ctrl.pageThread(threadId, direction));
-			return $.model;
-		},
-		ThreadSearchClose: ($, { threadId }) => {
-			const ctrl = controllerRegistry.get($.props.controllerId);
-			ctrl?.updateWorkspace((prev) => {
-				const existing = prev.threads[threadId];
-				if (existing === undefined) return prev;
-				return {
-					...prev,
-					threads: {
-						...prev.threads,
-						[threadId]: { ...existing, searchOpen: false },
-					},
-				};
-			});
-			return $.model;
-		},
-		QuestionnaireSingle: ($, { interactionId, questionId, value }) => {
-			controllerRegistry
-				.get($.props.controllerId)
-				?.updateWorkspace((prev) =>
-					applyQuestionnaireAnswer(prev, interactionId, questionId, { single: value }),
-				);
-			return $.model;
-		},
-		QuestionnaireMulti: ($, { interactionId, questionId, values }) => {
-			controllerRegistry
-				.get($.props.controllerId)
-				?.updateWorkspace((prev) =>
-					applyQuestionnaireAnswer(prev, interactionId, questionId, { multi: [...values] }),
-				);
-			return $.model;
-		},
-		QuestionnaireText: ($, { interactionId, questionId, value }) => {
-			controllerRegistry
-				.get($.props.controllerId)
-				?.updateWorkspace((prev) =>
-					applyQuestionnaireAnswer(prev, interactionId, questionId, { text: value }),
-				);
-			return $.model;
-		},
-		QuestionnaireStep: ($, { interactionId, delta }) => {
-			controllerRegistry
-				.get($.props.controllerId)
-				?.updateWorkspace((prev) => applyQuestionnaireStep(prev, interactionId, delta));
-			return $.model;
-		},
-		QuestionnaireSubmit: ($, { interactionId }) => {
-			const ctrl = controllerRegistry.get($.props.controllerId);
-			if (ctrl !== undefined) {
-				runControllerEffect(ctrl.controllerId, ctrl.submitThreadQuestionnaire(interactionId));
-			}
-			return $.model;
-		},
-		HostHalt: ($, { hostId }) => {
-			const ctrl = controllerRegistry.get($.props.controllerId);
-			if (ctrl !== undefined) runControllerEffect(ctrl.controllerId, ctrl.haltHost(hostId));
-			return $.model;
-		},
-		AccountHalt: ($, { set }) => {
-			const ctrl = controllerRegistry.get($.props.controllerId);
-			const ran = ctrl?.commands
+			},
+		),
+		DismissToast: eff((c, { id }: { readonly id: string }) =>
+			c.services.notifications.dismissToast(id),
+		),
+		PageThread: eff(
+			(
+				c,
+				{
+					threadId,
+					direction,
+				}: { readonly threadId: string; readonly direction: "earlier" | "later" },
+			) => c.pageThread(threadId, direction),
+		),
+		ThreadSearchClose: th((t) => ({ ...t, searchOpen: false })),
+		QuestionnaireSingle: qa(
+			({
+				value,
+			}: {
+				readonly interactionId: string;
+				readonly questionId: string;
+				readonly value: string;
+			}) => ({
+				single: value,
+			}),
+		),
+		QuestionnaireMulti: qa(
+			({
+				values,
+			}: {
+				readonly interactionId: string;
+				readonly questionId: string;
+				readonly values: readonly string[];
+			}) => ({
+				multi: [...values],
+			}),
+		),
+		QuestionnaireText: qa(
+			({
+				value,
+			}: {
+				readonly interactionId: string;
+				readonly questionId: string;
+				readonly value: string;
+			}) => ({
+				text: value,
+			}),
+		),
+		QuestionnaireStep: ws(
+			(
+				prev,
+				{ interactionId, delta }: { readonly interactionId: string; readonly delta: -1 | 1 },
+			) => applyQuestionnaireStep(prev, interactionId, delta),
+		),
+		QuestionnaireSubmit: eff((c, { interactionId }: { readonly interactionId: string }) =>
+			c.submitThreadQuestionnaire(interactionId),
+		),
+		HostHalt: eff((c, { hostId }: { readonly hostId: string }) => c.haltHost(hostId)),
+		AccountHalt: upd((c, { set }: { readonly set: boolean }) => {
+			const ran = c.commands
 				.command(set ? "app.hold-everything" : "app.resume-everything")
 				?.run(INITIAL_COMMAND_CONTEXT);
-			if (ctrl !== undefined && Effect.isEffect(ran)) runControllerEffect(ctrl.controllerId, ran);
-			return $.model;
-		},
-		MemoryForget: ($, { memoryId }) => {
-			publishRoomIntent($.props.controllerId, { kind: "memory", memoryId, action: "forget" });
-			return $.model;
-		},
-		DirectorySearch: ($, { query }) => {
-			const ctrl = controllerRegistry.get($.props.controllerId);
-			ctrl?.updateWorkspace((prev) => ({ ...prev, directoryQuery: query }));
-			return $.model;
-		},
-		Inbox: ($, { event }) => {
-			publishRoomIntent($.props.controllerId, { kind: "inbox", event });
-			return $.model;
-		},
-		RoomDrawerChange: ($, { open }) => {
-			publishRoomIntent($.props.controllerId, { kind: "drawer", open });
-			return $.model;
-		},
-		MemoryCorrect: ($, { memoryId }) => {
-			publishRoomIntent($.props.controllerId, { kind: "memory", memoryId, action: "edit" });
-			return $.model;
-		},
-		SpaceSqlChange: ($, { sql }) => {
-			const ctrl = controllerRegistry.get($.props.controllerId);
-			ctrl?.updateWorkspace((prev) =>
-				prev.project.space !== undefined
-					? {
-							...prev,
-							project: {
-								...prev.project,
-								space: { ...prev.project.space, sqlQuery: sql },
-							},
-						}
-					: prev,
-			);
-			return $.model;
-		},
-		EventToggle: ($, { ruleId, enabled }) => {
-			const ctrl = controllerRegistry.get($.props.controllerId);
-			ctrl?.updateWorkspace((prev) => ({
+			if (Effect.isEffect(ran)) runControllerEffect(c.controllerId, ran);
+		}),
+		MemoryForget: room(({ memoryId }: { readonly memoryId: string }) => ({
+			kind: "memory",
+			memoryId,
+			action: "forget",
+		})),
+		DirectorySearch: ws((prev, { query }: { readonly query: string }) => ({
+			...prev,
+			directoryQuery: query,
+		})),
+		Inbox: room(
+			({
+				event,
+			}: {
+				readonly event: Extract<RoomIntent, { readonly kind: "inbox" }>["event"];
+			}) => ({
+				kind: "inbox",
+				event,
+			}),
+		),
+		RoomDrawerChange: room(({ open }: { readonly open: boolean }) => ({ kind: "drawer", open })),
+		MemoryCorrect: room(({ memoryId }: { readonly memoryId: string }) => ({
+			kind: "memory",
+			memoryId,
+			action: "edit",
+		})),
+		SpaceSqlChange: ws((prev, { sql }: { readonly sql: string }) =>
+			prev.project.space !== undefined
+				? { ...prev, project: { ...prev.project, space: { ...prev.project.space, sqlQuery: sql } } }
+				: prev,
+		),
+		EventToggle: ws(
+			(prev, { ruleId, enabled }: { readonly ruleId: string; readonly enabled: boolean }) => ({
 				...prev,
 				project: {
 					...prev.project,
 					events: prev.project.events.map((ev) => (ev.ruleId === ruleId ? { ...ev, enabled } : ev)),
 				},
-			}));
-			return $.model;
-		},
-		PairLinkChange: ($, { link }) => {
-			controllerRegistry
-				.get($.props.controllerId)
-				?.updateWorkspace((prev) => ({ ...prev, pair: { link } }));
-			return $.model;
-		},
-		PairSubmit: ($, { link }) => {
-			const ctrl = controllerRegistry.get($.props.controllerId);
-			if (ctrl !== undefined) runControllerEffect(ctrl.controllerId, ctrl.openPairingLink(link));
-			return $.model;
-		},
-		ProductTelemetryChange: ($, choice) => {
-			const ctrl = controllerRegistry.get($.props.controllerId);
-			if (ctrl !== undefined)
-				runControllerEffect(ctrl.controllerId, ctrl.setProductTelemetry(choice));
-			return $.model;
-		},
+			}),
+		),
+		PairLinkChange: ws((prev, { link }: { readonly link: string }) => ({
+			...prev,
+			pair: { link },
+		})),
+		PairSubmit: eff((c, { link }: { readonly link: string }) => c.openPairingLink(link)),
+		ProductTelemetryChange: eff((c, choice: Parameters<Ctrl["setProductTelemetry"]>[0]) =>
+			c.setProductTelemetry(choice),
+		),
 		SettingsTheme: ($, { theme }) => {
-			const ctrl = controllerRegistry.get($.props.controllerId);
-			ctrl?.updateWorkspace((prev) => ({
+			updateCtrl($.props.controllerId, (prev) => ({
 				...prev,
 				settings: {
 					...editedSettings(prev.settings),
@@ -492,58 +428,64 @@ export const HudsonAppRoot = Html.component({
 					theme: resolveTheme(theme, systemTheme()),
 				},
 			}));
-			return $.model;
+			return $.evolve({ revision: $.model.revision + 1 });
 		},
 		SettingsFieldChange: ($, { field, value }) => {
-			const ctrl = controllerRegistry.get($.props.controllerId);
-			if (field === "toolSecretValue") ctrl?.stageToolSecret(String(value));
-			ctrl?.updateWorkspace((prev) => applySettingsFieldChange(prev, field, value));
-			return $.model;
+			withCtrl($.props.controllerId, (ctrl) => {
+				if (field === "toolSecretValue") ctrl.stageToolSecret(String(value));
+				ctrl.updateWorkspace((prev) => applySettingsFieldChange(prev, field, value));
+			});
+			return $.evolve({ revision: $.model.revision + 1 });
 		},
-		SettingsSave: ($, { screenId }) => {
-			const ctrl = controllerRegistry.get($.props.controllerId);
-			if (ctrl !== undefined) {
-				runControllerEffect(
-					ctrl.controllerId,
-					ctrl.saveSettingsScreen(screenId as SettingsScreenId),
-				);
-			}
-			return $.model;
-		},
-		ViewerPlacementChange: ($, { viewerId, placement }) => {
-			controllerRegistry.get($.props.controllerId)?.setViewerPlacement(viewerId, placement);
-			return $.model;
-		},
-		ViewerClose: ($, { viewerId }) => {
-			controllerRegistry.get($.props.controllerId)?.closeViewer(viewerId);
-			return $.model;
-		},
-		PlanDecision: ($, { decision }) => {
-			const ctrl = controllerRegistry.get($.props.controllerId);
-			ctrl?.updateWorkspace((prev) =>
-				prev.project.plan !== undefined
-					? {
-							...prev,
-							project: {
-								...prev.project,
-								plan: { ...prev.project.plan, feedback: `Decision: ${decision}` },
-							},
-						}
-					: prev,
-			);
-			return $.model;
-		},
-		Scroller: ($, { threadId, change }) => {
-			controllerRegistry.get($.props.controllerId)?.updateScroller(threadId, change);
-			return $.model;
-		},
+		SettingsSave: eff((c, { screenId }: { readonly screenId: string }) =>
+			c.saveSettingsScreen(screenId as SettingsScreenId),
+		),
+		ViewerPlacementChange: upd(
+			(
+				c,
+				{
+					viewerId,
+					placement,
+				}: {
+					readonly viewerId: string;
+					readonly placement: Parameters<Ctrl["setViewerPlacement"]>[1];
+				},
+			) => c.setViewerPlacement(viewerId, placement),
+		),
+		ViewerClose: upd((c, { viewerId }: { readonly viewerId: string }) => c.closeViewer(viewerId)),
+		PlanDecision: ws((prev, { decision }: { readonly decision: string }) =>
+			prev.project.plan !== undefined
+				? {
+						...prev,
+						project: {
+							...prev.project,
+							plan: { ...prev.project.plan, feedback: `Decision: ${decision}` },
+						},
+					}
+				: prev,
+		),
+		Scroller: upd(
+			(
+				c,
+				{
+					threadId,
+					change,
+				}: { readonly threadId: string; readonly change: Parameters<Ctrl["updateScroller"]>[1] },
+			) => c.updateScroller(threadId, change),
+		),
 		Noop: ($) => $.model,
-		Elements: ($, { threadId, event }) => {
-			const ctrl = controllerRegistry.get($.props.controllerId);
-			if (ctrl !== undefined)
-				runControllerEffect(ctrl.controllerId, runElementsEvent(ctrl, threadId, event));
-			return $.model;
-		},
+		Workbench: upd((c, { payload }: { readonly payload: unknown }) =>
+			c.dispatchWorkbenchAction(payload),
+		),
+		Elements: eff(
+			(
+				c,
+				{
+					threadId,
+					event,
+				}: { readonly threadId: string; readonly event: Parameters<typeof runElementsEvent>[2] },
+			) => runElementsEvent(c, threadId, event),
+		),
 	},
 	view: (h) => {
 		const ctrl = controllerRegistry.get(h.props.controllerId);
@@ -552,6 +494,8 @@ export const HudsonAppRoot = Html.component({
 		}
 		const snap = ctrl.getState();
 		const noopMsg: AppRootMessage = AppRootMsg.Noop();
+		const wb = (type: string, extra?: Record<string, unknown>) =>
+			AppRootMsg.Workbench({ payload: { type, ...extra } });
 		return HudsonAppShell(h, {
 			layout: snap.layout,
 			sidebarState: snap.sidebarState,
@@ -569,6 +513,22 @@ export const HudsonAppRoot = Html.component({
 			hostScreensRenderer: ctrl.getHostScreensRenderer(),
 			roomExtrasRenderer: ctrl.getRoomExtrasRenderer(),
 			callbacks: buildShellViewCallbacks(noopMsg),
+			workbench: buildWorkbenchHooks(snap),
+			deliverablesByThread: snap.deliverablesByThread,
+			onOpenDeliverable: (chip, threadId) => wb("deliverable.open", { threadId, href: chip.href }),
+			...(snap.placementUndo.length > 0
+				? {
+						placementUndo: {
+							items: snap.placementUndo,
+							expanded: snap.placementUndoExpanded,
+							onUndo: (undoToken) => wb("undo.one", { undoToken }),
+							onUndoAll: () => wb("undo.all"),
+							onDismiss: (undoToken) => wb("undo.dismiss", { undoToken }),
+							onExpire: () => wb("undo.expire"),
+							onToggleExpand: () => wb("undo.expand"),
+						},
+					}
+				: {}),
 		});
 	},
 });

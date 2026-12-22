@@ -1,6 +1,7 @@
 import type { ConversationId } from "@hudson/protocol/ids";
 import type { ThreadEntryRow, ThreadTaskRow } from "@hudson/store/journal";
 import * as Clock from "effect/Clock";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import type {
 	RunnerError,
@@ -15,6 +16,14 @@ import {
 	type TurnRunMemo,
 	type TurnSchedulerContext,
 } from "./types.ts";
+
+const MAX_CACHE_HEARTBEAT_MS = 55 * 60_000;
+
+function computeCacheHeartbeatDelayMs(attempt: number, ttlMs = 3_600_000): number {
+	const base = Math.max(60_000, Math.floor(ttlMs / 4));
+	const backedOff = base * 2 ** Math.min(2, Math.max(0, attempt));
+	return Math.min(MAX_CACHE_HEARTBEAT_MS, backedOff);
+}
 
 export function stepToolsPhase(
 	ctx: TurnSchedulerContext,
@@ -111,71 +120,213 @@ export function stepToolsPhase(
 			})
 			.pipe(Effect.mapError(mapJournalError));
 
-		const updatedSlots: TurnToolSlot[] = [];
-		const parkedTaskIds: number[] = [];
-		const completedCallIds: string[] = [];
-		const pendingCallIds: string[] = [];
+		type SlotResolution =
+			| {
+					readonly kind: "settled";
+					readonly slot: TurnToolSlot;
+					readonly state: "completed" | "pending";
+			  }
+			| {
+					readonly kind: "runnable";
+					readonly index: number;
+					readonly slot: TurnToolSlot;
+					readonly child: ThreadTaskRow;
+			  };
 
-		for (const slot of checkpoint.slots) {
+		const resolutions: SlotResolution[] = [];
+		const runnableSlots: Extract<SlotResolution, { readonly kind: "runnable" }>[] = [];
+
+		for (let i = 0; i < checkpoint.slots.length; i++) {
+			const slot = checkpoint.slots[i];
+			if (!slot) continue;
 			const child =
 				(slot.taskId !== undefined
 					? reconciled.childTasks.find((c) => c.id === slot.taskId)
 					: undefined) ?? childByCallId.get(slot.callId);
 
 			if (!child) {
-				updatedSlots.push(slot);
-				if (
-					slot.status === "completed" ||
-					slot.status === "failed" ||
-					slot.status === "interrupted"
-				) {
-					completedCallIds.push(slot.callId);
-				} else {
-					pendingCallIds.push(slot.callId);
-				}
+				const isDone =
+					slot.status === "completed" || slot.status === "failed" || slot.status === "interrupted";
+				resolutions.push({
+					kind: "settled",
+					slot,
+					state: isDone ? "completed" : "pending",
+				});
 				continue;
 			}
 
 			const alreadySettled = existingToolResultByTaskId.get(child.id);
 			if (alreadySettled !== undefined) {
-				completedCallIds.push(slot.callId);
-				updatedSlots.push({
-					...slot,
-					taskId: child.id,
-					status: alreadySettled.interrupted
-						? "interrupted"
-						: alreadySettled.isError
-							? "failed"
-							: "completed",
-					resultEntryId: alreadySettled.entryId,
+				resolutions.push({
+					kind: "settled",
+					state: "completed",
+					slot: {
+						...slot,
+						taskId: child.id,
+						status: alreadySettled.interrupted
+							? "interrupted"
+							: alreadySettled.isError
+								? "failed"
+								: "completed",
+						resultEntryId: alreadySettled.entryId,
+					},
 				});
 				continue;
 			}
 
-			const runOutcome = deps.executeToolSlot
-				? yield* deps.executeToolSlot(child.id, slot.callId)
-				: yield* deps.toolRunner.executeToolTask(child.id);
+			const runnable: Extract<SlotResolution, { readonly kind: "runnable" }> = {
+				kind: "runnable",
+				index: i,
+				slot,
+				child,
+			};
+			resolutions.push(runnable);
+			runnableSlots.push(runnable);
+		}
 
-			if (runOutcome.kind === "parked") {
-				parkedTaskIds.push(child.id);
-				pendingCallIds.push(slot.callId);
-				updatedSlots.push({
-					...slot,
-					taskId: child.id,
-					status: "parked",
-				});
+		const executedByIndex = new Map<
+			number,
+			{
+				readonly slot: TurnToolSlot;
+				readonly state: "parked" | "completed";
+				readonly childId: number;
+			}
+		>();
+
+		if (runnableSlots.length > 0) {
+			const queuedSteerPreempt = yield* deps.journal
+				.read((tx) => {
+					const row = tx.get<{ readonly cnt: number }>(
+						"SELECT COUNT(*) AS cnt FROM thread_submissions WHERE conversation_id = ? AND status = 'queued' AND kind = 'steer'",
+						conversationId,
+					);
+					return (row?.cnt ?? 0) > 0;
+				})
+				.pipe(Effect.mapError(mapJournalError));
+
+			yield* emitLive({
+				conversationId,
+				taskId: task.id,
+				streaming: false,
+				retrying: false,
+				compacting: false,
+				activeToolCount: runnableSlots.length,
+				partialText: "",
+				partialThinking: "",
+			});
+
+			const heartbeatLoop: Effect.Effect<never> = Effect.gen(function* () {
+				let beatAttempt = 0;
+				while (true) {
+					yield* Effect.sleep(Duration.millis(computeCacheHeartbeatDelayMs(beatAttempt)));
+					beatAttempt++;
+					yield* emitLive({
+						conversationId,
+						taskId: task.id,
+						streaming: false,
+						retrying: false,
+						compacting: false,
+						activeToolCount: runnableSlots.length,
+						partialText: "",
+						partialThinking: "",
+					}).pipe(Effect.ignore);
+				}
+			});
+
+			const registeredTools = yield* deps.tools.listAll().pipe(Effect.orElseSucceed(() => []));
+			const readOnlyByName = new Map<string, boolean>(
+				registeredTools.map((tool) => [tool.name, tool.policy.readOnly === true]),
+			);
+			const waves: Extract<SlotResolution, { readonly kind: "runnable" }>[][] = [];
+			for (const item of runnableSlots) {
+				const cp = parseJsonObject(item.child.checkpoint_json);
+				const toolName = typeof cp.toolName === "string" ? cp.toolName : "";
+				const isReadOnly = !queuedSteerPreempt && readOnlyByName.get(toolName) === true;
+				const prevWave = waves.at(-1);
+				if (
+					isReadOnly &&
+					prevWave &&
+					prevWave.length > 0 &&
+					readOnlyByName.get(
+						typeof parseJsonObject(prevWave[0]?.child.checkpoint_json).toolName === "string"
+							? (parseJsonObject(prevWave[0]?.child.checkpoint_json).toolName as string)
+							: "",
+					) === true
+				) {
+					prevWave.push(item);
+				} else {
+					waves.push([item]);
+				}
+			}
+
+			const runBatch = Effect.forEach(
+				waves,
+				(wave) =>
+					Effect.forEach(
+						wave,
+						(item) =>
+							Effect.gen(function* () {
+								const runOutcome = deps.executeToolSlot
+									? yield* deps.executeToolSlot(item.child.id, item.slot.callId)
+									: yield* deps.toolRunner.executeToolTask(item.child.id);
+
+								if (runOutcome.kind === "parked") {
+									executedByIndex.set(item.index, {
+										state: "parked",
+										childId: item.child.id,
+										slot: {
+											...item.slot,
+											taskId: item.child.id,
+											status: "parked",
+										},
+									});
+								} else {
+									executedByIndex.set(item.index, {
+										state: "completed",
+										childId: item.child.id,
+										slot: {
+											...item.slot,
+											taskId: item.child.id,
+											status: runOutcome.interrupted
+												? "interrupted"
+												: runOutcome.result.isError
+													? "failed"
+													: "completed",
+											resultEntryId: runOutcome.resultEntryId,
+										},
+									});
+								}
+							}),
+						{ concurrency: wave.length > 1 ? "unbounded" : 1 },
+					),
+				{ concurrency: 1 },
+			);
+
+			yield* Effect.raceFirst(runBatch, heartbeatLoop);
+		}
+
+		const updatedSlots: TurnToolSlot[] = [];
+		const parkedTaskIds: number[] = [];
+		const completedCallIds: string[] = [];
+		const pendingCallIds: string[] = [];
+
+		for (let i = 0; i < resolutions.length; i++) {
+			const res = resolutions[i];
+			if (!res) continue;
+			if (res.kind === "settled") {
+				updatedSlots.push(res.slot);
+				if (res.state === "completed") completedCallIds.push(res.slot.callId);
+				else pendingCallIds.push(res.slot.callId);
+				continue;
+			}
+			const executed = executedByIndex.get(res.index);
+			if (!executed) continue;
+			updatedSlots.push(executed.slot);
+			if (executed.state === "parked") {
+				parkedTaskIds.push(executed.childId);
+				pendingCallIds.push(executed.slot.callId);
 			} else {
-				completedCallIds.push(slot.callId);
-				updatedSlots.push({
-					...slot,
-					taskId: child.id,
-					status: runOutcome.interrupted
-						? "interrupted"
-						: runOutcome.result.isError
-							? "failed"
-							: "completed",
-					resultEntryId: runOutcome.resultEntryId,
-				});
+				completedCallIds.push(executed.slot.callId);
 			}
 		}
 

@@ -141,6 +141,7 @@ const EventsPollReport = stored({
 export const eventsContracts = {
 	"events.report.submit": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			projectId: ProjectIdString,
 			originEpoch: IntAboveZero,
@@ -169,6 +170,7 @@ export const eventsContracts = {
 	},
 	"events.routes.declare": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			declaration: args({
 				hookId: HookIdString,
@@ -185,11 +187,13 @@ export const eventsContracts = {
 	},
 	"events.schedules.list": {
 		mutation: false,
+		replay: "safe",
 		params: args({ target: AccountOrProjectTarget, after: Schema.optionalKey(NonEmptyText) }),
 		result: EventScheduleRows,
 	},
 	"events.batch.get": {
 		mutation: false,
+		replay: "safe",
 		params: args({ target: AccountOrProjectTarget, batchId: BatchIdString }),
 		result: stored({
 			batch: stored({
@@ -211,6 +215,7 @@ export const eventsContracts = {
 	},
 	"events.sources.list": {
 		mutation: false,
+		replay: "safe",
 		params: args({ target: AccountOrProjectTarget }),
 		result: stored({
 			sources: Schema.Array(
@@ -243,6 +248,7 @@ export const eventsContracts = {
 	},
 	"events.source.rotate": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ target: AccountOrProjectTarget, sourceId: EventSourceIdString }),
 		result: stored({
 			setup: stored({
@@ -258,6 +264,7 @@ export const eventsContracts = {
 	},
 	"events.source.test": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			target: AccountOrProjectTarget,
 			sourceId: EventSourceIdString,
@@ -271,6 +278,7 @@ export const eventsContracts = {
 	},
 	"events.groups.list": {
 		mutation: false,
+		replay: "safe",
 		params: args({
 			target: AccountOrProjectTarget,
 			cursor: Schema.optionalKey(Schema.String),
@@ -284,6 +292,7 @@ export const eventsContracts = {
 	},
 	"events.group.get": {
 		mutation: false,
+		replay: "safe",
 		params: args({
 			target: AccountOrProjectTarget,
 			groupId: EventGroupIdString,
@@ -332,6 +341,7 @@ export const eventsContracts = {
 	},
 	"events.rules.list": {
 		mutation: false,
+		replay: "safe",
 		params: args({ target: AccountOrProjectTarget }),
 		result: stored({
 			rules: Schema.Array(
@@ -352,6 +362,7 @@ export const eventsContracts = {
 	},
 	"events.policy.get": {
 		mutation: false,
+		replay: "safe",
 		params: args({ target: AccountOrProjectTarget }),
 		result: stored({
 			policy: stored({
@@ -426,6 +437,7 @@ export const eventsContracts = {
 	},
 	"events.schedules.control": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			target: AccountOrProjectTarget,
 			scheduleId: Schema.String.pipe(
@@ -437,6 +449,7 @@ export const eventsContracts = {
 	},
 	"events.source.create": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			target: AccountOrProjectTarget,
 			provider: Schema.String,
@@ -474,6 +487,7 @@ export const eventsContracts = {
 	},
 	"events.source.update": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			target: AccountOrProjectTarget,
 			sourceId: EventSourceIdString,
@@ -485,11 +499,13 @@ export const eventsContracts = {
 	},
 	"events.source.remove": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ target: AccountOrProjectTarget, sourceId: EventSourceIdString }),
 		result: ReceiptResult,
 	},
 	"events.group.ack": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			target: AccountOrProjectTarget,
 			groupIds: Schema.Array(EventGroupIdString),
@@ -500,6 +516,7 @@ export const eventsContracts = {
 	},
 	"events.rule.put": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			target: AccountOrProjectTarget,
 			expectedRevision: Schema.optionalKey(NonNegInt),
@@ -530,6 +547,7 @@ export const eventsContracts = {
 	},
 	"events.rule.remove": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			target: AccountOrProjectTarget,
 			ruleId: RuleIdString,
@@ -539,6 +557,7 @@ export const eventsContracts = {
 	},
 	"events.policy.set": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			target: AccountOrProjectTarget,
 			set: Schema.optionalKey(EventPolicySettings),
@@ -548,36 +567,43 @@ export const eventsContracts = {
 	},
 	"events.poll": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ limit: Schema.optionalKey(IntAboveZero) }),
 		result: EventsPollReport,
 	},
 	"events.retry": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ limit: Schema.optionalKey(IntAboveZero) }),
 		result: EventsPollReport,
 	},
 	"schedule.list": {
 		mutation: false,
+		replay: "safe",
 		params: args({}),
 		result: stored({ schedules: Schema.Array(HostScheduleRow) }),
 	},
 	"schedule.create": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ scheduleId: Schema.optionalKey(HostScheduleRef), ...HostScheduleFields }),
 		result: HostScheduleResult,
 	},
 	"schedule.update": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ scheduleId: HostScheduleRef, ...HostScheduleFields }),
 		result: HostScheduleResult,
 	},
 	"schedule.pause": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ scheduleId: HostScheduleRef, reason: Schema.optionalKey(NonEmptyText) }),
 		result: stored({ scheduleId: HostScheduleRef, enabled: Schema.Literal(false) }),
 	},
 	"schedule.resume": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ scheduleId: HostScheduleRef }),
 		result: stored({
 			scheduleId: HostScheduleRef,
@@ -587,11 +613,13 @@ export const eventsContracts = {
 	},
 	"schedule.delete": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ scheduleId: HostScheduleRef }),
 		result: stored({ scheduleId: HostScheduleRef, deleted: Schema.Boolean }),
 	},
 	"delivery.list": {
 		mutation: false,
+		replay: "safe",
 		params: args({
 			threadId: ThreadRefString,
 			states: Schema.optionalKey(Schema.Array(DeliveryState)),

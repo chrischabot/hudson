@@ -208,6 +208,26 @@ export function executeProviderStream(
 			const providerError = streamExit.error;
 			const errNowMs = yield* Clock.currentTimeMillis;
 
+			if (
+				(providerError._tag === "InferenceSuspend" ||
+					providerError._tag === "InferenceRetryDeferred" ||
+					providerError._tag === "InferenceFailure") &&
+				providerError.prefixEpoch !== undefined
+			) {
+				const nextEpoch = providerError.prefixEpoch;
+				const currentCtx = yield* deps.journal
+					.read((tx) => tx.getContext(conversationId))
+					.pipe(Effect.mapError(mapJournalError));
+				if (nextEpoch > (currentCtx?.prefix_epoch ?? 0)) {
+					yield* deps.journal
+						.commitBatch(
+							[{ _tag: "UpdateContext", conversationId, prefixEpoch: nextEpoch }],
+							() => undefined,
+						)
+						.pipe(Effect.mapError(mapJournalError));
+				}
+			}
+
 			yield* recordUsageAttempt(deps, {
 				conversationId,
 				taskId: task.id,
@@ -312,6 +332,44 @@ export function executeProviderStream(
 		}
 
 		const finalResponse: InferenceResponse = completedResponse;
+
+		if (finalResponse.prefixEpoch !== undefined || finalResponse.reboundFrom !== undefined) {
+			const nextEpoch = finalResponse.prefixEpoch;
+			const currentCtx =
+				nextEpoch !== undefined
+					? yield* deps.journal
+							.read((tx) => tx.getContext(conversationId))
+							.pipe(Effect.mapError(mapJournalError))
+					: undefined;
+			const shouldUpdateEpoch =
+				nextEpoch !== undefined && nextEpoch > (currentCtx?.prefix_epoch ?? 0);
+			if (shouldUpdateEpoch || finalResponse.reboundFrom !== undefined) {
+				const nowMs = yield* Clock.currentTimeMillis;
+				yield* deps.journal
+					.commitBatch(
+						[
+							...(shouldUpdateEpoch
+								? [{ _tag: "UpdateContext" as const, conversationId, prefixEpoch: nextEpoch }]
+								: []),
+							...(finalResponse.reboundFrom !== undefined
+								? [
+										{
+											_tag: "RecordEvent" as const,
+											atMs: nowMs,
+											kind: "model_rebind",
+											detailJson: JSON.stringify({
+												previousModel: finalResponse.reboundFrom,
+												model: finalResponse.model,
+											}),
+										},
+									]
+								: []),
+						],
+						() => undefined,
+					)
+					.pipe(Effect.mapError(mapJournalError));
+			}
+		}
 
 		if (liveDocumentId !== undefined) {
 			yield* retireOpenLiveDocument(deps, conversationId);

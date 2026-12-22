@@ -1,8 +1,10 @@
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { canonicalJson, sha256Hex } from "./canonical.ts";
+import { OwnerSubmissionRef } from "./executive.ts";
 import { Field, Sha256Digest } from "./executive-connectors.ts";
 import { DecisionApproval, EffectApproval } from "./executive-effects.ts";
-import { AccountId, HostId, PositiveInt, ProjectId, ThreadId } from "./ids.ts";
+import { AccountId, HostId, NonNegativeInt, PositiveInt, ProjectId, ThreadId } from "./ids.ts";
 
 export const distinctDecisionOptions = (labels: readonly string[]) =>
 	new Set(labels.map((label) => label.trim().toLowerCase())).size === labels.length;
@@ -213,3 +215,127 @@ export const ExecutiveRoomState = Schema.Struct({
 	),
 });
 export type ExecutiveRoomState = typeof ExecutiveRoomState.Type;
+
+const UUIDV7_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
+
+export const isUuidv7AskId = (value: string): boolean => UUIDV7_PATTERN.test(value);
+
+export const UnifiedAskPriority = Schema.Literals(["p0", "p1", "p2", "p3"]);
+export type UnifiedAskPriority = typeof UnifiedAskPriority.Type;
+
+const UnifiedAskKind = Schema.Literals(["question", "decision", "approval", "pr_approval"]);
+type UnifiedAskKind = typeof UnifiedAskKind.Type;
+
+const UnifiedAskOption = Schema.Struct({
+	label: Field,
+	description: Schema.optionalKey(Schema.String),
+});
+
+const UnifiedAskQuestion = Schema.Struct({
+	id: Field,
+	header: Field,
+	question: Field,
+	multiSelect: Schema.optionalKey(Schema.Boolean),
+	allowFreeform: Schema.optionalKey(Schema.Boolean),
+	placeholder: Schema.optionalKey(Schema.String),
+	options: Schema.optionalKey(Schema.Array(UnifiedAskOption)),
+});
+
+export const UnifiedAsk = Schema.Struct({
+	askId: Field,
+	supersedesDecisionId: Schema.NullOr(Field),
+	kind: UnifiedAskKind,
+	scope: Schema.NullOr(Schema.Union([AccountId, ProjectId])),
+	threadId: Schema.NullOr(ThreadId),
+	version: PositiveInt,
+	question: Field,
+	blockedOn: Schema.NullOr(Schema.String),
+	context: Schema.Array(Schema.String),
+	priority: UnifiedAskPriority,
+	options: Schema.Array(Field),
+	recommendedIndex: Schema.NullOr(NonNegativeInt),
+	questions: Schema.Array(UnifiedAskQuestion),
+	wait: Schema.Boolean,
+	urgency: Schema.Literals(["blocking", "soon", "whenever"]),
+	about: Schema.NullOr(Schema.String),
+	approval: Schema.NullOr(DecisionApproval),
+	basis: Schema.optionalKey(Sha256Digest),
+	createdAt: NonNegativeInt,
+});
+export type UnifiedAsk = typeof UnifiedAsk.Type;
+
+const SubmissionEnvelope = Schema.Struct({
+	submission: Schema.optionalKey(OwnerSubmissionRef),
+	entryId: Schema.optionalKey(PositiveInt),
+	submissionDigest: Schema.optionalKey(Sha256Digest),
+});
+
+export function extractSynchronousSubmitReceipt(
+	value: unknown,
+	threadId: string,
+): typeof OwnerSubmissionRef.Type | null {
+	const decoded = Schema.decodeUnknownOption(SubmissionEnvelope)(value);
+	if (decoded._tag === "None") return null;
+	if (decoded.value.submission !== undefined) {
+		return decoded.value.submission.threadId === threadId ? decoded.value.submission : null;
+	}
+	if (decoded.value.entryId !== undefined && decoded.value.submissionDigest !== undefined) {
+		const candidate = Schema.decodeUnknownOption(OwnerSubmissionRef)({
+			threadId,
+			entryId: decoded.value.entryId,
+			submissionDigest: decoded.value.submissionDigest,
+		});
+		return Option.getOrNull(candidate);
+	}
+	return null;
+}
+
+export function unifyDecisionToAsk(input: {
+	readonly askId: string;
+	readonly supersedesDecisionId?: string | null;
+	readonly scope: typeof AccountId.Type | typeof ProjectId.Type;
+	readonly threadId: string | null;
+	readonly version: number;
+	readonly question: string;
+	readonly options: readonly string[];
+	readonly recommendation: string | null;
+	readonly context?: readonly string[];
+	readonly blockedOn?: string | null;
+	readonly priority?: UnifiedAskPriority;
+	readonly about?: string | null;
+	readonly approval: typeof DecisionApproval.Type | null;
+	readonly basis?: string;
+	readonly createdAt: number;
+	readonly kind?: UnifiedAskKind;
+}): UnifiedAsk {
+	const recIdx = input.recommendation === null ? -1 : input.options.indexOf(input.recommendation);
+	const kind: UnifiedAskKind = input.kind ?? (input.approval !== null ? "approval" : "decision");
+	return {
+		askId: input.askId,
+		supersedesDecisionId: input.supersedesDecisionId ?? null,
+		kind,
+		scope: input.scope,
+		threadId: input.threadId as typeof ThreadId.Type | null,
+		version: Math.max(1, input.version),
+		question: input.question,
+		blockedOn: input.blockedOn ?? null,
+		context: [...(input.context ?? [])],
+		priority: input.priority ?? (input.approval !== null ? "p1" : "p2"),
+		options: [...input.options],
+		recommendedIndex: recIdx >= 0 ? recIdx : null,
+		questions: [
+			{
+				id: input.askId,
+				header: input.question.slice(0, 64),
+				question: input.question,
+				options: input.options.map((label) => ({ label })),
+			},
+		],
+		wait: true,
+		urgency: input.approval !== null ? "blocking" : "soon",
+		about: input.about ?? (input.threadId ? `thread:${input.threadId}` : null),
+		approval: input.approval,
+		...(input.basis !== undefined ? { basis: input.basis } : {}),
+		createdAt: input.createdAt,
+	};
+}

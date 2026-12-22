@@ -7,15 +7,17 @@ export function renderThreadApproval<Msg>(
 	thread: ThreadViewData,
 	callbacks: WorkspaceViewCallbacks<Msg>,
 ) {
-	const approval = thread.approval;
-	if (approval === undefined) return null;
-	const command = approval.tool === "exec_command";
-	const busy = approval.submitting === true;
-	const answer = (decision: "allow_once" | "deny") =>
-		callbacks.onThreadApproval(thread.threadId, approval.interactionId, decision);
+	const a = thread.approval;
+	if (!a) return null;
+	const cmd = a.tool === "exec_command";
+	const busy = a.submitting === true;
+	const truncated = (a as { readonly textBytes?: number | null }).textBytes != null;
+	const answer = (d: "allow_once" | "deny") =>
+		callbacks.onThreadApproval(thread.threadId, a.interactionId, d);
 	return h.section
 		.attrs({
 			"data-slot": "thread-approval-host",
+			...(truncated ? { "data-truncated-approval": "true" } : {}),
 			role: "region",
 			"aria-label": "Hudson needs your permission",
 			...(busy ? { "aria-busy": "true" } : {}),
@@ -25,18 +27,16 @@ export function renderThreadApproval<Msg>(
 				.attr("data-slot", "thread-approval-header")
 				.children(
 					renderIcon(h, "shield", { size: 16 }),
-					h.strong.children(command ? "Run this command?" : "Allow this action?"),
+					h.strong.children(cmd ? "Run this command?" : "Allow this action?"),
 				),
 			h.p
 				.attr("data-slot", "thread-approval-reason")
 				.children("Hudson is waiting for you before it goes on."),
 			h.pre
 				.attr("data-slot", "thread-approval-detail")
-				.children(h.code.children(approval.detail ?? approval.title)),
-			approval.error !== undefined
-				? h.p
-						.attrs({ "data-slot": "thread-approval-error", role: "alert" })
-						.children(approval.error)
+				.children(h.code.children(a.detail ?? a.title)),
+			a.error !== undefined
+				? h.p.attrs({ "data-slot": "thread-approval-error", role: "alert" }).children(a.error)
 				: null,
 			h.div.attr("data-slot", "thread-approval-actions").children(
 				Button(h, {
@@ -49,9 +49,9 @@ export function renderThreadApproval<Msg>(
 				Button(h, {
 					variant: "default",
 					size: "sm",
-					disabled: busy,
+					disabled: busy || truncated,
 					onPress: answer("allow_once"),
-					children: command ? "Run it" : "Allow",
+					children: cmd ? "Run it" : "Allow",
 				}),
 			),
 		);

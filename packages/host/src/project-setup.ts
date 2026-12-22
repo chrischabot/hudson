@@ -7,7 +7,7 @@ import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { HostCallError } from "./errors.ts";
-import { awaitSubmission } from "./inline-decisions.ts";
+import { resolveInlineSubmissionRef } from "./inline-decisions.ts";
 import { missionPhase } from "./mission-phase.ts";
 import type { LocalSspCallHandler } from "./session.ts";
 
@@ -197,7 +197,7 @@ export function materializeProjectSetup(
 			const cmd = composerObjective(card.projectId, card.host, text);
 			if (!cmd) return yield* failed();
 			const requestId = sha256Hex(`${card.id}:lecture-consent`);
-			yield* dispatch({
+			const delivery = yield* dispatch({
 				...owner,
 				method: "thread.submit",
 				requestId,
@@ -209,7 +209,9 @@ export function materializeProjectSetup(
 					data: { roomRequest: requestId, historyAudience: cmd.audience, objective: cmd.objective },
 				},
 			});
-			const ref = yield* awaitSubmission(
+			const ref = yield* resolveInlineSubmissionRef(
+				manager.thread,
+				delivery,
 				Effect.flatMap(mintUuidv7, (pollRequestId) =>
 					dispatch({
 						...owner,

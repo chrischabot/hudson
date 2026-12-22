@@ -240,29 +240,38 @@ export const AuditUpdateAttemptSchema = Schema.Struct({
 });
 export type AuditUpdateAttempt = typeof AuditUpdateAttemptSchema.Type;
 
-const TrialResultSchema = Schema.Struct({
-	status: Schema.NonEmptyString.check(Schema.makeFilter((value) => value.trim().length > 0)),
-	reason: Schema.optionalKey(Schema.String),
-	stderrTail: Schema.String,
-});
+const TrialResultSchema = Schema.StructWithRest(
+	Schema.Struct({
+		status: Schema.NonEmptyString.check(Schema.makeFilter((value) => value.trim().length > 0)),
+		reason: Schema.optionalKey(Schema.String),
+		stderrTail: Schema.String,
+	}),
+	[Schema.Record(Schema.String, Schema.Unknown)],
+);
 
-export const TrialJournalEntrySchema = Schema.Struct({
-	trialId: Schema.NonEmptyString,
-	fromVersion: SemVerSchema,
-	toVersion: SemVerSchema,
-	phase: TrialPhaseSchema,
-	requestedBy: Schema.Literals(["client", "cli", "hub", "offline"]),
-	startedAtMs: TimestampMsSchema,
-	deadlineAtMs: TimestampMsSchema,
-	preparedAtMs: Schema.optionalKey(TimestampMsSchema),
-	committedAtMs: Schema.optionalKey(TimestampMsSchema),
-	rolledBackAtMs: Schema.optionalKey(TimestampMsSchema),
-	snapshotName: Schema.NonEmptyString,
-	snapshotSha256: Schema.optionalKey(Sha256HexSchema),
-	manifestSha256: Sha256HexSchema,
-	startOnNextLaunch: Schema.optionalKey(Schema.Literal(true)),
-	result: Schema.NullOr(TrialResultSchema),
-}).check(
+export const TrialJournalEntrySchema = Schema.StructWithRest(
+	Schema.Struct({
+		trialId: Schema.NonEmptyString,
+		fromVersion: SemVerSchema,
+		toVersion: SemVerSchema,
+		phase: TrialPhaseSchema,
+		requestedBy: Schema.Literals(["client", "cli", "hub", "offline"]),
+		startedAtMs: TimestampMsSchema,
+		deadlineAtMs: TimestampMsSchema,
+		preparedAtMs: Schema.optionalKey(TimestampMsSchema),
+		committedAtMs: Schema.optionalKey(TimestampMsSchema),
+		rolledBackAtMs: Schema.optionalKey(TimestampMsSchema),
+		snapshotName: Schema.NonEmptyString,
+		snapshotSha256: Schema.optionalKey(Sha256HexSchema),
+		manifestSha256: Sha256HexSchema,
+		startOnNextLaunch: Schema.optionalKey(Schema.Literal(true)),
+		launcherPid: Schema.optionalKey(Schema.Number),
+		launcherBootId: Schema.optionalKey(Schema.String),
+		launcherProcessStart: Schema.optionalKey(Schema.String),
+		result: Schema.NullOr(TrialResultSchema),
+	}),
+	[Schema.Record(Schema.String, Schema.Unknown)],
+).check(
 	Schema.makeFilter((entry) => {
 		if (entry.deadlineAtMs < entry.startedAtMs) return false;
 		if (entry.snapshotName !== `host.sqlite.pre-${entry.toVersion}`) return false;
@@ -282,20 +291,23 @@ export const TrialJournalEntrySchema = Schema.Struct({
 );
 export type TrialJournalEntry = typeof TrialJournalEntrySchema.Type;
 
-export const LauncherServiceStateSchema = Schema.Struct({
-	schemaVersion: Schema.Literal(1),
-	launcherProtocol: Schema.Literal(1),
-	channel: ChannelNameSchema,
-	activeVersion: SemVerSchema,
-	previousVersion: Schema.NullOr(SemVerSchema),
-	serviceManager: ServiceManagerSchema,
-	macosMode: Schema.NullOr(MacModeSchema),
-	unitPath: Schema.NullOr(Schema.String),
-	installedBy: Schema.String,
-	lingerEnabledByHudson: Schema.Boolean,
-	pending: Schema.NullOr(TrialJournalEntrySchema),
-	activeCommit: Schema.optionalKey(Schema.NullOr(TrialJournalEntrySchema)),
-});
+export const LauncherServiceStateSchema = Schema.StructWithRest(
+	Schema.Struct({
+		schemaVersion: Schema.Literal(1),
+		launcherProtocol: Schema.Literal(1),
+		channel: ChannelNameSchema,
+		activeVersion: SemVerSchema,
+		previousVersion: Schema.NullOr(SemVerSchema),
+		serviceManager: ServiceManagerSchema,
+		macosMode: Schema.NullOr(MacModeSchema),
+		unitPath: Schema.NullOr(Schema.String),
+		installedBy: Schema.String,
+		lingerEnabledByHudson: Schema.Boolean,
+		pending: Schema.NullOr(TrialJournalEntrySchema),
+		activeCommit: Schema.optionalKey(Schema.NullOr(TrialJournalEntrySchema)),
+	}),
+	[Schema.Record(Schema.String, Schema.Unknown)],
+);
 export type LauncherServiceState = typeof LauncherServiceStateSchema.Type;
 
 const RELEASE_ERROR_CODES = [

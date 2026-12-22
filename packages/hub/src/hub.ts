@@ -167,7 +167,8 @@ interface HubAccount {
 
 type HostSignal =
 	| { readonly t: "events.held" }
-	| { readonly t: "channels.offered"; readonly bindingId: string };
+	| { readonly t: "channels.offered"; readonly bindingId: string }
+	| { readonly t: "log.head"; readonly seq: number; readonly hash: string };
 
 type HostPushOutcome =
 	| { readonly admitted: false; readonly reason: "no_active_subscriptions" }
@@ -1745,8 +1746,7 @@ export class AccountHub {
 			}
 
 			if (path === "/v1/device-codes/enable" && request.method === "POST") {
-				const actor = yield* assertAdmin(yield* requireAuthenticatedRequest(request));
-				void actor;
+				yield* assertAdmin(yield* requireAuthenticatedRequest(request));
 				const body = yield* parseJsonBody<{ readonly enabled?: boolean }>(request).pipe(
 					Effect.orElseSucceed(() => ({ enabled: true as boolean | undefined })),
 				);
@@ -1755,8 +1755,7 @@ export class AccountHub {
 			}
 
 			if (path === "/v1/device-codes/disable" && request.method === "POST") {
-				const actor = yield* assertAdmin(yield* requireAuthenticatedRequest(request));
-				void actor;
+				yield* assertAdmin(yield* requireAuthenticatedRequest(request));
 				const res = yield* hub.deviceCodes.setEnabled(false);
 				return jsonNoStore(res, 200);
 			}
@@ -1834,11 +1833,10 @@ export class AccountHub {
 						readonly signedAdmissionEntry?: SignedMembershipEntry;
 					}>(request);
 					const signedAdmissionEntry = body.entry ?? body.signedAdmissionEntry;
-					if (!signedAdmissionEntry) {
+					if (!signedAdmissionEntry)
 						return hubErrorResponse(
 							hubError("invalid_request", 400, "Missing signed admission entry"),
 						);
-					}
 					const approved = yield* hub.deviceCodes.approveAndAppend({
 						accountId: hub.accountId,
 						attemptId,
@@ -1846,6 +1844,7 @@ export class AccountHub {
 						adminJkt: admin.proof.thumbprint,
 						signedAdmissionEntry,
 					});
+					yield* hub.signalHost(null, { t: "log.head", seq: approved.seq, hash: approved.hash });
 					return jsonNoStore(approved, 200);
 				}
 			}
@@ -1890,6 +1889,7 @@ export class AccountHub {
 							accountId: acct,
 							entries: body.entries ?? [],
 						});
+						yield* hub.signalHost(null, { t: "log.head", seq: res.head.seq, hash: res.head.hash });
 						return jsonNoStore({ head: res.head, revoked: res.revokedPrincipals }, 200);
 					}
 				}

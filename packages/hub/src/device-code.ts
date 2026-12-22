@@ -7,6 +7,7 @@ import {
 	randomBytes,
 } from "@hudson/protocol/crypto";
 import {
+	hostIdFromSigningKey,
 	jwkThumbprint,
 	membershipEntryHash,
 	type SignedMembershipEntry,
@@ -426,25 +427,52 @@ export function makeDeviceCodeService(storage: DurableStoragePort): DeviceCodeSe
 					for (const [principalId, principal] of verified.principals) {
 						const record = principal.record;
 						const sigJkt = jwkThumbprint(record.sig);
+						const hostId =
+							record.hostId ?? (record.kind === "host" ? hostIdFromSigningKey(record.sig) : null);
+						const revokedAt = principal.revoked?.observedAt ?? null;
 						execRun(
 							storage.sql,
-							`INSERT OR REPLACE INTO principals (
+							`INSERT INTO principals (
 								principal_id, kind, role, host_id, sig_jwk, sig_jkt, prev_sig_jkt, prev_sig_until,
 								kx_jwk, nx_pub, not_after, revoked_at, revoked_seq, added_seq, epoch,
 								pending_resume_epoch, delegated_by, custody_kind, standing_boot_key, keeper_generation
-							) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, 1, NULL, NULL, NULL, NULL, NULL)`,
+							) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, 1, NULL, NULL, NULL, NULL, NULL)
+							ON CONFLICT(principal_id) DO UPDATE SET
+								kind = excluded.kind,
+								role = excluded.role,
+								host_id = COALESCE(excluded.host_id, principals.host_id),
+								sig_jwk = excluded.sig_jwk,
+								sig_jkt = excluded.sig_jkt,
+								prev_sig_jkt = CASE
+									WHEN principals.sig_jkt != excluded.sig_jkt THEN principals.sig_jkt
+									ELSE principals.prev_sig_jkt
+								END,
+								prev_sig_until = CASE
+									WHEN principals.sig_jkt != excluded.sig_jkt THEN ?
+									ELSE principals.prev_sig_until
+								END,
+								kx_jwk = excluded.kx_jwk,
+								nx_pub = excluded.nx_pub,
+								not_after = excluded.not_after,
+								revoked_at = excluded.revoked_at,
+								revoked_seq = CASE
+									WHEN excluded.revoked_at IS NOT NULL THEN COALESCE(principals.revoked_seq, excluded.revoked_seq)
+									ELSE NULL
+								END,
+								added_seq = principals.added_seq`,
 							principalId,
 							record.kind,
 							record.role,
-							record.hostId ?? null,
+							hostId,
 							JSON.stringify(record.sig),
 							sigJkt,
 							JSON.stringify(record.kx ?? record.sig),
 							record.nx,
 							record.notAfter,
-							principal.revoked?.observedAt ?? null,
-							principal.revoked ? verified.head.seq : null,
+							revokedAt,
+							revokedAt !== null ? verified.head.seq : null,
 							verified.head.seq,
+							nowSeconds + 900,
 						);
 					}
 					execRun(

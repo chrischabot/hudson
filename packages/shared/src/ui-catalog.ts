@@ -1,3 +1,6 @@
+import { ProposalRoleIdSchema, STAGE_KINDS, StageKind } from "@hudson/protocol/agents";
+import type { SetupProposalV2 } from "@hudson/protocol/frontstage";
+import { HarnessKindSchema, ThinkingLevelSchema } from "@hudson/protocol/harness-models";
 import * as Data from "effect/Data";
 import * as Schema from "effect/Schema";
 import * as SchemaGetter from "effect/SchemaGetter";
@@ -118,6 +121,21 @@ export const TimeSpanToneSchema = Schema.Literals(["default", "brass", "baize", 
 export const EmailStateSchema = Schema.Literals(["draft", "sent", "received"]);
 export const GaugeToneSchema = Schema.Literals(["default", "brass", "baize", "destructive"]);
 export const CheckGridCellStateSchema = Schema.Literals(["done", "missed", "quiet", "active"]);
+const dynStr = dynamicProp(Schema.String);
+const optStr = Schema.optionalKey(Schema.String);
+const optDynStr = Schema.optionalKey(dynStr);
+const optBool = Schema.optionalKey(Schema.Boolean);
+const optFieldMeta = { bindPath: optStr, description: optStr };
+const textFieldProps = {
+	label: NonEmptyString,
+	placeholder: optStr,
+	value: optDynStr,
+	...optFieldMeta,
+};
+const boundedArr = <S extends Schema.Top>(item: S, max: number, min = 1) =>
+	Schema.Array(item).check(Schema.isMinLength(min), Schema.isMaxLength(max));
+const optBoundedInt = (minimum: number, maximum: number) =>
+	Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum, maximum })));
 
 export type BadgeVariant = Schema.Schema.Type<typeof BadgeVariantSchema>;
 export type ButtonVariant = Schema.Schema.Type<typeof ButtonVariantSchema>;
@@ -129,14 +147,14 @@ export type ChartKind = Schema.Schema.Type<typeof ChartKindSchema>;
 const OptionItemSchema = Schema.Struct({
 	value: NonEmptyString,
 	label: NonEmptyString,
-	description: Schema.optionalKey(Schema.String),
+	description: optStr,
 });
 
 const TableColumnSchema = Schema.Struct({
 	key: NonEmptyString,
 	label: NonEmptyString,
 	align: Schema.optionalKey(Schema.Literals(["left", "right", "center"])),
-	mono: Schema.optionalKey(Schema.Boolean),
+	mono: optBool,
 });
 
 const DataTableCellValueSchema = Schema.UndefinedOr(
@@ -146,34 +164,31 @@ const DataTableCellValueSchema = Schema.UndefinedOr(
 const KeyValueItemSchema = Schema.Struct({
 	label: NonEmptyString,
 	value: dynamicProp(Schema.Union([Schema.String, Schema.Number, Schema.Boolean])),
-	mono: Schema.optionalKey(Schema.Boolean),
-	badge: Schema.optionalKey(Schema.String),
+	mono: optBool,
+	badge: optStr,
 });
 
 const TabItemSchema = Schema.Struct({
 	value: NonEmptyString,
 	label: NonEmptyString,
-	content: Schema.optionalKey(Schema.String),
-	elementKey: Schema.optionalKey(Schema.String),
+	content: optStr,
+	elementKey: optStr,
 });
-
 const AccordionItemSchema = Schema.Struct({
 	value: NonEmptyString,
 	title: NonEmptyString,
-	content: Schema.optionalKey(Schema.String),
-	elementKey: Schema.optionalKey(Schema.String),
+	content: optStr,
+	elementKey: optStr,
 });
-
 const ChartDatumSchema = Schema.Struct({
 	label: NonEmptyString,
 	value: Schema.Finite,
-	series: Schema.optionalKey(Schema.String),
+	series: optStr,
 });
-
 const StageTrackItemSchema = Schema.Struct({
 	label: NonEmptyString,
 	state: StageTrackStateSchema,
-	detail: Schema.optionalKey(Schema.String),
+	detail: optStr,
 });
 
 const TimeSpanBlockSchema = Schema.Struct({
@@ -186,23 +201,20 @@ const TimeSpanBlockSchema = Schema.Struct({
 const SplitBarSegmentSchema = Schema.Struct({
 	label: NonEmptyString,
 	value: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
-	displayValue: Schema.optionalKey(Schema.String),
+	displayValue: optStr,
 	tone: Schema.optionalKey(ToneSchema),
 });
 
-const CheckGridCellSchema = Schema.Struct({
-	state: CheckGridCellStateSchema,
-	label: Schema.optionalKey(Schema.String),
-});
+const CheckGridCellSchema = Schema.Struct({ state: CheckGridCellStateSchema, label: optStr });
 
 const ComparisonOptionSchema = Schema.Struct({
 	label: NonEmptyString,
 	title: NonEmptyString,
-	subtitle: Schema.optionalKey(Schema.String),
-	price: Schema.optionalKey(Schema.String),
-	recommended: Schema.optionalKey(Schema.Boolean),
+	subtitle: optStr,
+	price: optStr,
+	recommended: optBool,
 	highlights: Schema.optionalKey(Schema.Array(NonEmptyString).check(Schema.isMaxLength(6))),
-	terms: Schema.optionalKey(Schema.String),
+	terms: optStr,
 });
 
 export const hudsonUiComponentSchemas = {
@@ -211,78 +223,66 @@ export const hudsonUiComponentSchemas = {
 		gap: Schema.optionalKey(SpacingSchema),
 		align: Schema.optionalKey(AlignSchema),
 		justify: Schema.optionalKey(JustifySchema),
-		wrap: Schema.optionalKey(Schema.Boolean),
+		wrap: optBool,
 	}),
 	Grid: Schema.Struct({
 		columns: Schema.optionalKey(Schema.Literals([1, 2, 3, 4])),
 		gap: Schema.optionalKey(SpacingSchema),
 	}),
 	Card: Schema.Struct({
-		title: Schema.optionalKey(dynamicProp(Schema.String)),
-		description: Schema.optionalKey(dynamicProp(Schema.String)),
+		title: optDynStr,
+		description: optDynStr,
 		surface: Schema.optionalKey(CardSurfaceSchema),
 		size: Schema.optionalKey(CardSizeSchema),
 	}),
 	Separator: Schema.Struct({
 		orientation: Schema.optionalKey(Schema.Literals(["horizontal", "vertical"])),
 	}),
-	Heading: Schema.Struct({
-		text: dynamicProp(Schema.String),
-		level: Schema.optionalKey(Schema.Literals([1, 2, 3])),
-	}),
+	Heading: Schema.Struct({ text: dynStr, level: Schema.optionalKey(Schema.Literals([1, 2, 3])) }),
 	Text: Schema.Struct({
-		text: dynamicProp(Schema.String),
+		text: dynStr,
 		tone: Schema.optionalKey(ToneSchema),
 		size: Schema.optionalKey(TextSizeSchema),
-		mono: Schema.optionalKey(Schema.Boolean),
+		mono: optBool,
 	}),
 	Metric: Schema.Struct({
-		label: dynamicProp(Schema.String),
+		label: dynStr,
 		value: dynamicProp(Schema.Union([Schema.String, Schema.Number])),
-		delta: Schema.optionalKey(dynamicProp(Schema.String)),
+		delta: optDynStr,
 		trend: Schema.optionalKey(TrendSchema),
-		detail: Schema.optionalKey(dynamicProp(Schema.String)),
+		detail: optDynStr,
 	}),
-	Badge: Schema.Struct({
-		label: dynamicProp(Schema.String),
-		variant: Schema.optionalKey(BadgeVariantSchema),
-	}),
+	Badge: Schema.Struct({ label: dynStr, variant: Schema.optionalKey(BadgeVariantSchema) }),
 	Alert: Schema.Struct({
-		title: dynamicProp(Schema.String),
-		description: Schema.optionalKey(dynamicProp(Schema.String)),
+		title: dynStr,
+		description: optDynStr,
 		tone: Schema.optionalKey(AlertToneSchema),
 	}),
 	KeyValueList: Schema.Struct({
 		items: Schema.Array(KeyValueItemSchema).check(Schema.isMaxLength(60)),
-		compact: Schema.optionalKey(Schema.Boolean),
+		compact: optBool,
 	}),
 	DataTable: Schema.Struct({
-		caption: Schema.optionalKey(Schema.String),
-		columns: Schema.Array(TableColumnSchema).check(Schema.isMinLength(1), Schema.isMaxLength(20)),
+		caption: optStr,
+		columns: boundedArr(TableColumnSchema, 20),
 		rows: Schema.Array(Schema.Record(Schema.String, DataTableCellValueSchema)).check(
 			Schema.isMaxLength(500),
 		),
-		searchable: Schema.optionalKey(Schema.Boolean),
-		sortable: Schema.optionalKey(Schema.Boolean),
-		copyCsv: Schema.optionalKey(Schema.Boolean),
-		pageSize: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 5, maximum: 50 }))),
+		searchable: optBool,
+		sortable: optBool,
+		copyCsv: optBool,
+		pageSize: optBoundedInt(5, 50),
 	}),
-	Tabs: Schema.Struct({
-		defaultValue: Schema.optionalKey(Schema.String),
-		items: Schema.Array(TabItemSchema).check(Schema.isMinLength(1), Schema.isMaxLength(12)),
-	}),
-	Accordion: Schema.Struct({
-		multiple: Schema.optionalKey(Schema.Boolean),
-		items: Schema.Array(AccordionItemSchema).check(Schema.isMinLength(1), Schema.isMaxLength(20)),
-	}),
+	Tabs: Schema.Struct({ defaultValue: optStr, items: boundedArr(TabItemSchema, 12) }),
+	Accordion: Schema.Struct({ multiple: optBool, items: boundedArr(AccordionItemSchema, 20) }),
 	Progress: Schema.Struct({
-		label: Schema.optionalKey(dynamicProp(Schema.String)),
+		label: optDynStr,
 		value: dynamicProp(Schema.Finite),
 		max: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThan(0))),
-		detail: Schema.optionalKey(dynamicProp(Schema.String)),
+		detail: optDynStr,
 	}),
 	CodeBlock: Schema.Struct({
-		code: dynamicProp(Schema.String),
+		code: dynStr,
 		language: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(40))),
 		title: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(160))),
 	}),
@@ -290,124 +290,79 @@ export const hudsonUiComponentSchemas = {
 		kind: ChartKindSchema,
 		title: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(160))),
 		unit: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(24))),
-		height: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 120, maximum: 480 }))),
-		data: Schema.Array(ChartDatumSchema).check(Schema.isMinLength(1), Schema.isMaxLength(120)),
+		height: optBoundedInt(120, 480),
+		data: boundedArr(ChartDatumSchema, 120),
 	}),
 	Button: Schema.Struct({
-		label: dynamicProp(Schema.String),
+		label: dynStr,
 		variant: Schema.optionalKey(ButtonVariantSchema),
 		size: Schema.optionalKey(ButtonSizeSchema),
 		disabled: Schema.optionalKey(dynamicProp(Schema.Boolean)),
 	}),
-	Input: Schema.Struct({
-		label: NonEmptyString,
-		placeholder: Schema.optionalKey(Schema.String),
-		inputType: Schema.optionalKey(InputTypeSchema),
-		value: Schema.optionalKey(dynamicProp(Schema.String)),
-		bindPath: Schema.optionalKey(Schema.String),
-		description: Schema.optionalKey(Schema.String),
-	}),
-	Textarea: Schema.Struct({
-		label: NonEmptyString,
-		placeholder: Schema.optionalKey(Schema.String),
-		rows: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 2, maximum: 12 }))),
-		value: Schema.optionalKey(dynamicProp(Schema.String)),
-		bindPath: Schema.optionalKey(Schema.String),
-		description: Schema.optionalKey(Schema.String),
-	}),
-	Select: Schema.Struct({
-		label: NonEmptyString,
-		placeholder: Schema.optionalKey(Schema.String),
-		options: Schema.Array(OptionItemSchema).check(Schema.isMinLength(1), Schema.isMaxLength(50)),
-		value: Schema.optionalKey(dynamicProp(Schema.String)),
-		bindPath: Schema.optionalKey(Schema.String),
-		description: Schema.optionalKey(Schema.String),
-	}),
+	Input: Schema.Struct({ ...textFieldProps, inputType: Schema.optionalKey(InputTypeSchema) }),
+	Textarea: Schema.Struct({ ...textFieldProps, rows: optBoundedInt(2, 12) }),
+	Select: Schema.Struct({ ...textFieldProps, options: boundedArr(OptionItemSchema, 50) }),
 	Switch: Schema.Struct({
 		label: NonEmptyString,
-		description: Schema.optionalKey(Schema.String),
 		checked: Schema.optionalKey(dynamicProp(Schema.Boolean)),
-		bindPath: Schema.optionalKey(Schema.String),
+		...optFieldMeta,
 	}),
 	RadioGroup: Schema.Struct({
 		label: NonEmptyString,
-		options: Schema.Array(OptionItemSchema).check(Schema.isMinLength(1), Schema.isMaxLength(20)),
-		value: Schema.optionalKey(dynamicProp(Schema.String)),
-		bindPath: Schema.optionalKey(Schema.String),
-		description: Schema.optionalKey(Schema.String),
+		options: boundedArr(OptionItemSchema, 20),
+		value: optDynStr,
+		...optFieldMeta,
 	}),
-	StageTrack: Schema.Struct({
-		stages: Schema.Array(StageTrackItemSchema).check(Schema.isMinLength(2), Schema.isMaxLength(8)),
-		compact: Schema.optionalKey(Schema.Boolean),
-	}),
+	StageTrack: Schema.Struct({ stages: boundedArr(StageTrackItemSchema, 8, 2), compact: optBool }),
 	TimeSpanBar: Schema.Struct({
-		startLabel: dynamicProp(NonEmptyString),
-		endLabel: dynamicProp(NonEmptyString),
-		blocks: Schema.Array(TimeSpanBlockSchema).check(Schema.isMinLength(1), Schema.isMaxLength(12)),
+		startLabel: dynStr,
+		endLabel: dynStr,
+		blocks: boundedArr(TimeSpanBlockSchema, 12),
 	}),
 	EmailPreview: Schema.Struct({
-		from: dynamicProp(NonEmptyString),
-		to: Schema.Array(NonEmptyString).check(Schema.isMinLength(1), Schema.isMaxLength(20)),
+		from: dynStr,
+		to: boundedArr(NonEmptyString, 20),
 		cc: Schema.optionalKey(Schema.Array(NonEmptyString).check(Schema.isMaxLength(20))),
-		subject: dynamicProp(NonEmptyString),
-		body: dynamicProp(Schema.String),
+		subject: dynStr,
+		body: dynStr,
 		state: EmailStateSchema,
-		timestamp: Schema.optionalKey(dynamicProp(Schema.String)),
+		timestamp: optDynStr,
 	}),
-	SplitBar: Schema.Struct({
-		segments: Schema.Array(SplitBarSegmentSchema).check(
-			Schema.isMinLength(1),
-			Schema.isMaxLength(8),
-		),
-		caption: Schema.optionalKey(dynamicProp(Schema.String)),
-	}),
+	SplitBar: Schema.Struct({ segments: boundedArr(SplitBarSegmentSchema, 8), caption: optDynStr }),
 	Gauge: Schema.Struct({
-		label: Schema.optionalKey(dynamicProp(Schema.String)),
+		label: optDynStr,
 		value: dynamicProp(Schema.Finite),
 		min: Schema.optionalKey(Schema.Finite),
 		max: Schema.optionalKey(Schema.Finite),
-		valueLabel: Schema.optionalKey(dynamicProp(Schema.String)),
-		leftLabel: Schema.optionalKey(dynamicProp(Schema.String)),
-		rightLabel: Schema.optionalKey(dynamicProp(Schema.String)),
-		zones: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 2, maximum: 6 }))),
+		valueLabel: optDynStr,
+		leftLabel: optDynStr,
+		rightLabel: optDynStr,
+		zones: optBoundedInt(2, 6),
 		tone: Schema.optionalKey(GaugeToneSchema),
 	}),
 	CheckGrid: Schema.Struct({
-		columns: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 14 }))),
+		columns: optBoundedInt(1, 14),
 		headers: Schema.optionalKey(Schema.Array(Schema.String).check(Schema.isMaxLength(14))),
-		cells: Schema.Array(CheckGridCellSchema).check(Schema.isMinLength(1), Schema.isMaxLength(56)),
-		caption: Schema.optionalKey(dynamicProp(Schema.String)),
+		cells: boundedArr(CheckGridCellSchema, 56),
+		caption: optDynStr,
 	}),
 	ComparisonCard: Schema.Struct({
-		options: Schema.Array(ComparisonOptionSchema).check(
-			Schema.isMinLength(2),
-			Schema.isMaxLength(4),
-		),
-		footnote: Schema.optionalKey(dynamicProp(Schema.String)),
+		options: boundedArr(ComparisonOptionSchema, 4, 2),
+		footnote: optDynStr,
 	}),
-	ProvenanceFooter: Schema.Struct({
-		source: dynamicProp(NonEmptyString),
-		checkedAt: Schema.optionalKey(dynamicProp(Schema.String)),
-		note: Schema.optionalKey(dynamicProp(Schema.String)),
-	}),
+	ProvenanceFooter: Schema.Struct({ source: dynStr, checkedAt: optDynStr, note: optDynStr }),
 } as const;
 
+const boundedString = (max: number) =>
+	Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(max));
+
 export const hudsonUiActionSchemas = {
-	setState: Schema.Struct({
-		statePath: SafeStatePathSchema,
-		value: Schema.Unknown,
-	}),
-	sendMessage: Schema.Struct({
-		text: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(8000)),
-	}),
-	openFile: Schema.Struct({
-		path: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(512)),
-	}),
-	openUrl: Schema.Struct({
-		url: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2048)),
-	}),
+	setState: Schema.Struct({ statePath: SafeStatePathSchema, value: Schema.Unknown }),
+	sendMessage: Schema.Struct({ text: boundedString(8000) }),
+	openFile: Schema.Struct({ path: boundedString(512) }),
+	openUrl: Schema.Struct({ url: boundedString(2048) }),
 	copyText: Schema.Struct({
-		text: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64_000)),
+		text: boundedString(64_000),
 		label: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(120))),
 	}),
 } as const;
@@ -492,266 +447,187 @@ export const hudsonUiDefaultRules = [
 	"Use semantic props (surface, tone, variant, columns); no raw styles or watch.",
 ] as const;
 
+const comp = <K extends HudsonUiComponentName>(
+	name: K,
+	slots: readonly string[],
+	description: string,
+	allowedVariants?: Readonly<Record<string, readonly string[]>>,
+): HudsonUiComponentDescriptor<K> => ({
+	name,
+	props: hudsonUiComponentSchemas[name],
+	slots,
+	description,
+	...(allowedVariants ? { allowedVariants } : {}),
+});
+
+const COMPACT_UI_DIRS = ["vertical", "horizontal"] as const;
+const COMPACT_UI_SPACES = ["none", "xs", "sm", "md", "lg"] as const;
+const COMPACT_UI_ALIGNS = ["start", "center", "end", "stretch"] as const;
+const COMPACT_UI_JUSTIFIES = ["start", "center", "end", "between"] as const;
+const COMPACT_UI_TONES = ["default", "muted", "brass", "baize", "destructive"] as const;
+const COMPACT_UI_ALERT_TONES = ["default", "info", "warning", "destructive", "success"] as const;
+const COMPACT_UI_BADGES = ["default", "secondary", "warning", "destructive", "outline"] as const;
+const COMPACT_UI_BUTTONS = ["default", "secondary", "outline", "ghost", "destructive"] as const;
+const COMPACT_UI_GAUGE_TONES = ["default", "brass", "baize", "destructive"] as const;
+
 export const hudsonUiCatalog: {
 	readonly components: { readonly [K in HudsonUiComponentName]: HudsonUiComponentDescriptor<K> };
 	readonly actions: { readonly [K in HudsonUiActionName]: HudsonUiActionDescriptor<K> };
 	readonly defaultRules: readonly string[];
 } = {
 	components: {
-		Stack: {
-			name: "Stack",
-			props: hudsonUiComponentSchemas.Stack,
-			slots: ["default"],
-			description: "Vertical or horizontal flex container for grouping child elements.",
-			allowedVariants: {
-				direction: ["vertical", "horizontal"],
-				gap: ["none", "xs", "sm", "md", "lg"],
-				align: ["start", "center", "end", "stretch"],
-				justify: ["start", "center", "end", "between"],
+		Stack: comp(
+			"Stack",
+			["default"],
+			"Vertical or horizontal flex container for grouping child elements.",
+			{
+				direction: COMPACT_UI_DIRS,
+				gap: COMPACT_UI_SPACES,
+				align: COMPACT_UI_ALIGNS,
+				justify: COMPACT_UI_JUSTIFIES,
 			},
-		},
-		Grid: {
-			name: "Grid",
-			props: hudsonUiComponentSchemas.Grid,
-			slots: ["default"],
-			description: "Responsive 1-to-4 column grid that stacks cleanly on mobile widths.",
-			allowedVariants: {
+		),
+		Grid: comp(
+			"Grid",
+			["default"],
+			"Responsive 1-to-4 column grid that stacks cleanly on mobile widths.",
+			{
 				columns: ["1", "2", "3", "4"],
-				gap: ["none", "xs", "sm", "md", "lg"],
+				gap: COMPACT_UI_SPACES,
 			},
-		},
-		Card: {
-			name: "Card",
-			props: hudsonUiComponentSchemas.Card,
-			slots: ["default"],
-			description:
-				"Framed card container; use surface='salver' for prominent decision or summary cards.",
-			allowedVariants: {
+		),
+		Card: comp(
+			"Card",
+			["default"],
+			"Framed card container; use surface='salver' for prominent decision or summary cards.",
+			{
 				surface: ["default", "salver"],
 				size: ["default", "sm"],
 			},
-		},
-		Separator: {
-			name: "Separator",
-			props: hudsonUiComponentSchemas.Separator,
-			slots: [],
-			description: "Subtle horizontal or vertical divider between sections.",
-			allowedVariants: {
-				orientation: ["horizontal", "vertical"],
-			},
-		},
-		Heading: {
-			name: "Heading",
-			props: hudsonUiComponentSchemas.Heading,
-			slots: [],
-			description: "PT Serif display heading at level 1, 2, or 3.",
-			allowedVariants: {
-				level: ["1", "2", "3"],
-			},
-		},
-		Text: {
-			name: "Text",
-			props: hudsonUiComponentSchemas.Text,
-			slots: [],
-			description: "Body or secondary text block with optional monospace or semantic tone.",
-			allowedVariants: {
-				tone: ["default", "muted", "brass", "baize", "destructive"],
+		),
+		Separator: comp("Separator", [], "Subtle horizontal or vertical divider between sections.", {
+			orientation: ["horizontal", "vertical"],
+		}),
+		Heading: comp("Heading", [], "PT Serif display heading at level 1, 2, or 3.", {
+			level: ["1", "2", "3"],
+		}),
+		Text: comp(
+			"Text",
+			[],
+			"Body or secondary text block with optional monospace or semantic tone.",
+			{
+				tone: COMPACT_UI_TONES,
 				size: ["xs", "sm", "base"],
 			},
-		},
-		Metric: {
-			name: "Metric",
-			props: hudsonUiComponentSchemas.Metric,
-			slots: [],
-			description:
-				"KPI tile with tabular numerals, optional delta badge, trend direction, and helper note.",
-			allowedVariants: {
+		),
+		Metric: comp(
+			"Metric",
+			[],
+			"KPI tile with tabular numerals, optional delta badge, trend direction, and helper note.",
+			{
 				trend: ["up", "down", "neutral"],
 			},
-		},
-		Badge: {
-			name: "Badge",
-			props: hudsonUiComponentSchemas.Badge,
-			slots: [],
-			description: "Compact status pill.",
-			allowedVariants: {
-				variant: ["default", "secondary", "warning", "destructive", "outline"],
-			},
-		},
-		Alert: {
-			name: "Alert",
-			props: hudsonUiComponentSchemas.Alert,
-			slots: [],
-			description: "Callout banner for info, warning, success, or destructive notices.",
-			allowedVariants: {
-				tone: ["default", "info", "warning", "destructive", "success"],
-			},
-		},
-		KeyValueList: {
-			name: "KeyValueList",
-			props: hudsonUiComponentSchemas.KeyValueList,
-			slots: [],
-			description:
-				"Structured list of label/value pairs with optional badges and monospace values.",
-		},
-		DataTable: {
-			name: "DataTable",
-			props: hudsonUiComponentSchemas.DataTable,
-			slots: [],
-			description: "Sortable, searchable data table with optional Copy as CSV button.",
-		},
-		Tabs: {
-			name: "Tabs",
-			props: hudsonUiComponentSchemas.Tabs,
-			slots: [],
-			description: "Tabbed view switching between text or referenced elementKey panels.",
-		},
-		Accordion: {
-			name: "Accordion",
-			props: hudsonUiComponentSchemas.Accordion,
-			slots: [],
-			description: "Collapsible disclosure sections for progressive detail.",
-		},
-		Progress: {
-			name: "Progress",
-			props: hudsonUiComponentSchemas.Progress,
-			slots: [],
-			description: "Determinate progress bar with label and optional helper note.",
-		},
-		CodeBlock: {
-			name: "CodeBlock",
-			props: hudsonUiComponentSchemas.CodeBlock,
-			slots: [],
-			description: "Monospace code snippet with header and copy button.",
-		},
-		Chart: {
-			name: "Chart",
-			props: hudsonUiComponentSchemas.Chart,
-			slots: [],
-			description: "Responsive bar, line, or area chart using Hudson palette tokens.",
-			allowedVariants: {
-				kind: ["bar", "line", "area"],
-			},
-		},
-		Button: {
-			name: "Button",
-			props: hudsonUiComponentSchemas.Button,
-			slots: [],
-			description:
-				"Action button bound via on.press to setState, sendMessage, openFile, openUrl, or copyText.",
-			allowedVariants: {
-				variant: ["default", "secondary", "outline", "ghost", "destructive"],
+		),
+		Badge: comp("Badge", [], "Compact status pill.", { variant: COMPACT_UI_BADGES }),
+		Alert: comp("Alert", [], "Callout banner for info, warning, success, or destructive notices.", {
+			tone: COMPACT_UI_ALERT_TONES,
+		}),
+		KeyValueList: comp(
+			"KeyValueList",
+			[],
+			"Structured list of label/value pairs with optional badges and monospace values.",
+		),
+		DataTable: comp(
+			"DataTable",
+			[],
+			"Sortable, searchable data table with optional Copy as CSV button.",
+		),
+		Tabs: comp("Tabs", [], "Tabbed view switching between text or referenced elementKey panels."),
+		Accordion: comp("Accordion", [], "Collapsible disclosure sections for progressive detail."),
+		Progress: comp("Progress", [], "Determinate progress bar with label and optional helper note."),
+		CodeBlock: comp("CodeBlock", [], "Monospace code snippet with header and copy button."),
+		Chart: comp("Chart", [], "Responsive bar, line, or area chart using Hudson palette tokens.", {
+			kind: ["bar", "line", "area"],
+		}),
+		Button: comp(
+			"Button",
+			[],
+			"Action button bound via on.press to setState, sendMessage, openFile, openUrl, or copyText.",
+			{
+				variant: COMPACT_UI_BUTTONS,
 				size: ["default", "sm"],
 			},
-		},
-		Input: {
-			name: "Input",
-			props: hudsonUiComponentSchemas.Input,
-			slots: [],
-			description:
-				"Single-line text, number, email, url, search, or date input bound to spec state.",
-			allowedVariants: {
+		),
+		Input: comp(
+			"Input",
+			[],
+			"Single-line text, number, email, url, search, or date input bound to spec state.",
+			{
 				inputType: ["text", "number", "email", "url", "search", "date"],
 			},
-		},
-		Textarea: {
-			name: "Textarea",
-			props: hudsonUiComponentSchemas.Textarea,
-			slots: [],
-			description: "Multi-line text input bound to spec state.",
-		},
-		Select: {
-			name: "Select",
-			props: hudsonUiComponentSchemas.Select,
-			slots: [],
-			description: "Dropdown select input bound to spec state.",
-		},
-		Switch: {
-			name: "Switch",
-			props: hudsonUiComponentSchemas.Switch,
-			slots: [],
-			description: "Boolean toggle switch bound to spec state.",
-		},
-		RadioGroup: {
-			name: "RadioGroup",
-			props: hudsonUiComponentSchemas.RadioGroup,
-			slots: [],
-			description: "Single-choice radio button group bound to spec state.",
-		},
-		StageTrack: {
-			name: "StageTrack",
-			props: hudsonUiComponentSchemas.StageTrack,
-			slots: [],
-			description:
-				"Responsive 2-to-8 stage tracker rail (done, current, pending) for deliveries, repairs, returns, applications, or errands.",
-			allowedVariants: {
+		),
+		Textarea: comp("Textarea", [], "Multi-line text input bound to spec state."),
+		Select: comp("Select", [], "Dropdown select input bound to spec state."),
+		Switch: comp("Switch", [], "Boolean toggle switch bound to spec state."),
+		RadioGroup: comp("RadioGroup", [], "Single-choice radio button group bound to spec state."),
+		StageTrack: comp(
+			"StageTrack",
+			[],
+			"Responsive 2-to-8 stage tracker rail (done, current, pending) for deliveries, repairs, returns, applications, or errands.",
+			{
 				state: ["done", "current", "pending"],
 			},
-		},
-		TimeSpanBar: {
-			name: "TimeSpanBar",
-			props: hudsonUiComponentSchemas.TimeSpanBar,
-			slots: [],
-			description:
-				"Bounded day, shift, or calendar timeline bar displaying proportional blocks between startLabel and endLabel.",
-			allowedVariants: {
+		),
+		TimeSpanBar: comp(
+			"TimeSpanBar",
+			[],
+			"Bounded day, shift, or calendar timeline bar displaying proportional blocks between startLabel and endLabel.",
+			{
 				tone: ["default", "brass", "baize", "muted"],
 			},
-		},
-		EmailPreview: {
-			name: "EmailPreview",
-			props: hudsonUiComponentSchemas.EmailPreview,
-			slots: [],
-			description:
-				"Honest email card showing recipient chips, bold subject, scrollable body, and explicit draft, sent, or received badge.",
-			allowedVariants: {
+		),
+		EmailPreview: comp(
+			"EmailPreview",
+			[],
+			"Honest email card showing recipient chips, bold subject, scrollable body, and explicit draft, sent, or received badge.",
+			{
 				state: ["draft", "sent", "received"],
 			},
-		},
-		SplitBar: {
-			name: "SplitBar",
-			props: hudsonUiComponentSchemas.SplitBar,
-			slots: [],
-			description:
-				"Proportional horizontal breakdown bar with legend for spend splits or proactive sent vs. held-back summaries.",
-			allowedVariants: {
-				tone: ["default", "muted", "brass", "baize", "destructive"],
+		),
+		SplitBar: comp(
+			"SplitBar",
+			[],
+			"Proportional horizontal breakdown bar with legend for spend splits or proactive sent vs. held-back summaries.",
+			{
+				tone: COMPACT_UI_TONES,
 			},
-		},
-		Gauge: {
-			name: "Gauge",
-			props: hudsonUiComponentSchemas.Gauge,
-			slots: [],
-			description:
-				"Zoned level indicator with positioned marker, valueLabel, and optional left/right axis labels.",
-			allowedVariants: {
-				tone: ["default", "brass", "baize", "destructive"],
+		),
+		Gauge: comp(
+			"Gauge",
+			[],
+			"Zoned level indicator with positioned marker, valueLabel, and optional left/right axis labels.",
+			{
+				tone: COMPACT_UI_GAUGE_TONES,
 			},
-		},
-		CheckGrid: {
-			name: "CheckGrid",
-			props: hudsonUiComponentSchemas.CheckGrid,
-			slots: [],
-			description:
-				"Compact 1-to-14 column habit, streak, or quiet-week watch matrix with done, active, missed, and quiet tiles.",
-			allowedVariants: {
+		),
+		CheckGrid: comp(
+			"CheckGrid",
+			[],
+			"Compact 1-to-14 column habit, streak, or quiet-week watch matrix with done, active, missed, and quiet tiles.",
+			{
 				state: ["done", "missed", "quiet", "active"],
 			},
-		},
-		ComparisonCard: {
-			name: "ComparisonCard",
-			props: hudsonUiComponentSchemas.ComparisonCard,
-			slots: [],
-			description:
-				"Side-by-side 2-to-4 option decision cards with brass recommended highlight, prices, highlights, terms, and footnote.",
-		},
-		ProvenanceFooter: {
-			name: "ProvenanceFooter",
-			props: hudsonUiComponentSchemas.ProvenanceFooter,
-			slots: [],
-			description:
-				"Quiet top-bordered metadata footer stamping source attribution, verification time, and coverage notes.",
-		},
+		),
+		ComparisonCard: comp(
+			"ComparisonCard",
+			[],
+			"Side-by-side 2-to-4 option decision cards with brass recommended highlight, prices, highlights, terms, and footnote.",
+		),
+		ProvenanceFooter: comp(
+			"ProvenanceFooter",
+			[],
+			"Quiet top-bordered metadata footer stamping source attribution, verification time, and coverage notes.",
+		),
 	},
 	actions: {
 		setState: {
@@ -782,6 +658,119 @@ export const hudsonUiCatalog: {
 	},
 	defaultRules: hudsonUiDefaultRules,
 };
+
+export const TeamProposalCardRoleSchema = Schema.Struct({
+	id: boundedString(64),
+	roleId: ProposalRoleIdSchema,
+	title: boundedString(80),
+	stage: StageKind,
+	harness: HarnessKindSchema,
+	model: boundedString(120),
+	effort: Schema.optionalKey(ThinkingLevelSchema),
+	ownedPaths: Schema.Array(Schema.String.check(Schema.isMaxLength(256))).check(
+		Schema.isMaxLength(32),
+	),
+	readOnly: Schema.Boolean,
+	custom: Schema.Boolean,
+	rationale: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(240))),
+});
+export type TeamProposalCardRole = typeof TeamProposalCardRoleSchema.Type;
+
+export const TeamProposalCardStageSchema = Schema.Struct({
+	stage: StageKind,
+	count: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 12 })),
+	dependsOn: Schema.Array(StageKind).check(Schema.isMaxLength(STAGE_KINDS.length)),
+	deliverableKind: NonEmptyString,
+});
+export type TeamProposalCardStage = typeof TeamProposalCardStageSchema.Type;
+
+export const TeamProposalCardPropsSchema = Schema.Struct({
+	proposalId: boundedString(120),
+	name: boundedString(80),
+	goal: boundedString(4096),
+	baseBranch: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(160))),
+	autoCaptain: Schema.Boolean,
+	roles: boundedArr(TeamProposalCardRoleSchema, 24),
+	stages: boundedArr(TeamProposalCardStageSchema, 12),
+	launched: optBool,
+	launchDisabled: optBool,
+});
+export type TeamProposalCardProps = typeof TeamProposalCardPropsSchema.Type;
+
+export function validateTeamProposalCard(
+	raw: unknown,
+):
+	| { readonly ok: true; readonly card: TeamProposalCardProps }
+	| { readonly ok: false; readonly errors: readonly string[] } {
+	const decoded = Schema.decodeUnknownOption(TeamProposalCardPropsSchema)(raw);
+	if (decoded._tag === "None") return { ok: false, errors: ["Invalid TeamProposalCard props."] };
+	const seen = new Set<string>();
+	for (const role of decoded.value.roles) {
+		if (seen.has(role.id)) return { ok: false, errors: [`Duplicate role id "${role.id}".`] };
+		seen.add(role.id);
+		if (role.readOnly && role.ownedPaths.length > 0)
+			return { ok: false, errors: [`Read-only role "${role.id}" cannot own write paths.`] };
+	}
+	return { ok: true, card: decoded.value };
+}
+
+export function buildTeamProposalCardSpec(
+	proposal: SetupProposalV2,
+	proposalId: string,
+): TeamProposalCardProps {
+	return {
+		proposalId,
+		name: proposal.name,
+		goal: proposal.goal,
+		...(proposal.baseBranch ? { baseBranch: proposal.baseBranch } : {}),
+		autoCaptain: proposal.autoCaptain ?? proposal.roles.length >= 4,
+		roles: proposal.roles.map((r) => ({
+			id: r.id,
+			roleId: r.roleId,
+			title: r.title ?? r.roleId,
+			stage: r.stage,
+			harness: r.harness ?? "native",
+			model: r.model ?? "default",
+			...(r.effort ? { effort: r.effort } : {}),
+			ownedPaths: r.ownedPaths ? [...r.ownedPaths] : [],
+			readOnly:
+				r.readOnly ?? (r.stage === "review" || r.stage === "research" || r.stage === "verify"),
+			custom: r.roleId.startsWith("custom:"),
+			...(r.rationale ? { rationale: r.rationale } : {}),
+		})),
+		stages: proposal.stages.map((s) => ({
+			stage: s.stage,
+			count: s.count,
+			dependsOn: [...s.dependsOn],
+			deliverableKind: s.deliverableKind,
+		})),
+	};
+}
+
+export function buildCustomProposalRole(raw: string, index: number): TeamProposalCardRole | null {
+	const slug = raw
+		.trim()
+		.toLowerCase()
+		.replace(/^custom:/u, "")
+		.replace(/[^a-z0-9_-]+/gu, "-")
+		.replace(/^-+|-+$/gu, "")
+		.slice(0, 48);
+	if (!slug) return null;
+	return {
+		id: `custom_${slug}_${index}`,
+		roleId: `custom:${slug}` as TeamProposalCardRole["roleId"],
+		title: slug
+			.split(/[-_]+/u)
+			.map((p) => p.charAt(0).toUpperCase() + p.slice(1))
+			.join(" "),
+		stage: "build",
+		harness: "native",
+		model: "default",
+		ownedPaths: [],
+		readOnly: false,
+		custom: true,
+	};
+}
 
 export interface HudsonUiCostMetrics {
 	readonly bytes: number;

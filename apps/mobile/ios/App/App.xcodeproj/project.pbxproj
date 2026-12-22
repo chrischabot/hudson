@@ -11,6 +11,7 @@
 		1CA998C627766237F2232BEB /* Capacitor in Frameworks */ = {isa = PBXBuildFile; productRef = 7833DB76ABDB37C727B4C1D5 /* Capacitor */; };
 		25E210A188760A59A81C19FE /* NotificationService.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = ED3F1AA2DED717C2ED0B471C /* NotificationService.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		3D38297C574D6C17A9E3F465 /* capacitor.config.json in Resources */ = {isa = PBXBuildFile; fileRef = 51B3A3BFB0B10343FAE28E53 /* capacitor.config.json */; };
+		4A9F2E108C124E5B9A1B2C3D /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 4A9F2E118C124E5B9A1B2C3D /* PrivacyInfo.xcprivacy */; };
 		5DE01760B6873F25DCED83E7 /* ShareExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 84AD5BD5C2783C3C5B5230A4 /* ShareExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		7E503C283EE62648822FDE88 /* ShareViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C0E59F1450FD764F83CEB9E /* ShareViewController.swift */; };
 		95C38BB4FB56187972591E16 /* Cordova in Frameworks */ = {isa = PBXBuildFile; productRef = 3D765F8652C1C86A558FD205 /* Cordova */; };
@@ -61,6 +62,7 @@
 		57CB1C3F58FF01AF8E4B2AAC /* HudsonDevicePlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HudsonDevicePlugin.swift; sourceTree = "<group>"; };
 		60A0551DCC45FC270B470B96 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		70FBD15B60B003AAE2FE5530 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		4A9F2E118C124E5B9A1B2C3D /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		84AD5BD5C2783C3C5B5230A4 /* ShareExtension.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = ShareExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		8B0C4E8C892F802690C2E03D /* NotificationService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationService.swift; sourceTree = "<group>"; };
 		9420949282AB92AA28A975D3 /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
@@ -101,6 +103,7 @@
 				57CB1C3F58FF01AF8E4B2AAC /* HudsonDevicePlugin.swift */,
 				31AEB378B8154B1932ADE925 /* HudsonShellPlugin.swift */,
 				70FBD15B60B003AAE2FE5530 /* Info.plist */,
+				4A9F2E118C124E5B9A1B2C3D /* PrivacyInfo.xcprivacy */,
 			);
 			path = App;
 			sourceTree = "<group>";
@@ -247,6 +250,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				3D38297C574D6C17A9E3F465 /* capacitor.config.json in Resources */,
+				4A9F2E108C124E5B9A1B2C3D /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

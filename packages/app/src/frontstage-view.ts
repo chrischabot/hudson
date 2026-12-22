@@ -134,6 +134,15 @@ export interface PreauthCardsData {
 	readonly status?: string | undefined;
 	readonly error?: string | undefined;
 }
+const FRIENDLY_LABELS: Readonly<Record<string, string>> = {
+	spend: "Spending",
+	send: "Sending messages",
+	action: "Tool actions",
+	account: "Account",
+	project: "Project",
+	role: "Role",
+};
+const friendlyKind = (kind: string) => FRIENDLY_LABELS[kind] ?? kind.replaceAll("_", " ");
 export type RoomExtrasRenderer = <Msg>(
 	h: Html.H<Msg>,
 	data: FrontstageData,
@@ -262,14 +271,14 @@ export function frontstageInlineContent<Msg>(
 												"data-hire-request-index": String(idx),
 												checked: "",
 											}),
-											h.span.children(`${r.kind}: ${r.statement}`),
+											h.span.children(`${friendlyKind(r.kind)}: ${r.statement}`),
 										),
 									),
 								),
 							)
 						: h.ul.children(
 								n.requests.map((r, idx) =>
-									h.li.key(String(idx)).children(`${r.kind}: ${r.statement}`),
+									h.li.key(String(idx)).children(`${friendlyKind(r.kind)}: ${r.statement}`),
 								),
 							),
 				footer: ButtonGroup(h, {
@@ -323,8 +332,8 @@ export function frontstageInlineContent<Msg>(
 				headerExtra: h.span
 					.attr("data-slot", "drawer-row-actions")
 					.children(
-						Badge(h, { variant: "outline", children: s.preauth.kind }),
-						Badge(h, { variant: "secondary", children: s.preauth.scope.kind }),
+						Badge(h, { variant: "outline", children: friendlyKind(s.preauth.kind) }),
+						Badge(h, { variant: "secondary", children: friendlyKind(s.preauth.scope.kind) }),
 					),
 				children: h.p.children(s.preauth.statement),
 				footer: ButtonGroup(h, {
@@ -569,14 +578,14 @@ export function frontstageOverlays<Msg>(
 		Drawer(h, {
 			key: "executive-backstage",
 			id: "executive-backstage",
-			title: "Backstage",
+			title: "Team & Plan",
 			open: !!drawer,
 			onOpenChange: callbacks.onRoomDrawerChange,
 			swipeDirection: "right",
 			children: drawer
 				? h.aside
 						.attrs({
-							"aria-label": "Backstage Drawer",
+							"aria-label": "Team & Plan Drawer",
 							"data-slot": "backstage-drawer",
 						})
 						.children(

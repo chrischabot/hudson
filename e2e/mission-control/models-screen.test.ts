@@ -110,7 +110,7 @@ test("MC23 A19 an account at its limit says when Hudson tries again, and stops s
 	expect(await again.textContent()).toContain(time);
 	full = false;
 	await engine.host.advance(3 * HOUR);
-	await engine.host.call("thread.submit", { thread: threadId, text: "And Friday?" });
+	await engine.host.advanceRunners(3 * HOUR);
 	expect((await state("ready")).retryAt).toBeUndefined();
 	await page.reload();
 	await page.getByText("ChatGPT plan").waitFor();

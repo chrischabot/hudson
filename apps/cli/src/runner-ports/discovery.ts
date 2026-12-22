@@ -24,7 +24,14 @@ import type { RunnerPortMount } from "./context.ts";
 import { discoveryPage } from "./discovery-page.ts";
 import { interactionIdFor } from "./policy-ids.ts";
 
-const BROKER_NAMESPACES = new Set(["web", "browser", "connectors", "secrets", "website"]);
+const BROKER_NAMESPACES = new Set([
+	"web",
+	"browser",
+	"connectors",
+	"secrets",
+	"website",
+	"simulator",
+]);
 const MCP_CARD = /^mcp:([^/]+)\/(.+)$/u;
 const MCP_TASK_CEILING_MS = 15 * 60_000;
 

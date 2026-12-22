@@ -119,9 +119,10 @@ export const ThreadCreateResult = stored({
 
 const ThreadCreateContract = {
 	mutation: true,
+	replay: "idempotent_receipt",
 	params: args(threadCreateFields),
 	result: ThreadCreateResult,
-};
+} satisfies SspMethodContract;
 
 export const HarnessThreadCreateParams = args({
 	...threadCreateFields,
@@ -130,15 +131,18 @@ export const HarnessThreadCreateParams = args({
 
 const ThreadTaskContract = {
 	mutation: true,
+	replay: "idempotent_receipt",
 	params: ThreadParams,
 	result: stored({ task: Schema.String }),
-};
+} satisfies SspMethodContract;
 
-const ThreadLifecycleContract = (lifecycle: "archived" | "live") => ({
-	mutation: true,
-	params: args({ threadId: ThreadRefString }),
-	result: stored({ threadId: ThreadRefString, lifecycle: Schema.Literal(lifecycle) }),
-});
+const ThreadLifecycleContract = (lifecycle: "archived" | "live") =>
+	({
+		mutation: true,
+		replay: "idempotent_receipt",
+		params: args({ threadId: ThreadRefString }),
+		result: stored({ threadId: ThreadRefString, lifecycle: Schema.Literal(lifecycle) }),
+	}) satisfies SspMethodContract;
 
 const DeliveryState = Schema.Literals([
 	"received",
@@ -227,29 +231,34 @@ const ThreadInputResult = stored({
 	submissionId: NonEmptyText,
 	duplicate: Schema.Boolean,
 	state: DeliveryState,
+	entryId: Schema.optionalKey(IntAboveZero),
+	submissionDigest: Schema.optionalKey(Sha256Hex),
 });
 
 const ThreadInputContract = {
 	mutation: true,
+	replay: "idempotent_receipt",
 	params: ThreadInputParams,
 	result: ThreadInputResult,
-};
+} satisfies SspMethodContract;
 
 const ThreadInputModeContract = {
 	mutation: true,
+	replay: "idempotent_receipt",
 	params: ThreadInputModeParams,
 	result: ThreadInputResult,
-};
+} satisfies SspMethodContract;
 
 const ThreadQueueWithdrawContract = {
 	mutation: true,
+	replay: "idempotent_receipt",
 	params: args({
 		threadId: ThreadRefString,
 		targetRequestId: NonEmptyText,
 		reason: Schema.optionalKey(NonEmptyText),
 	}),
 	result: stored({ threadId: ThreadRefString, requestId: NonEmptyText, withdrawn: Schema.Boolean }),
-};
+} satisfies SspMethodContract;
 
 export const threadContracts = {
 	"thread.submit": ThreadInputContract,
@@ -258,6 +267,7 @@ export const threadContracts = {
 	"thread.followUp": ThreadInputModeContract,
 	"thread.queue.list": {
 		mutation: false,
+		replay: "safe",
 		params: args({ threadId: ThreadRefString }),
 		result: stored({ threadId: ThreadRefString, items: Schema.Array(HostDeliveryRow) }),
 	},
@@ -265,6 +275,7 @@ export const threadContracts = {
 	"thread.queue.withdraw": ThreadQueueWithdrawContract,
 	"thread.queue.edit": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			threadId: ThreadRefString,
 			submission: NonEmptyText,
@@ -289,6 +300,7 @@ export const threadContracts = {
 	},
 	"thread.list": {
 		mutation: false,
+		replay: "safe",
 		params: args({
 			limit: Schema.optionalKey(IntAboveZero),
 			lifecycle: Schema.optionalKey(Schema.String),
@@ -301,6 +313,7 @@ export const threadContracts = {
 	},
 	"thread.interrupt": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			thread: ThreadIdString,
 			queue: Schema.Literals(["keep", "withdraw"]),
@@ -309,16 +322,19 @@ export const threadContracts = {
 	},
 	"thread.withdraw": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ thread: ThreadIdString, submission: Schema.String }),
 		result: stored({ status: Schema.String }),
 	},
 	"thread.continue": {
 		mutation: true,
+		replay: "safe",
 		params: args({ thread: ThreadIdString }),
 		result: stored({ status: Schema.String, submission: Schema.String }),
 	},
 	"thread.visit": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: Schema.Union([
 			args({ thread: ThreadIdString, at: NonNegInt }),
 			args({ threadId: ThreadIdString, at: NonNegInt }),
@@ -328,6 +344,7 @@ export const threadContracts = {
 	},
 	"thread.entries": {
 		mutation: false,
+		replay: "safe",
 		params: ConversationPageParams,
 		result: stored({
 			entries: Schema.Array(TranscriptPageEntry),
@@ -337,6 +354,7 @@ export const threadContracts = {
 	},
 	"thread.search": {
 		mutation: false,
+		replay: "safe",
 		params: args({
 			threadId: Schema.optionalKey(ThreadIdString),
 			conversationId: Schema.optionalKey(Schema.String),
@@ -359,6 +377,7 @@ export const threadContracts = {
 	},
 	"thread.runner": {
 		mutation: false,
+		replay: "safe",
 		sinceMinor: 2,
 		params: ThreadParams,
 		result: stored({
@@ -371,9 +390,15 @@ export const threadContracts = {
 			processStart: NonEmptyText,
 		}),
 	},
-	"thread.prepare": { mutation: true, params: ThreadParams, result: stored({}) },
+	"thread.prepare": {
+		mutation: true,
+		replay: "idempotent_receipt",
+		params: ThreadParams,
+		result: stored({}),
+	},
 	"thread.get": {
 		mutation: false,
+		replay: "safe",
 		params: args({ threadId: ThreadRefString }),
 		result: stored({
 			thread: HostThreadRow,
@@ -385,6 +410,7 @@ export const threadContracts = {
 	},
 	"thread.rename": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ threadId: ThreadRefString, title: Schema.String }),
 		result: stored({ threadId: ThreadRefString, title: Schema.String }),
 	},
@@ -393,6 +419,7 @@ export const threadContracts = {
 	"thread.unarchive": ThreadLifecycleContract("live"),
 	"thread.tool.stop": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			threadId: ThreadIdString,
 			conversationId: IntAboveZero,
@@ -403,6 +430,7 @@ export const threadContracts = {
 	},
 	"thread.compact": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ threadId: ThreadIdString, mode: Schema.optionalKey(Schema.Literal("refresh")) }),
 		result: stored({
 			task: Schema.String,
@@ -412,6 +440,7 @@ export const threadContracts = {
 	},
 	"thread.rewind": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			threadId: ThreadIdString,
 			toEntryId: NonNegInt,
@@ -424,11 +453,13 @@ export const threadContracts = {
 	},
 	"thread.timers.list": {
 		mutation: false,
+		replay: "safe",
 		params: args({ threadId: ThreadIdString, after: Schema.optionalKey(NonEmptyText) }),
 		result: EventScheduleRows,
 	},
 	"thread.timers.control": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			threadId: ThreadIdString,
 			id: NonEmptyText,
@@ -439,6 +470,7 @@ export const threadContracts = {
 	"thread.create": ThreadCreateContract,
 	"interaction.list": {
 		mutation: false,
+		replay: "safe",
 		params: args({ threadId: Schema.optionalKey(ThreadIdString) }),
 		result: stored({
 			interactions: Schema.Array(
@@ -455,6 +487,7 @@ export const threadContracts = {
 	},
 	"interaction.answer": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			threadId: ThreadIdString,
 			interactionId: InteractionIdString,
@@ -465,6 +498,7 @@ export const threadContracts = {
 	},
 	"thread.pin": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			threadId: ThreadRefString,
 			pinned: Schema.Boolean,
@@ -479,17 +513,25 @@ export const threadContracts = {
 	"thread.delete": ThreadTaskContract,
 	"thread.skill.undo": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ threadId: ThreadIdString, conversationId: IntAboveZero, callId: NonEmptyText }),
 		result: stored({ applied: Schema.Boolean }),
 	},
 	"thread.configure": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: ThreadInferenceParams,
 		result: stored({ appliesAt: Schema.String }),
 	},
-	"thread.suspend": { mutation: true, params: ThreadParams, result: stored({}) },
+	"thread.suspend": {
+		mutation: true,
+		replay: "idempotent_receipt",
+		params: ThreadParams,
+		result: stored({}),
+	},
 	"thread.recover": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		directLocalOnly: true,
 		params: args({ threadId: ThreadIdString, peerHostId: Schema.optionalKey(HostIdString) }),
 		result: stored({
@@ -500,9 +542,15 @@ export const threadContracts = {
 			sha256: Schema.optionalKey(Hex64),
 		}),
 	},
-	"thread.resume": { mutation: true, params: ThreadParams, result: stored({}) },
+	"thread.resume": {
+		mutation: true,
+		replay: "idempotent_receipt",
+		params: ThreadParams,
+		result: stored({}),
+	},
 	"thread.setInference": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			threadId: ThreadIdString,
 			pending: args({
@@ -519,6 +567,7 @@ export const threadContracts = {
 	},
 	"thread.rewind.preview": {
 		mutation: false,
+		replay: "safe",
 		params: args({
 			threadId: ThreadIdString,
 			toEntryId: NonNegInt,
@@ -528,6 +577,7 @@ export const threadContracts = {
 	},
 	"thread.fork": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			threadId: ThreadIdString,
 			atEntryId: NonNegInt,
@@ -539,6 +589,7 @@ export const threadContracts = {
 	},
 	"directory.page": {
 		mutation: false,
+		replay: "safe",
 		params: args({
 			hostId: HostIdString,
 			before: Schema.optionalKey(args({ sortMinute: NonNegInt, threadId: ThreadIdString })),
@@ -552,6 +603,7 @@ export const threadContracts = {
 	},
 	"interaction.secrets.put": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			threadId: ThreadIdString,
 			interactionId: InteractionIdString,

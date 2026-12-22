@@ -814,8 +814,7 @@ function computeForkPayloadDigest(request: ForkThreadRequest, copiedDigest: stri
 	);
 }
 
-function inspectSnapshotPristineReadOnlySync(snapshotPath: string): {
-	readonly meta: ThreadMetaRow | undefined;
+interface SnapshotCounterRow {
 	readonly maxConv: number;
 	readonly maxEntry: number;
 	readonly maxTask: number;
@@ -829,12 +828,15 @@ function inspectSnapshotPristineReadOnlySync(snapshotPath: string): {
 	readonly conversationCount: number;
 	readonly blobCount: number;
 	readonly blobRefCount: number;
-	readonly memCount: number;
 	readonly runningTasks: number;
 	readonly unappliedCarry: number;
 	readonly activeConvExists: number;
 	readonly hasCreateEvent: number;
-} {
+}
+
+function inspectSnapshotPristineReadOnlySync(
+	snapshotPath: string,
+): SnapshotCounterRow & { readonly meta: ThreadMetaRow | undefined; readonly memCount: number } {
 	const uri = pathToFileURL(snapshotPath);
 	uri.searchParams.set("immutable", "1");
 	const db = new Database(
@@ -847,29 +849,7 @@ function inspectSnapshotPristineReadOnlySync(snapshotPath: string): {
 			db.query<ThreadMetaRow, []>("SELECT * FROM thread_meta WHERE singleton = 1").get() ??
 			undefined;
 		const stats = db
-			.query<
-				{
-					readonly maxConv: number;
-					readonly maxEntry: number;
-					readonly maxTask: number;
-					readonly maxSub: number;
-					readonly maxDoc: number;
-					readonly maxEntrySeq: number;
-					readonly maxDocSeq: number;
-					readonly entryCount: number;
-					readonly taskCount: number;
-					readonly submissionCount: number;
-					readonly conversationCount: number;
-					readonly blobCount: number;
-					readonly blobRefCount: number;
-					readonly memCount: number;
-					readonly runningTasks: number;
-					readonly unappliedCarry: number;
-					readonly activeConvExists: number;
-					readonly hasCreateEvent: number;
-				},
-				[number]
-			>(
+			.query<SnapshotCounterRow, [number]>(
 				`SELECT
 					coalesce((SELECT max(id) FROM thread_conversations), 0) AS maxConv,
 					coalesce((SELECT max(id) FROM thread_entries), 0) AS maxEntry,
@@ -884,12 +864,6 @@ function inspectSnapshotPristineReadOnlySync(snapshotPath: string): {
 					(SELECT count(*) FROM thread_conversations) AS conversationCount,
 					(SELECT count(*) FROM thread_blobs) AS blobCount,
 					(SELECT count(*) FROM thread_blob_refs) AS blobRefCount,
-					(
-						(SELECT count(*) FROM mem_entry)
-						+ (SELECT count(*) FROM mem_page)
-						+ (SELECT count(*) FROM mem_op)
-						+ (SELECT count(*) FROM mem_dream_briefing)
-					) AS memCount,
 					(SELECT count(*) FROM thread_tasks WHERE status = 'running') AS runningTasks,
 					(SELECT count(*) FROM thread_carry WHERE applied_ms IS NULL) AS unappliedCarry,
 					EXISTS(SELECT 1 FROM thread_conversations WHERE id = ?) AS activeConvExists,
@@ -902,7 +876,18 @@ function inspectSnapshotPristineReadOnlySync(snapshotPath: string): {
 				message: "Failed querying pristine counters on isolated snapshot",
 			});
 		}
-		return { meta, ...stats };
+		const memCount = db
+			.query<{ readonly name: string }, []>(
+				"SELECT name FROM sqlite_schema WHERE type = 'table' AND name IN ('mem_entry', 'mem_page', 'mem_op', 'mem_dream_briefing')",
+			)
+			.all()
+			.reduce(
+				(sum, { name }) =>
+					sum +
+					(db.query<{ readonly c: number }, []>(`SELECT count(*) AS c FROM ${name}`).get()?.c ?? 0),
+				0,
+			);
+		return { meta, ...stats, memCount };
 	} finally {
 		db.close();
 	}

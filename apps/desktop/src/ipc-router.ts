@@ -31,6 +31,13 @@ import * as Effect from "effect/Effect";
 import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import { ARTIFACT_SCHEME, type ArtifactProtocolService } from "./artifact-protocol.ts";
+import {
+	type AttachedArtifactWorldPayload,
+	type BrowserNativeViewDriver,
+	bindDesktopPreviewIpcHandlers,
+} from "./browser-view.ts";
+import { buildIsolatedPreviewWorldSource } from "./preview-world.ts";
 import type { DaemonSidecarProcessPort } from "./utility-connector.ts";
 
 const UnknownRecordSchema = Schema.Record(Schema.String, Schema.Unknown);
@@ -57,127 +64,94 @@ const KeysSignPayloadSchema = Schema.Union([
 	BytesLikeSchema,
 	Schema.Struct({ bytes: BytesLikeSchema }),
 ]);
-
 const KeysOpenPayloadSchema = Schema.Struct({
 	key: Schema.Union([BytesLikeSchema, Schema.String]),
 	associatedData: Schema.Union([BytesLikeSchema, Schema.String]),
 	ciphertext: Schema.Union([BytesLikeSchema, Schema.String]),
 });
-
 const IdScopedPayloadSchema = Schema.Union([
 	NonEmptyIdSchema,
 	Schema.StructWithRest(Schema.Struct({ id: NonEmptyIdSchema }), [UnknownRecordSchema]),
 ]);
-
 const ControlPlaneOriginPayloadSchema = Schema.Struct({
 	id: NonEmptyIdSchema,
 	origin: NonEmptyIdSchema,
 });
-
 const ControlPlaneInvitePayloadSchema = Schema.Struct({
 	origin: NonEmptyIdSchema,
 	invite: NonEmptyIdSchema,
 });
-
 const ControlPlaneDeployPayloadSchema = Schema.Struct({
 	id: NonEmptyIdSchema,
 	request: UnknownRecordSchema,
 });
-
 const NotifyShowPayloadSchema = Schema.StructWithRest(
-	Schema.Struct({
-		id: NonEmptyIdSchema,
-		title: Schema.String,
-	}),
+	Schema.Struct({ id: NonEmptyIdSchema, title: Schema.String }),
 	[UnknownRecordSchema],
 );
-
 const NotifyBadgePayloadSchema = Schema.Union([
 	Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
 	Schema.Struct({ count: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)) }),
 ]);
-
-const NotifyFinishPayloadSchema = Schema.Struct({
-	id: NonEmptyIdSchema,
-	review: Schema.Boolean,
-});
-
+const NotifyFinishPayloadSchema = Schema.Struct({ id: NonEmptyIdSchema, review: Schema.Boolean });
 const ConnectorOpenPayloadSchema = Schema.Struct({
 	kind: Schema.Literals(["directory", "host", "keeper", "ssh"]),
 	key: NonEmptyIdSchema,
 	hostId: Schema.optionalKey(NonEmptyIdSchema),
 });
-
 const PreviewBoundsSchema = Schema.Struct({
 	x: Schema.Number,
 	y: Schema.Number,
 	width: Schema.Number,
 	height: Schema.Number,
 });
-
 const PreviewAttachPayloadSchema = Schema.Struct({
 	id: NonEmptyIdSchema,
 	target: Schema.Union([Schema.String, UnknownRecordSchema]),
 });
-
 const PreviewBoundsPayloadSchema = Schema.Struct({
 	id: NonEmptyIdSchema,
 	bounds: PreviewBoundsSchema,
 });
-
 const PreviewVisiblePayloadSchema = Schema.Struct({
 	id: NonEmptyIdSchema,
 	visible: Schema.Boolean,
 });
-
 const SshSignInPayloadSchema = Schema.Struct({
 	hostId: NonEmptyIdSchema,
 	profileId: Schema.optionalKey(Schema.String),
 });
-
 const SshCallbackPayloadSchema = Schema.Struct({
 	hostId: NonEmptyIdSchema,
 	callback: NonEmptyIdSchema,
 });
-
 const SshPromptAnswerPayloadSchema = Schema.Struct({
 	id: NonEmptyIdSchema,
 	answer: Schema.NullOr(Schema.String),
 });
-
 const SshLingerStartPayloadSchema = Schema.Struct({
 	id: NonEmptyIdSchema,
 	destination: NonEmptyIdSchema,
 });
-
-const SshLingerInputPayloadSchema = Schema.Struct({
-	id: NonEmptyIdSchema,
-	text: Schema.String,
-});
-
+const SshLingerInputPayloadSchema = Schema.Struct({ id: NonEmptyIdSchema, text: Schema.String });
 const UpdateChannelSchema = Schema.Literals(["stable", "beta", "nightly"]);
-
 const FilesSaveOrOpenPayloadSchema = Schema.Struct({
 	name: NonEmptyIdSchema,
 	bytes: BytesLikeSchema,
 });
-
 const FilesThreadExportPayloadSchema = Schema.Struct({
 	id: NonEmptyIdSchema,
 	thread: NonEmptyIdSchema,
 	format: Schema.Literals(["archive", "jsonl"]),
 });
-
 const FilesStreamWritePayloadSchema = Schema.Struct({
 	id: NonEmptyIdSchema,
 	chunk: BytesLikeSchema,
 });
-
 const ThemeModePayloadSchema = Schema.Union([
 	Schema.Literals(["light", "dark", "system"]),
 	Schema.Struct({ theme: Schema.Literals(["light", "dark", "system"]) }),
 ]);
-
 const QuitPreferencesPayloadSchema = Schema.Struct({
 	confirmQuit: Schema.Boolean,
 	keepInMenuBar: Schema.Boolean,
@@ -214,184 +188,121 @@ interface DesktopIpcChannelRegistryEntry extends DesktopIpcChannelSpec {
 	readonly responseSchema?: AnyIpcSchema;
 }
 
+const ep = (payload: AnyIpcSchema, response: AnyIpcSchema) => ({ payload, response });
 const INVOKE_CHANNEL_SCHEMAS: Readonly<
 	Record<
 		DesktopIpcInvokeChannel,
 		{ readonly payload: AnyIpcSchema; readonly response: AnyIpcSchema }
 	>
 > = {
-	"hudson:keys:public": { payload: OptionalPayloadSchema, response: UnknownRecordSchema },
-	"hudson:keys:sign": { payload: KeysSignPayloadSchema, response: BytesLikeSchema },
-	"hudson:keys:prove": { payload: UnknownRecordSchema, response: UnknownRecordSchema },
-	"hudson:keys:noise": { payload: BytesLikeSchema, response: BytesLikeSchema },
-	"hudson:keys:open": { payload: KeysOpenPayloadSchema, response: BytesLikeSchema },
-
-	"hudson:enrollment:identity": {
-		payload: OptionalPayloadSchema,
-		response: Schema.NullOr(UnknownRecordSchema),
-	},
-	"hudson:enrollment:create-local": {
-		payload: OptionalPayloadSchema,
-		response: UnknownRecordSchema,
-	},
-	"hudson:enrollment:issuer-request": {
-		payload: IdScopedPayloadSchema,
-		response: UnknownRecordSchema,
-	},
-	"hudson:enrollment:create-passkey": {
-		payload: IdScopedPayloadSchema,
-		response: UnknownRecordSchema,
-	},
-	"hudson:enrollment:confirm-device": {
-		payload: IdScopedPayloadSchema,
-		response: UnknownRecordSchema,
-	},
-	"hudson:enrollment:cancel-confirm-device": {
-		payload: IdScopedPayloadSchema,
-		response: VoidResponseSchema,
-	},
-	"hudson:enrollment:pair": { payload: IdScopedPayloadSchema, response: UnknownRecordSchema },
-	"hudson:enrollment:passkey": { payload: IdScopedPayloadSchema, response: UnknownRecordSchema },
-	"hudson:enrollment:cancel": { payload: IdScopedPayloadSchema, response: VoidResponseSchema },
-	"hudson:enrollment:clear": { payload: OptionalPayloadSchema, response: VoidResponseSchema },
-
-	"hudson:passkey:options": { payload: OptionalPayloadSchema, response: UnknownRecordSchema },
-	"hudson:passkey:result": { payload: UnknownRecordSchema, response: VoidResponseSchema },
-
-	"hudson:control-plane:recovery": {
-		payload: ControlPlaneOriginPayloadSchema,
-		response: Schema.Union([Schema.Literals(["configured", "cancelled"]), UnknownRecordSchema]),
-	},
-	"hudson:control-plane:check": {
-		payload: ControlPlaneOriginPayloadSchema,
-		response: UnknownRecordSchema,
-	},
-	"hudson:control-plane:connect": {
-		payload: ControlPlaneOriginPayloadSchema,
-		response: UnknownRecordSchema,
-	},
-	"hudson:control-plane:invite": {
-		payload: ControlPlaneInvitePayloadSchema,
-		response: VoidResponseSchema,
-	},
-	"hudson:control-plane:deploy": {
-		payload: ControlPlaneDeployPayloadSchema,
-		response: UnknownRecordSchema,
-	},
-	"hudson:control-plane:cancel": { payload: IdScopedPayloadSchema, response: VoidResponseSchema },
-
-	"hudson:notify:show": { payload: NotifyShowPayloadSchema, response: VoidResponseSchema },
-	"hudson:notify:badge": { payload: NotifyBadgePayloadSchema, response: VoidResponseSchema },
-	"hudson:notify:subscribe": { payload: OptionalPayloadSchema, response: VoidResponseSchema },
-	"hudson:notify:clear": { payload: OptionalPayloadSchema, response: VoidResponseSchema },
-	"hudson:notify:owns": { payload: IdScopedPayloadSchema, response: BooleanResponseSchema },
-	"hudson:notify:finish": { payload: NotifyFinishPayloadSchema, response: VoidResponseSchema },
-
-	"hudson:connector:open": { payload: ConnectorOpenPayloadSchema, response: VoidResponseSchema },
-	"hudson:connector:network": { payload: OptionalPayloadSchema, response: VoidResponseSchema },
-
-	"hudson:preview:attach": { payload: PreviewAttachPayloadSchema, response: VoidResponseSchema },
-	"hudson:preview:bounds": { payload: PreviewBoundsPayloadSchema, response: VoidResponseSchema },
-	"hudson:preview:visible": { payload: PreviewVisiblePayloadSchema, response: VoidResponseSchema },
-	"hudson:preview:dispose": { payload: IdScopedPayloadSchema, response: VoidResponseSchema },
-
-	"hudson:service:status": { payload: OptionalPayloadSchema, response: UnknownRecordSchema },
-	"hudson:service:start": { payload: OptionalPayloadSchema, response: UnknownRecordSchema },
-	"hudson:service:restart": { payload: OptionalPayloadSchema, response: UnknownRecordSchema },
-	"hudson:service:install": { payload: OptionalPayloadSchema, response: UnknownRecordSchema },
-	"hudson:service:update": { payload: OptionalPayloadSchema, response: UnknownRecordSchema },
-	"hudson:service:logs": { payload: OptionalPayloadSchema, response: VoidResponseSchema },
-
-	"hudson:service:ssh-hosts": {
-		payload: OptionalPayloadSchema,
-		response: Schema.Union([Schema.Array(UnknownRecordSchema), UnknownRecordSchema]),
-	},
-	"hudson:service:ssh-assess": { payload: StringPayloadSchema, response: UnknownRecordSchema },
-	"hudson:service:ssh-repair": { payload: StringPayloadSchema, response: UnknownRecordSchema },
-	"hudson:service:ssh-repair-host": { payload: NonEmptyIdSchema, response: UnknownRecordSchema },
-	"hudson:service:ssh-close": { payload: StringPayloadSchema, response: VoidResponseSchema },
-	"hudson:service:ssh-enrol": { payload: StringPayloadSchema, response: UnknownRecordSchema },
-	"hudson:service:ssh-install": { payload: StringPayloadSchema, response: UnknownRecordSchema },
-	"hudson:service:ssh-update": { payload: StringPayloadSchema, response: UnknownRecordSchema },
-	"hudson:service:ssh-can-remove": { payload: NonEmptyIdSchema, response: BooleanResponseSchema },
-	"hudson:service:ssh-remove": { payload: NonEmptyIdSchema, response: VoidResponseSchema },
-	"hudson:service:ssh-signin": { payload: SshSignInPayloadSchema, response: UnknownRecordSchema },
-	"hudson:service:ssh-callback": {
-		payload: SshCallbackPayloadSchema,
-		response: VoidResponseSchema,
-	},
-	"hudson:service:ssh-signin-cancel": { payload: NonEmptyIdSchema, response: VoidResponseSchema },
-	"hudson:service:ssh-prompt-answer": {
-		payload: SshPromptAnswerPayloadSchema,
-		response: VoidResponseSchema,
-	},
-	"hudson:service:ssh-linger": {
-		payload: SshLingerStartPayloadSchema,
-		response: VoidResponseSchema,
-	},
-	"hudson:service:ssh-linger-input": {
-		payload: SshLingerInputPayloadSchema,
-		response: VoidResponseSchema,
-	},
-	"hudson:service:ssh-linger-cancel": { payload: NonEmptyIdSchema, response: VoidResponseSchema },
-
-	"hudson:updates:state": { payload: OptionalPayloadSchema, response: UnknownRecordSchema },
-	"hudson:updates:check": { payload: OptionalPayloadSchema, response: UnknownRecordSchema },
-	"hudson:updates:install": { payload: OptionalPayloadSchema, response: UnknownRecordSchema },
-	"hudson:updates:channel": { payload: UpdateChannelSchema, response: UnknownRecordSchema },
-
-	"hudson:files:folder": {
-		payload: OptionalPayloadSchema,
-		response: Schema.NullOr(Schema.Struct({ path: NonEmptyIdSchema })),
-	},
-	"hudson:files:path": { payload: StringPayloadSchema, response: VoidResponseSchema },
-	"hudson:files:reveal": { payload: StringPayloadSchema, response: VoidResponseSchema },
-	"hudson:files:save": { payload: FilesSaveOrOpenPayloadSchema, response: VoidResponseSchema },
-	"hudson:files:open": { payload: FilesSaveOrOpenPayloadSchema, response: VoidResponseSchema },
-	"hudson:files:thread-export": {
-		payload: FilesThreadExportPayloadSchema,
-		response: Schema.Literals(["saved", "cancelled"]),
-	},
-	"hudson:files:stream-open": {
-		payload: NonEmptyIdSchema,
-		response: Schema.Union([
+	"hudson:keys:public": ep(OptionalPayloadSchema, UnknownRecordSchema),
+	"hudson:keys:sign": ep(KeysSignPayloadSchema, BytesLikeSchema),
+	"hudson:keys:prove": ep(UnknownRecordSchema, UnknownRecordSchema),
+	"hudson:keys:noise": ep(BytesLikeSchema, BytesLikeSchema),
+	"hudson:keys:open": ep(KeysOpenPayloadSchema, BytesLikeSchema),
+	"hudson:enrollment:identity": ep(OptionalPayloadSchema, Schema.NullOr(UnknownRecordSchema)),
+	"hudson:enrollment:create-local": ep(OptionalPayloadSchema, UnknownRecordSchema),
+	"hudson:enrollment:issuer-request": ep(IdScopedPayloadSchema, UnknownRecordSchema),
+	"hudson:enrollment:create-passkey": ep(IdScopedPayloadSchema, UnknownRecordSchema),
+	"hudson:enrollment:confirm-device": ep(IdScopedPayloadSchema, UnknownRecordSchema),
+	"hudson:enrollment:cancel-confirm-device": ep(IdScopedPayloadSchema, VoidResponseSchema),
+	"hudson:enrollment:pair": ep(IdScopedPayloadSchema, UnknownRecordSchema),
+	"hudson:enrollment:passkey": ep(IdScopedPayloadSchema, UnknownRecordSchema),
+	"hudson:enrollment:cancel": ep(IdScopedPayloadSchema, VoidResponseSchema),
+	"hudson:enrollment:clear": ep(OptionalPayloadSchema, VoidResponseSchema),
+	"hudson:passkey:options": ep(OptionalPayloadSchema, UnknownRecordSchema),
+	"hudson:passkey:result": ep(UnknownRecordSchema, VoidResponseSchema),
+	"hudson:control-plane:recovery": ep(
+		ControlPlaneOriginPayloadSchema,
+		Schema.Union([Schema.Literals(["configured", "cancelled"]), UnknownRecordSchema]),
+	),
+	"hudson:control-plane:check": ep(ControlPlaneOriginPayloadSchema, UnknownRecordSchema),
+	"hudson:control-plane:connect": ep(ControlPlaneOriginPayloadSchema, UnknownRecordSchema),
+	"hudson:control-plane:invite": ep(ControlPlaneInvitePayloadSchema, VoidResponseSchema),
+	"hudson:control-plane:deploy": ep(ControlPlaneDeployPayloadSchema, UnknownRecordSchema),
+	"hudson:control-plane:cancel": ep(IdScopedPayloadSchema, VoidResponseSchema),
+	"hudson:notify:show": ep(NotifyShowPayloadSchema, VoidResponseSchema),
+	"hudson:notify:badge": ep(NotifyBadgePayloadSchema, VoidResponseSchema),
+	"hudson:notify:subscribe": ep(OptionalPayloadSchema, VoidResponseSchema),
+	"hudson:notify:clear": ep(OptionalPayloadSchema, VoidResponseSchema),
+	"hudson:notify:owns": ep(IdScopedPayloadSchema, BooleanResponseSchema),
+	"hudson:notify:finish": ep(NotifyFinishPayloadSchema, VoidResponseSchema),
+	"hudson:connector:open": ep(ConnectorOpenPayloadSchema, VoidResponseSchema),
+	"hudson:connector:network": ep(OptionalPayloadSchema, VoidResponseSchema),
+	"hudson:preview:attach": ep(PreviewAttachPayloadSchema, VoidResponseSchema),
+	"hudson:preview:bounds": ep(PreviewBoundsPayloadSchema, VoidResponseSchema),
+	"hudson:preview:visible": ep(PreviewVisiblePayloadSchema, VoidResponseSchema),
+	"hudson:preview:dispose": ep(IdScopedPayloadSchema, VoidResponseSchema),
+	"hudson:service:status": ep(OptionalPayloadSchema, UnknownRecordSchema),
+	"hudson:service:start": ep(OptionalPayloadSchema, UnknownRecordSchema),
+	"hudson:service:restart": ep(OptionalPayloadSchema, UnknownRecordSchema),
+	"hudson:service:install": ep(OptionalPayloadSchema, UnknownRecordSchema),
+	"hudson:service:update": ep(OptionalPayloadSchema, UnknownRecordSchema),
+	"hudson:service:logs": ep(OptionalPayloadSchema, VoidResponseSchema),
+	"hudson:service:ssh-hosts": ep(
+		OptionalPayloadSchema,
+		Schema.Union([Schema.Array(UnknownRecordSchema), UnknownRecordSchema]),
+	),
+	"hudson:service:ssh-assess": ep(StringPayloadSchema, UnknownRecordSchema),
+	"hudson:service:ssh-repair": ep(StringPayloadSchema, UnknownRecordSchema),
+	"hudson:service:ssh-repair-host": ep(NonEmptyIdSchema, UnknownRecordSchema),
+	"hudson:service:ssh-close": ep(StringPayloadSchema, VoidResponseSchema),
+	"hudson:service:ssh-enrol": ep(StringPayloadSchema, UnknownRecordSchema),
+	"hudson:service:ssh-install": ep(StringPayloadSchema, UnknownRecordSchema),
+	"hudson:service:ssh-update": ep(StringPayloadSchema, UnknownRecordSchema),
+	"hudson:service:ssh-can-remove": ep(NonEmptyIdSchema, BooleanResponseSchema),
+	"hudson:service:ssh-remove": ep(NonEmptyIdSchema, VoidResponseSchema),
+	"hudson:service:ssh-signin": ep(SshSignInPayloadSchema, UnknownRecordSchema),
+	"hudson:service:ssh-callback": ep(SshCallbackPayloadSchema, VoidResponseSchema),
+	"hudson:service:ssh-signin-cancel": ep(NonEmptyIdSchema, VoidResponseSchema),
+	"hudson:service:ssh-prompt-answer": ep(SshPromptAnswerPayloadSchema, VoidResponseSchema),
+	"hudson:service:ssh-linger": ep(SshLingerStartPayloadSchema, VoidResponseSchema),
+	"hudson:service:ssh-linger-input": ep(SshLingerInputPayloadSchema, VoidResponseSchema),
+	"hudson:service:ssh-linger-cancel": ep(NonEmptyIdSchema, VoidResponseSchema),
+	"hudson:updates:state": ep(OptionalPayloadSchema, UnknownRecordSchema),
+	"hudson:updates:check": ep(OptionalPayloadSchema, UnknownRecordSchema),
+	"hudson:updates:install": ep(OptionalPayloadSchema, UnknownRecordSchema),
+	"hudson:updates:channel": ep(UpdateChannelSchema, UnknownRecordSchema),
+	"hudson:files:folder": ep(
+		OptionalPayloadSchema,
+		Schema.NullOr(Schema.Struct({ path: NonEmptyIdSchema })),
+	),
+	"hudson:files:path": ep(StringPayloadSchema, VoidResponseSchema),
+	"hudson:files:reveal": ep(StringPayloadSchema, VoidResponseSchema),
+	"hudson:files:save": ep(FilesSaveOrOpenPayloadSchema, VoidResponseSchema),
+	"hudson:files:open": ep(FilesSaveOrOpenPayloadSchema, VoidResponseSchema),
+	"hudson:files:thread-export": ep(
+		FilesThreadExportPayloadSchema,
+		Schema.Literals(["saved", "cancelled"]),
+	),
+	"hudson:files:stream-open": ep(
+		NonEmptyIdSchema,
+		Schema.Union([
 			Schema.Struct({ status: Schema.Literal("ready"), id: NonEmptyIdSchema }),
 			Schema.Struct({ status: Schema.Literal("cancelled") }),
 		]),
-	},
-	"hudson:files:stream-write": {
-		payload: FilesStreamWritePayloadSchema,
-		response: VoidResponseSchema,
-	},
-	"hudson:files:stream-close": { payload: NonEmptyIdSchema, response: VoidResponseSchema },
-	"hudson:files:stream-abort": { payload: NonEmptyIdSchema, response: VoidResponseSchema },
-
-	"hudson:app:info": { payload: OptionalPayloadSchema, response: UnknownRecordSchema },
-	"hudson:app:local-author": {
-		payload: OptionalPayloadSchema,
-		response: Schema.NullOr(UnknownRecordSchema),
-	},
-	"hudson:power:awake": { payload: Schema.Boolean, response: VoidResponseSchema },
-	"hudson:theme:set": { payload: ThemeModePayloadSchema, response: VoidResponseSchema },
-
-	"hudson:auth:listen": { payload: OptionalPayloadSchema, response: UnknownRecordSchema },
-	"hudson:auth:close": { payload: OptionalPayloadSchema, response: VoidResponseSchema },
-	"hudson:auth:external": { payload: NonEmptyIdSchema, response: VoidResponseSchema },
-	"hudson:auth:subscribe": { payload: OptionalPayloadSchema, response: VoidResponseSchema },
-
-	"hudson:window:state": { payload: OptionalPayloadSchema, response: UnknownRecordSchema },
-	"hudson:window:sidebar": { payload: Schema.Boolean, response: VoidResponseSchema },
-	"hudson:window:commands": {
-		payload: Schema.Union([Schema.Array(UnknownRecordSchema), UnknownRecordSchema]),
-		response: VoidResponseSchema,
-	},
-	"hudson:window:open": { payload: NonEmptyIdSchema, response: VoidResponseSchema },
-	"hudson:window:quit-preferences": {
-		payload: QuitPreferencesPayloadSchema,
-		response: VoidResponseSchema,
-	},
-	"hudson:window:zoom": { payload: WindowZoomPayloadSchema, response: VoidResponseSchema },
-	"hudson:whiteboard:request": { payload: WhiteboardRequest, response: WhiteboardResponse },
+	),
+	"hudson:files:stream-write": ep(FilesStreamWritePayloadSchema, VoidResponseSchema),
+	"hudson:files:stream-close": ep(NonEmptyIdSchema, VoidResponseSchema),
+	"hudson:files:stream-abort": ep(NonEmptyIdSchema, VoidResponseSchema),
+	"hudson:app:info": ep(OptionalPayloadSchema, UnknownRecordSchema),
+	"hudson:app:local-author": ep(OptionalPayloadSchema, Schema.NullOr(UnknownRecordSchema)),
+	"hudson:power:awake": ep(Schema.Boolean, VoidResponseSchema),
+	"hudson:theme:set": ep(ThemeModePayloadSchema, VoidResponseSchema),
+	"hudson:auth:listen": ep(OptionalPayloadSchema, UnknownRecordSchema),
+	"hudson:auth:close": ep(OptionalPayloadSchema, VoidResponseSchema),
+	"hudson:auth:external": ep(NonEmptyIdSchema, VoidResponseSchema),
+	"hudson:auth:subscribe": ep(OptionalPayloadSchema, VoidResponseSchema),
+	"hudson:window:state": ep(OptionalPayloadSchema, UnknownRecordSchema),
+	"hudson:window:sidebar": ep(Schema.Boolean, VoidResponseSchema),
+	"hudson:window:commands": ep(
+		Schema.Union([Schema.Array(UnknownRecordSchema), UnknownRecordSchema]),
+		VoidResponseSchema,
+	),
+	"hudson:window:open": ep(NonEmptyIdSchema, VoidResponseSchema),
+	"hudson:window:quit-preferences": ep(QuitPreferencesPayloadSchema, VoidResponseSchema),
+	"hudson:window:zoom": ep(WindowZoomPayloadSchema, VoidResponseSchema),
+	"hudson:whiteboard:request": ep(WhiteboardRequest, WhiteboardResponse),
 };
 
 const EVENT_CHANNEL_SCHEMAS: Readonly<Record<DesktopIpcEventChannel, AnyIpcSchema>> = {
@@ -504,48 +415,33 @@ export function validateSenderFrame(
 		);
 	}
 	const parsed = parseTrustedUrl(frame.url);
-	if (parsed === null) {
+	if (parsed === null || parsed.protocol === `${ARTIFACT_SCHEME}:`) {
 		return Effect.fail(
-			makePlatformError("permission_denied", "Invalid or credentialed IPC sender URL.", {
+			makePlatformError("permission_denied", "Invalid or restricted IPC sender URL.", {
 				...(channelSpec !== undefined ? { channel: channelSpec.channel } : {}),
 				detail: frame.url,
 			}),
 		);
 	}
 
+	const okFrame = (origin: string) =>
+		Effect.succeed({
+			origin,
+			protocol: parsed.protocol,
+			isMainFrame: true,
+			windowId: frame.windowId,
+		});
 	if (channelSpec?.specialPreload === true) {
 		const passkeyAllowed =
 			policy.passkeyOrigin !== undefined &&
 			frame.isPasskeyRegistrationFrame === true &&
 			originMatches(parsed, policy.passkeyOrigin);
-		if (passkeyAllowed) {
-			return Effect.succeed({
-				origin: `${parsed.protocol}//${parsed.host}`,
-				protocol: parsed.protocol,
-				isMainFrame: true,
-				windowId: frame.windowId,
-			});
-		}
+		if (passkeyAllowed) return okFrame(`${parsed.protocol}//${parsed.host}`);
 	}
-
-	if (parsed.protocol === "file:" && policy.allowFileProtocol === true) {
-		return Effect.succeed({
-			origin: "file://",
-			protocol: parsed.protocol,
-			isMainFrame: true,
-			windowId: frame.windowId,
-		});
-	}
-
+	if (parsed.protocol === "file:" && policy.allowFileProtocol === true) return okFrame("file://");
 	const allowedOrigins = [policy.appOrigin, ...(policy.allowedOrigins ?? [])];
-	if (allowedOrigins.some((allowed) => originMatches(parsed, allowed))) {
-		return Effect.succeed({
-			origin: `${parsed.protocol}//${parsed.host}`,
-			protocol: parsed.protocol,
-			isMainFrame: true,
-			windowId: frame.windowId,
-		});
-	}
+	if (allowedOrigins.some((allowed) => originMatches(parsed, allowed)))
+		return okFrame(`${parsed.protocol}//${parsed.host}`);
 
 	return Effect.fail(
 		makePlatformError(
@@ -624,6 +520,26 @@ function decodeWithSchema(
 	);
 }
 
+function buildProvisionalDebugSpec(nowMs: number, defaultWorkspace?: string) {
+	const d = new Date(nowMs);
+	const hh = String(d.getHours()).padStart(2, "0");
+	const mm = String(d.getMinutes()).padStart(2, "0");
+	const cwd =
+		defaultWorkspace && defaultWorkspace.trim().length > 0 ? defaultWorkspace.trim() : "~";
+	return {
+		commandId: "thread.debug" as const,
+		shortcut: "CmdOrCtrl+Shift+D" as const,
+		threadId: `debug-${nowMs}`,
+		title: `Debug ${hh}:${mm}`,
+		hostId: "" as const,
+		cwd,
+		warp: null,
+		setup: undefined,
+		provisional: true as const,
+		opensAtOnce: true as const,
+	};
+}
+
 interface DefaultDesktopIpcHandlersOptions {
 	readonly version?: string;
 	readonly channel?: "stable" | "beta" | "nightly";
@@ -641,8 +557,17 @@ interface DefaultDesktopIpcHandlersOptions {
 	}) => Effect.Effect<void, PlatformError>;
 	readonly onConnectorNetwork?: (payload: unknown) => Effect.Effect<void, PlatformError>;
 	readonly onWindowOpen?: (route: string) => Effect.Effect<void, PlatformError>;
+	readonly onDebugThread?: (
+		spec: ReturnType<typeof buildProvisionalDebugSpec>,
+	) => Effect.Effect<void, PlatformError>;
+	readonly defaultWorkspace?: string;
 	readonly onWindowCommands?: (commands: unknown) => Effect.Effect<void, PlatformError>;
 	readonly onWindowZoom?: (payload: unknown) => Effect.Effect<void, PlatformError>;
+	readonly artifactProtocol?: ArtifactProtocolService | undefined;
+	readonly browserDriver?: BrowserNativeViewDriver | undefined;
+	readonly onAttachArtifact?:
+		| ((artifact: AttachedArtifactWorldPayload) => Promise<void> | void)
+		| undefined;
 	readonly overrides?: Partial<Record<DesktopIpcInvokeChannel, DesktopIpcHandler>>;
 }
 
@@ -674,6 +599,31 @@ export function createDefaultDesktopIpcHandlers(
 		handler: DesktopIpcHandler | undefined,
 	): Partial<Record<K, DesktopIpcHandler>> =>
 		handler === undefined ? {} : ({ [channel]: handler } as Partial<Record<K, DesktopIpcHandler>>);
+	const handleWindowOpen: DesktopIpcHandler | undefined =
+		options?.onWindowOpen || options?.onDebugThread
+			? (payload) =>
+					Effect.gen(function* () {
+						const route = payload as string;
+						if (route === "/new?debug=1" || route === "thread.debug") {
+							const nowMs = yield* Clock.currentTimeMillis;
+							const spec = buildProvisionalDebugSpec(nowMs, options?.defaultWorkspace);
+							if (options?.onDebugThread) yield* options.onDebugThread(spec);
+							else if (options?.onWindowOpen) yield* options.onWindowOpen("/new?debug=1");
+							return undefined;
+						}
+						if (options?.onWindowOpen) yield* options.onWindowOpen(route);
+						return undefined;
+					})
+			: undefined;
+	const previewOps =
+		options?.browserDriver || options?.artifactProtocol || options?.onAttachArtifact
+			? bindDesktopPreviewIpcHandlers({
+					browserDriver: options?.browserDriver,
+					buildWorldSource: buildIsolatedPreviewWorldSource,
+					onAttachArtifact: options?.onAttachArtifact,
+					onDisposeSession: options?.artifactProtocol?.disposeSession,
+				})
+			: {};
 	return {
 		"hudson:app:info": () =>
 			Effect.succeed({
@@ -741,11 +691,7 @@ export function createDefaultDesktopIpcHandlers(
 			options?.onWindowCommands &&
 				((payload) => options.onWindowCommands?.(payload) ?? Effect.void),
 		),
-		...bound(
-			"hudson:window:open",
-			options?.onWindowOpen &&
-				((payload) => options.onWindowOpen?.(payload as string) ?? Effect.void),
-		),
+		...bound("hudson:window:open", handleWindowOpen),
 		...bound(
 			"hudson:window:quit-preferences",
 			options?.onQuitPreferencesChange &&
@@ -761,6 +707,7 @@ export function createDefaultDesktopIpcHandlers(
 			"hudson:window:zoom",
 			options?.onWindowZoom && ((payload) => options.onWindowZoom?.(payload) ?? Effect.void),
 		),
+		...previewOps,
 		...options?.overrides,
 	};
 }
@@ -796,7 +743,7 @@ export function createDesktopIpcRouter(
 				const spec = yield* validateDesktopIpcChannel(channel, "invoke");
 				const validatedSender = yield* validateSenderFrame(senderFrame, options.senderPolicy, spec);
 
-				if (options.os === "windows" && !spec.windowsSupported) {
+				if (options.os === "windows" && !spec.windowsSupported)
 					return yield* Effect.fail(
 						makePlatformError(
 							"unsupported",
@@ -804,8 +751,7 @@ export function createDesktopIpcRouter(
 							{ channel: spec.channel },
 						),
 					);
-				}
-				if (spec.requiresService && !options.serviceAvailable) {
+				if (spec.requiresService && !options.serviceAvailable)
 					return yield* Effect.fail(
 						makePlatformError(
 							"unavailable",
@@ -813,10 +759,8 @@ export function createDesktopIpcRouter(
 							{ channel: spec.channel },
 						),
 					);
-				}
-
 				const entry = REGISTRY_BY_CHANNEL.get(spec.channel);
-				if (entry === undefined || entry.responseSchema === undefined) {
+				if (entry === undefined || entry.responseSchema === undefined)
 					return yield* Effect.fail(
 						makePlatformError(
 							"invalid_channel",
@@ -824,17 +768,14 @@ export function createDesktopIpcRouter(
 							{ channel: spec.channel },
 						),
 					);
-				}
-
 				const decodedPayload = yield* decodeWithSchema(
 					entry.payloadSchema,
 					rawPayload,
 					spec.channel,
 					"payload",
 				);
-
 				const handler = handlers.get(spec.channel as DesktopIpcInvokeChannel);
-				if (handler === undefined) {
+				if (handler === undefined)
 					return yield* Effect.fail(
 						makePlatformError(
 							"unavailable",
@@ -842,16 +783,13 @@ export function createDesktopIpcRouter(
 							{ channel: spec.channel },
 						),
 					);
-				}
-
 				const rawResult = yield* handler(decodedPayload, validatedSender);
-				const decodedResult = yield* decodeWithSchema(
+				return (yield* decodeWithSchema(
 					entry.responseSchema,
 					rawResult,
 					spec.channel,
 					"response",
-				);
-				return decodedResult as TResult;
+				)) as TResult;
 			});
 
 		const emitEvent = (
@@ -862,7 +800,7 @@ export function createDesktopIpcRouter(
 			Effect.gen(function* () {
 				const spec = yield* validateDesktopIpcChannel(channel, "event");
 				const entry = REGISTRY_BY_CHANNEL.get(spec.channel);
-				if (entry === undefined) {
+				if (entry === undefined)
 					return yield* Effect.fail(
 						makePlatformError(
 							"invalid_channel",
@@ -870,7 +808,6 @@ export function createDesktopIpcRouter(
 							{ channel: spec.channel },
 						),
 					);
-				}
 				const decodedPayload = yield* decodeWithSchema(
 					entry.payloadSchema,
 					rawPayload,
@@ -884,9 +821,8 @@ export function createDesktopIpcRouter(
 					receivedAtMs,
 				};
 				yield* PubSub.publish(eventsPubSub, message);
-				if (options.onEventEmitted !== undefined) {
+				if (options.onEventEmitted !== undefined)
 					yield* options.onEventEmitted(message, targetWindowId);
-				}
 				return message;
 			});
 

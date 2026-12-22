@@ -1,5 +1,5 @@
 ## tool_search [function]
-Find tools by keyword, "+required" or "select:a,b". Continue with next_offset.
+Find tools by query, "+req" or "select:a,b"; next_offset pages.
 {
   "type": "object",
   "properties": {

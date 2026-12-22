@@ -2,7 +2,14 @@ import { type SspResult, sspMethodTable } from "@hudson/protocol/ssp";
 import * as Schema from "effect/Schema";
 import { Refused } from "../inbox/refused.ts";
 import type { HudsonAppController } from "../shell/types.ts";
-import { agentChoices, type Choice, choiceKey, HUDSON, NO_FILTERS } from "./choices.ts";
+import {
+	agentChoices,
+	type Choice,
+	choiceKey,
+	HUDSON,
+	NO_FILTERS,
+	pickerSections,
+} from "./choices.ts";
 import type { PickerData } from "./model.ts";
 
 type Agents = SspResult<"agents.list">;
@@ -64,8 +71,14 @@ export function attachAgentPicker(host: {
 		win.requestAnimationFrame(() => picker()?.querySelector<HTMLElement>(selector)?.focus());
 	};
 
-	const pressFirst = () =>
-		picker()?.querySelector<HTMLElement>('[data-first="true"] [data-slot="agent-choice"]')?.click();
+	const pressFirst = () => {
+		const data = view();
+		if (data === null || data.query.trim() === "") return;
+		const usable = pickerSections(data)
+			.flatMap((section) => section.choices)
+			.find((choice) => choice.trouble === "");
+		if (usable) void handle({ name: "choose", value: usable.key });
+	};
 
 	const placeBy = (element: HTMLElement | null): PickerData["place"] => {
 		const box = element?.getBoundingClientRect();

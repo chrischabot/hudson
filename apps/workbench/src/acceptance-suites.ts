@@ -1065,7 +1065,7 @@ export async function runAcceptanceSuite4ElementsViewersShell(
 			width: 520,
 			height: 320,
 		});
-		await Promise.resolve();
+		mounted.refresh();
 		const inlineSlot = shellViewerHost?.get(mcpCtrl.viewerId);
 		const inlinePlacedInShellHost =
 			shellViewerHost !== undefined &&
@@ -1079,7 +1079,7 @@ export async function runAcceptanceSuite4ElementsViewersShell(
 			width: 440,
 			height: 600,
 		});
-		await Promise.resolve();
+		mounted.refresh();
 		const dockSlot = shellViewerHost?.get(mcpCtrl.viewerId);
 		const dockedInShellHost =
 			dockSlot !== undefined &&
@@ -1087,7 +1087,7 @@ export async function runAcceptanceSuite4ElementsViewersShell(
 			mcpCtrl.iframe === originalIframe;
 
 		await Effect.runPromise(mounted.controller.openSettings("general", "sidebar-settings-trigger"));
-		await Promise.resolve();
+		mounted.refresh();
 		const shellElDuringSettings = options.container.querySelector('[data-slot="hudson-app-shell"]');
 		const settingsModalOpened =
 			shellElDuringSettings?.getAttribute("data-settings-open") === "true";
@@ -1097,7 +1097,7 @@ export async function runAcceptanceSuite4ElementsViewersShell(
 			mcpCtrl.getStats().disposeCount === 0;
 
 		await Effect.runPromise(mounted.controller.closeSettings(() => true));
-		await Promise.resolve();
+		mounted.refresh();
 		const settingsModalClosed =
 			options.container
 				.querySelector('[data-slot="hudson-app-shell"]')
@@ -1108,7 +1108,7 @@ export async function runAcceptanceSuite4ElementsViewersShell(
 		const mcpStatsBeforeClose = mcpCtrl.getStats();
 
 		const closedInShell = mounted.controller.closeViewer(mcpCtrl.viewerId);
-		await Promise.resolve();
+		mounted.refresh();
 		const removedFromShellAfterClose =
 			closedInShell &&
 			mounted.controller.getState().connectedViewers.every((v) => v.id !== mcpCtrl.viewerId) &&

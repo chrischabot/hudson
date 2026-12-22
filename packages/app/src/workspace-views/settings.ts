@@ -1,4 +1,6 @@
+import * as Component from "@effect/ui/Component";
 import type * as Html from "@effect/ui/html/Html";
+import * as Mount from "@effect/ui/Mount";
 import type * as View from "@effect/ui/View";
 import {
 	Banner,
@@ -12,25 +14,51 @@ import {
 	Switch,
 } from "@hudson/ui";
 import {
+	DEBUG_THREAD_KEYBINDING,
 	DEFAULT_KEYBINDINGS,
 	type KeyPlatform,
 	SETTINGS_SCREEN_REGISTRY,
-	type SettingsProbeKind,
 	type SettingsScreenId,
 } from "@hudson/ui-logic";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import { renderB1Placeholder } from "./placeholder.ts";
 import { resolveSettingsScreenId } from "./routes.ts";
 import {
 	type HostScreensView,
+	PROBE_LABELS,
 	SETTINGS_TEXT_SIZES,
 	type SettingsViewData,
 	type WorkspaceViewCallbacks,
 } from "./types.ts";
 
-export const PROBE_LABELS: Readonly<Record<SettingsProbeKind, string>> = {
-	ReadFacts: "Show version",
-	ToolServerProbe: "Test tool servers",
-};
+export { PROBE_LABELS };
+
+const SETTINGS_DOM_SEARCH_MARK_LIMIT = 300;
+
+const CALM_SETTINGS_PAGES = [
+	{
+		id: "general",
+		title: "General",
+		group: "Preferences",
+		screens: ["general", "projects", "usage"],
+	},
+	{ id: "appearance", title: "Appearance", group: "Preferences", screens: ["appearance"] },
+	{ id: "agent", title: "Agent", group: "Workspace", screens: ["preauthorisations", "tools"] },
+	{ id: "providers", title: "Providers", group: "Workspace", screens: ["models", "payments"] },
+	{ id: "hosts", title: "Hosts", group: "This computer", screens: ["browser"] },
+	{ id: "phones", title: "Phones", group: "This computer", screens: ["notifications"] },
+	{ id: "sharing", title: "Sharing", group: "Workspace", screens: ["channels"] },
+	{
+		id: "privacy",
+		title: "Privacy",
+		group: "Preferences",
+		screens: ["privacy", "account", "storage"],
+	},
+	{ id: "keyboard", title: "Keyboard", group: "Preferences", screens: ["keyboard"] },
+	{ id: "about", title: "About", group: "This computer", screens: ["advanced"] },
+] as const;
 
 const SETTINGS_SEARCH_FIELDS: Readonly<Record<SettingsScreenId, readonly string[]>> = {
 	general: ["Follow-up messages", "Steer the current run", "Queue after the current run"],
@@ -43,7 +71,7 @@ const SETTINGS_SEARCH_FIELDS: Readonly<Record<SettingsScreenId, readonly string[
 		"Quiet from",
 		"Quiet until",
 	],
-	keyboard: ["Keyboard shortcuts", "Find a shortcut"],
+	keyboard: ["Keyboard shortcuts", "Find a shortcut", "New local debug thread"],
 	payments: ["Payment order", "Payment methods", "Virtual card", "Saved browser card"],
 	usage: ["Model use", "Tokens"],
 	projects: ["Open project"],
@@ -75,7 +103,60 @@ const SETTINGS_SEARCH_FIELDS: Readonly<Record<SettingsScreenId, readonly string[
 		"Crash reports",
 		"Version",
 	],
+	privacy: [
+		"Anonymous usage counts",
+		"Crash reports",
+		"Telemetry server",
+		"Secret redaction",
+		"Delete local history",
+		"Erase everything",
+	],
 };
+
+function applySettingsCssHighlights(root: Element | null, query: string): number {
+	const clean = query.trim().toLowerCase();
+	const cssGlobal = (
+		globalThis as { readonly CSS?: { readonly highlights?: Map<string, unknown> } }
+	).CSS;
+	if (!root || !cssGlobal?.highlights) return 0;
+	cssGlobal.highlights.delete("settings-search");
+	if (!clean) return 0;
+	const doc = root.ownerDocument;
+	const HighlightCtor = (globalThis as { readonly Highlight?: new (...ranges: Range[]) => unknown })
+		.Highlight;
+	if (!HighlightCtor || !doc?.createTreeWalker) return 0;
+	const walker = doc.createTreeWalker(root, 4);
+	const ranges: Range[] = [];
+	while (ranges.length < SETTINGS_DOM_SEARCH_MARK_LIMIT) {
+		const node = walker.nextNode();
+		if (!node) break;
+		const text = node.textContent ?? "";
+		const idx = text.toLowerCase().indexOf(clean);
+		if (idx < 0) continue;
+		const range = doc.createRange();
+		range.setStart(node, idx);
+		range.setEnd(node, idx + clean.length);
+		ranges.push(range);
+	}
+	if (ranges.length > 0) {
+		cssGlobal.highlights.set("settings-search", new HighlightCtor(...ranges));
+	}
+	return ranges.length;
+}
+
+const SettingsSearchHighlightMount = Mount.make(
+	"HudsonSettingsSearchHighlight",
+	{ args: { q: Schema.String } },
+	(node: HTMLElement, args, changes) =>
+		Effect.acquireUseRelease(
+			Effect.sync(() => applySettingsCssHighlights(node, args.q)),
+			() =>
+				Stream.runForEach(changes, (next) =>
+					Effect.sync(() => applySettingsCssHighlights(node, next.q)),
+				),
+			() => Effect.sync(() => applySettingsCssHighlights(node, "")),
+		).pipe(Effect.as(Component.noop)),
+);
 
 const MAC_KEYS: Readonly<Record<string, string>> = {
 	Mod: "⌘",
@@ -110,7 +191,16 @@ export function SettingsScreenView<Msg>(
 	const groups = [
 		[
 			"Preferences",
-			["general", "appearance", "account", "notifications", "keyboard", "payments", "usage"],
+			[
+				"general",
+				"appearance",
+				"privacy",
+				"account",
+				"notifications",
+				"keyboard",
+				"payments",
+				"usage",
+			],
 		],
 		["Workspace", ["projects", "channels", "models", "tools", "preauthorisations"]],
 		["This computer", ["browser", "storage", "advanced"]],
@@ -118,6 +208,7 @@ export function SettingsScreenView<Msg>(
 	const icons: Record<SettingsScreenId, IconName> = {
 		general: "settings",
 		appearance: "panel-right",
+		privacy: "shield",
 		account: "lock",
 		notifications: "bell",
 		keyboard: "terminal",
@@ -132,6 +223,10 @@ export function SettingsScreenView<Msg>(
 		storage: "host",
 		advanced: "settings",
 	};
+	const titleFor = (id: SettingsScreenId) => SETTINGS_SCREEN_REGISTRY[id].title;
+	const pageTitleFor = (id: SettingsScreenId) =>
+		CALM_SETTINGS_PAGES.find((p) => (p.screens as readonly string[]).includes(id))?.title ??
+		titleFor(id);
 	const onFieldChange = options.callbacks.onSettingsFieldChange;
 	const onSave = options.callbacks.onSettingsSave;
 	const fieldTextHandler = (field: string): ((value: string) => Msg) | undefined =>
@@ -147,13 +242,17 @@ export function SettingsScreenView<Msg>(
 			label,
 			ids: ids.filter(
 				(id) =>
-					SETTINGS_SCREEN_REGISTRY[id].title.toLocaleLowerCase().includes(query) ||
+					titleFor(id).toLocaleLowerCase().includes(query) ||
 					SETTINGS_SEARCH_FIELDS[id].some((field) => field.toLocaleLowerCase().includes(query)),
 			),
 		}))
 		.filter((group) => group.ids.length > 0);
 	const nav = h.nav
-		.attrs({ "data-slot": "settings-nav", "aria-label": "Settings sections" })
+		.attrs({
+			"data-slot": "settings-nav",
+			"aria-label": "Settings sections",
+			"data-calm-page-count": String(CALM_SETTINGS_PAGES.length),
+		})
 		.children(
 			Input(h, {
 				type: "search",
@@ -173,9 +272,9 @@ export function SettingsScreenView<Msg>(
 							icon: icons[id],
 							onPress: options.callbacks.onOpenSettings(id),
 							children:
-								query && !SETTINGS_SCREEN_REGISTRY[id].title.toLocaleLowerCase().includes(query)
-									? `${SETTINGS_SCREEN_REGISTRY[id].title} · ${SETTINGS_SEARCH_FIELDS[id].find((field) => field.toLocaleLowerCase().includes(query))}`
-									: SETTINGS_SCREEN_REGISTRY[id].title,
+								query && !titleFor(id).toLocaleLowerCase().includes(query)
+									? `${pageTitleFor(id)} › ${titleFor(id)} · ${SETTINGS_SEARCH_FIELDS[id].find((field) => field.toLocaleLowerCase().includes(query))}`
+									: titleFor(id),
 						}).attrs({
 							"data-settings-screen-link": id,
 							...(id === options.screenId ? { "aria-current": "page" } : {}),
@@ -194,7 +293,7 @@ export function SettingsScreenView<Msg>(
 				ids.map((id) =>
 					h.option
 						.attrs({ value: id, ...(id === options.screenId ? { selected: "" } : {}) })
-						.children(SETTINGS_SCREEN_REGISTRY[id].title),
+						.children(titleFor(id)),
 				),
 			),
 		);
@@ -297,14 +396,52 @@ export function SettingsScreenView<Msg>(
 			footer,
 		});
 
-	const renderBody = (): View.Content<Msg, never> => {
-		if (!options.hydrated) {
-			return renderB1Placeholder(h, "settings", options.screenId);
-		}
-		const target = { kind: "settings", screenId: options.screenId } as const;
+	const renderScreenById = (screenKey: SettingsScreenId): View.Content<Msg, never> => {
+		const target = { kind: "settings", screenId: screenKey } as const;
 		if (options.hostScreensRenderer?.replaces(target))
 			return options.hostScreensRenderer.render(h, target, options.settings.live);
-		switch (options.screenId) {
+		switch (screenKey) {
+			case "privacy": {
+				const usage = options.settings.productUsage === true;
+				const crashes = options.settings.productCrashes === true;
+				const onTelemetry = options.callbacks.onProductTelemetryChange;
+				return h.div.attr("data-slot", "privacy-settings").children(
+					settingCard(
+						[
+							...(onTelemetry !== undefined
+								? [
+										Switch(h, {
+											checked: usage,
+											label: "Share anonymous usage counts",
+											description:
+												"Daily active install, version, and platform counts only. Off by default.",
+											onToggle: (next) => onTelemetry(next, crashes),
+										}),
+										Switch(h, {
+											checked: crashes,
+											label: "Send crash reports",
+											description:
+												"Stack positions from Hudson code only — never paths, prompts, or files.",
+											onToggle: (next) => onTelemetry(usage, next),
+										}),
+									]
+								: []),
+							h.div
+								.attr("data-slot", "privacy-audit-summary")
+								.children(
+									h.p.children(
+										"Secret redaction: active before command logs or traces leave memory.",
+									),
+									h.p.children(
+										"Outbound telemetry server: disabled until explicitly configured on host.",
+									),
+								),
+						],
+						renderSaveButton("Save changes"),
+						"Control telemetry, secret redaction, and local data erasure.",
+					),
+				);
+			}
 			case "general":
 				return settingCard(
 					[
@@ -386,7 +523,7 @@ export function SettingsScreenView<Msg>(
 					platform: "other",
 					surface: "desktop",
 				};
-				const bindings = DEFAULT_KEYBINDINGS.flatMap((entry) => {
+				const bindings = [...DEFAULT_KEYBINDINGS, DEBUG_THREAD_KEYBINDING].flatMap((entry) => {
 					const spec = surface === "web" && entry.web !== undefined ? entry.web : entry.desktop;
 					return spec === false
 						? []
@@ -463,10 +600,47 @@ export function SettingsScreenView<Msg>(
 			default:
 				return Empty(h, {
 					icon: "host",
-					title: `${descriptor.title} settings live on your host`,
+					title: `${titleFor(screenKey)} settings live on your host`,
 					description: "Open Hudson from your host's room link to read and change these settings.",
 				}).attr("data-slot", "settings-host-required");
 		}
+	};
+
+	const renderBody = (): View.Content<Msg, never> => {
+		if (!options.hydrated) {
+			return renderB1Placeholder(h, "settings", options.screenId);
+		}
+		if (query.length > 0) {
+			const allScreens: SettingsScreenId[] = [...groups.flatMap(([, ids]) => ids)];
+			return h.div
+				.attrs({ "data-slot": "settings-live-dom-search", "data-search-query": query })
+				.onMount(SettingsSearchHighlightMount({ q: query }))
+				.children(
+					allScreens.map((id) => {
+						const matches =
+							titleFor(id).toLocaleLowerCase().includes(query) ||
+							SETTINGS_SEARCH_FIELDS[id].some((field) => field.toLocaleLowerCase().includes(query));
+						return h.section
+							.key(`search-${id}`)
+							.attrs({
+								"data-settings-search-section": id,
+								"data-search-hidden": matches ? "false" : "true",
+								...(matches ? {} : { hidden: "" }),
+							})
+							.children(
+								matches
+									? [
+											h.p
+												.attr("data-slot", "settings-search-breadcrumb")
+												.children(`${pageTitleFor(id)} › ${titleFor(id)}`),
+											renderScreenById(id),
+										]
+									: null,
+							);
+					}),
+				);
+		}
+		return renderScreenById(options.screenId);
 	};
 
 	return h.section

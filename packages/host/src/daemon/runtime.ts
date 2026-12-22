@@ -1,6 +1,5 @@
 import { statfsSync } from "node:fs";
 import { base64UrlEncode, randomBytes } from "@hudson/protocol/crypto";
-import { IdentityFactory, IdentityFactoryLive } from "@hudson/shared/identity";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -72,6 +71,7 @@ import type {
 import { startDaemonEdgeUplink } from "./uplink.ts";
 import { makeHostVoiceTranscriber } from "./voice.ts";
 import { makeDaemonWakes } from "./wakes.ts";
+import { resolveDaemonWave2Services } from "./wave2-services.ts";
 
 export function startDaemonRuntime(
 	options: DaemonRuntimeOptions,
@@ -162,16 +162,20 @@ export function startDaemonRuntime(
 			identity,
 			late,
 		});
-		const providedIdentityFactory = yield* Effect.serviceOption(IdentityFactory);
-		const identityFactory = Option.isSome(providedIdentityFactory)
-			? providedIdentityFactory.value
-			: yield* Effect.gen(function* () {
-					return yield* IdentityFactory;
-				}).pipe(Effect.provide(IdentityFactoryLive));
 		const wakes = yield* makeDaemonWakes();
+		const deliveries = makeDeliveryLedger(store, { onPending: wakes.delivery.trigger });
+		const w2 = yield* resolveDaemonWave2Services({
+			homeDir: layout.home,
+			exportsDir: layout.exportsDir,
+			identity,
+			store,
+			deliveries,
+			publisher,
+			wakes,
+		});
+		const { identityFactory, attentionFirewall } = w2;
 
 		const blobs = makeLocalBlobStore(layout.blobsDir);
-		const deliveries = makeDeliveryLedger(store, { onPending: wakes.delivery.trigger });
 		const orchestration = makeOrchestrationBridge(store, deliveries, wakes.delivery.trigger);
 		yield* orchestration.reconcileSpawns();
 		const scheduler = makeHostScheduler(store, { onWake: wakes.scheduler.trigger });
@@ -208,6 +212,7 @@ export function startDaemonRuntime(
 			identity,
 			scheduler,
 			version,
+			onHistoryForget: (scope) => w2.dreamCoordinator.notifyForget(scope).pipe(Effect.asVoid),
 			account: () =>
 				late.edgeUplink && options.edgeUplink
 					? {
@@ -356,6 +361,7 @@ export function startDaemonRuntime(
 			store,
 			deliveries,
 			channelsBridge,
+			attentionFirewall,
 			decide: inference.decide,
 			...(options.channels ? { options: options.channels } : {}),
 			...(transcribeHostVoice ? { transcribeVoice: transcribeHostVoice } : {}),
@@ -481,6 +487,8 @@ export function startDaemonRuntime(
 			deliveries,
 			publisher,
 			runners,
+			gatewayOutageMonitor: w2.gatewayOutageMonitor,
+			powerInhibitor: w2.powerInhibitor,
 			options,
 			wakes,
 		});
@@ -589,7 +597,9 @@ export function startDaemonRuntime(
 			studio,
 			shared,
 			identityFactory,
+			attentionFirewall,
 			terminals: terminalRegistry.handlers,
+			forkOfferStore: w2.forkOfferStore,
 			...(hostSpeechTranscriber !== undefined ? { speechTranscriber: hostSpeechTranscriber } : {}),
 		});
 		const dispatchSspCall: LocalSspCallHandler = (req) =>
@@ -630,14 +640,7 @@ export function startDaemonRuntime(
 				);
 		late.dispatchSspCall = dispatchSspCall;
 
-		const {
-			daemonServer,
-			ownerServer,
-			carrierSockets,
-			peerEdgeSession,
-			nativeCarriers,
-			sspWebSocket,
-		} = yield* startDaemonTransports({
+		const transports = yield* startDaemonTransports({
 			layout,
 			identity,
 			daemonAuthToken,
@@ -649,6 +652,10 @@ export function startDaemonRuntime(
 			listeners,
 			options,
 			late,
+			teamSharing: w2.teamSharing,
+			store,
+			deliveries,
+			triggerDeliveryWake: wakes.delivery.trigger,
 		});
 
 		yield* runBootRecovery(recovery, store);
@@ -661,8 +668,8 @@ export function startDaemonRuntime(
 			daemonAuthToken,
 			ownerAuthToken,
 			version,
-			sspWebSocket,
-			nativeCarriers,
+			sspWebSocket: transports.sspWebSocket,
+			nativeCarriers: transports.nativeCarriers,
 			calls,
 			control,
 			watchdog,
@@ -690,6 +697,10 @@ export function startDaemonRuntime(
 			runSchedulerTickOnce,
 			rooms,
 			wakes,
+			layout,
+			deliveries,
+			inference,
+			...w2.handleFields,
 		});
 
 		yield* startDaemonEdgeUplink({
@@ -703,14 +714,15 @@ export function startDaemonRuntime(
 			inference,
 			missions,
 			calls,
-			carrierSockets,
-			peerEdgeSession,
+			carrierSockets: transports.carrierSockets,
+			peerEdgeSession: transports.peerEdgeSession,
 			rooms,
 			wakes,
 			late,
 			localRequest,
 			policy,
 			providerKeys: environment.sandboxes.keys,
+			prPoller: w2.prPoller,
 		});
 
 		const shutdown = makeDaemonShutdown({
@@ -757,9 +769,9 @@ export function startDaemonRuntime(
 			rpMethods: rpDispatcher.methods,
 			listeners,
 			watchdog,
-			daemonServer,
-			ownerServer,
-			lanAddresses: nativeCarriers?.lanAddresses ?? [],
+			daemonServer: transports.daemonServer,
+			ownerServer: transports.ownerServer,
+			lanAddresses: transports.nativeCarriers?.lanAddresses ?? [],
 			...(late.edgeUplink !== undefined ? { uplink: late.edgeUplink } : {}),
 			channelBindingIds: late.resolvedBindingIds,
 			inference,
@@ -767,14 +779,18 @@ export function startDaemonRuntime(
 			dispatchPendingDeliveriesOnce,
 			runSchedulerTickOnce,
 			wakeTimers: () => {
-				wakes.delivery.trigger();
-				wakes.outbox.trigger();
-				wakes.move.trigger();
 				missions.markHomeDirty();
-				wakes.mission.trigger();
-				wakes.calendar.trigger();
-				wakes.sourceRenewal.trigger();
+				for (const w of [
+					wakes.delivery,
+					wakes.outbox,
+					wakes.move,
+					wakes.mission,
+					wakes.calendar,
+					wakes.sourceRenewal,
+				])
+					w.trigger();
 			},
+			...w2.handleFields,
 			shutdown,
 		};
 	});

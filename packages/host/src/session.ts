@@ -29,7 +29,6 @@ import {
 	type SspCompressionCodec,
 	SspHeader,
 	SspHello,
-	type SspHelloAck,
 	type SspKnownFeature,
 	type SspSnapMode,
 	type SspSubscriptionCursor,
@@ -119,30 +118,108 @@ function concatFrameParts(
 	return out;
 }
 
-export interface PeerUidInspector {
-	readonly inspectPeerUid: (fd: number | undefined) => number | null;
+interface PeerCredentials {
+	readonly uid: number;
+	readonly pid: number | null;
 }
 
-let cachedNativePeerInspector: PeerUidInspector | undefined;
+export interface PeerUidInspector {
+	readonly inspectPeerUid: (fd: number | undefined) => number | null;
+	readonly inspectPeerCredentials?: (fd: number | undefined) => PeerCredentials | null;
+}
+
+function readProc(pid: number, file: string): string | null {
+	try {
+		return readFileSync(`/proc/${pid}/${file}`, "utf8");
+	} catch {
+		return null;
+	}
+}
+
+export function verifyLocalPeerPid(
+	pid: number | null,
+	readParentPid?: (pid: number) => number | null,
+): boolean {
+	if (pid === null) return process.platform !== "darwin" && process.platform !== "linux";
+	if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+	const seen = new Set<number>();
+	for (let hop = 0, current = pid; hop <= 128; hop++) {
+		if (seen.has(current)) return false;
+		seen.add(current);
+		if (process.platform === "linux") {
+			const cgroup = readProc(current, "cgroup");
+			if (cgroup !== null && /(?:hudson-tool-|river-pilot-tool-)/u.test(cgroup)) return false;
+			if (
+				readProc(current, "environ")
+					?.split("\0")
+					.some((e) => e === "HUDSON_TOOL_PARENT=1" || e.startsWith("HUDSON_SANDBOX_EXTERNAL="))
+			) {
+				return false;
+			}
+		}
+		if (current === process.pid || current <= 1) return true;
+		let next: number | null = null;
+		if (readParentPid !== undefined) next = readParentPid(current);
+		else if (process.platform === "darwin") {
+			createPeerInspector();
+			next = cachedNativePeerInspector?.parentPid?.(current) ?? null;
+		} else if (process.platform === "linux") {
+			const stat = readProc(current, "stat");
+			const rparen = stat?.lastIndexOf(")") ?? -1;
+			if (stat !== null && rparen !== -1) {
+				const ppid = Number(
+					stat
+						.slice(rparen + 2)
+						.trimStart()
+						.split(/\s+/u)[1],
+				);
+				next = Number.isSafeInteger(ppid) && ppid >= 0 ? ppid : null;
+			}
+		}
+		if (next === null || next < 0) return false;
+		current = next;
+	}
+	return false;
+}
+
+let cachedNativePeerInspector:
+	| (PeerUidInspector & { readonly parentPid?: (pid: number) => number | null })
+	| undefined;
 
 export function createPeerInspector(): PeerUidInspector {
-	if (cachedNativePeerInspector !== undefined) {
-		return cachedNativePeerInspector;
-	}
+	if (cachedNativePeerInspector !== undefined) return cachedNativePeerInspector;
 	if (process.platform === "darwin") {
 		const libc = dlopen("libSystem.B.dylib", {
-			getpeereid: {
-				args: [FFIType.i32, FFIType.ptr, FFIType.ptr],
+			getpeereid: { args: [FFIType.i32, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
+			getsockopt: {
+				args: [FFIType.i32, FFIType.i32, FFIType.i32, FFIType.ptr, FFIType.ptr],
+				returns: FFIType.i32,
+			},
+			proc_pidinfo: {
+				args: [FFIType.i32, FFIType.i32, FFIType.u64, FFIType.ptr, FFIType.i32],
 				returns: FFIType.i32,
 			},
 		});
+		const inspectPeerCredentials = (fd: number | undefined): PeerCredentials | null => {
+			if (typeof fd !== "number" || !Number.isInteger(fd) || fd < 0) return null;
+			const euid = new Uint32Array(1);
+			const egid = new Uint32Array(1);
+			if (libc.symbols.getpeereid(fd, ptr(euid), ptr(egid)) !== 0 || euid[0] === undefined)
+				return null;
+			const pidBuf = new Int32Array(1);
+			const lenBuf = new Uint32Array([4]);
+			const ok =
+				libc.symbols.getsockopt(fd, 0, 2, ptr(pidBuf), ptr(lenBuf)) === 0 && lenBuf[0] === 4;
+			return { uid: euid[0], pid: ok && (pidBuf[0] ?? 0) > 0 ? (pidBuf[0] ?? null) : null };
+		};
 		cachedNativePeerInspector = {
-			inspectPeerUid: (fd) => {
-				if (typeof fd !== "number" || !Number.isInteger(fd) || fd < 0) return null;
-				const euid = new Uint32Array(1);
-				const egid = new Uint32Array(1);
-				const rc = libc.symbols.getpeereid(fd, ptr(euid), ptr(egid));
-				return rc === 0 ? (euid[0] ?? null) : null;
+			inspectPeerCredentials,
+			inspectPeerUid: (fd) => inspectPeerCredentials(fd)?.uid ?? null,
+			parentPid: (pid) => {
+				const buf = new Uint8Array(136);
+				return libc.symbols.proc_pidinfo(pid, 3, 0n, ptr(buf), 136) < 20
+					? null
+					: new DataView(buf.buffer, buf.byteOffset, buf.byteLength).getUint32(16, true);
 			},
 		};
 		return cachedNativePeerInspector;
@@ -154,21 +231,22 @@ export function createPeerInspector(): PeerUidInspector {
 				returns: FFIType.i32,
 			},
 		});
-		// external(linux-ucred): SOL_SOCKET = 1, SO_PEERCRED = 17, struct ucred { pid_t pid; uid_t uid; gid_t gid; } places uid at index 1.
+		// external(linux-ucred): SOL_SOCKET = 1, SO_PEERCRED = 17, struct ucred { pid_t pid; uid_t uid; gid_t gid; }.
+		const inspectPeerCredentials = (fd: number | undefined): PeerCredentials | null => {
+			if (typeof fd !== "number" || !Number.isInteger(fd) || fd < 0) return null;
+			const ucred = new Int32Array(3);
+			const optlen = new Uint32Array([12]);
+			if (libc.symbols.getsockopt(fd, 1, 17, ptr(ucred), ptr(optlen)) !== 0 || optlen[0] !== 12)
+				return null;
+			return { uid: (ucred[1] ?? 0) >>> 0, pid: (ucred[0] ?? 0) > 0 ? (ucred[0] ?? null) : null };
+		};
 		cachedNativePeerInspector = {
-			inspectPeerUid: (fd) => {
-				if (typeof fd !== "number" || !Number.isInteger(fd) || fd < 0) return null;
-				const ucred = new Uint32Array(3);
-				const optlen = new Uint32Array([12]);
-				const rc = libc.symbols.getsockopt(fd, 1, 17, ptr(ucred), ptr(optlen));
-				return rc === 0 && optlen[0] === 12 ? (ucred[1] ?? null) : null;
-			},
+			inspectPeerCredentials,
+			inspectPeerUid: (fd) => inspectPeerCredentials(fd)?.uid ?? null,
 		};
 		return cachedNativePeerInspector;
 	}
-	cachedNativePeerInspector = {
-		inspectPeerUid: () => null,
-	};
+	cachedNativePeerInspector = { inspectPeerCredentials: () => null, inspectPeerUid: () => null };
 	return cachedNativePeerInspector;
 }
 
@@ -426,28 +504,31 @@ export class Subscriber {
 		if (remaining <= 0) return 0;
 		if (sink.writeParts !== undefined) {
 			const headerLen = item.headerPrefix.byteLength;
-			let rawAccepted: number;
-			if (item.offset === 0) {
-				rawAccepted = sink.writeParts(item.headerPrefix, item.bodyBytes, remaining);
-			} else if (item.offset < headerLen) {
-				rawAccepted = sink.writeParts(
-					item.headerPrefix.subarray(item.offset),
-					item.bodyBytes,
-					remaining,
-				);
-			} else {
-				rawAccepted = sink.writeParts(
-					EMPTY_BYTES,
-					item.bodyBytes.subarray(item.offset - headerLen),
-					remaining,
-				);
-			}
+			const rawAccepted =
+				item.offset < headerLen
+					? sink.writeParts(
+							item.offset === 0 ? item.headerPrefix : item.headerPrefix.subarray(item.offset),
+							item.bodyBytes,
+							remaining,
+						)
+					: sink.writeParts(
+							EMPTY_BYTES,
+							item.bodyBytes.subarray(item.offset - headerLen),
+							remaining,
+						);
 			return Math.max(0, Math.min(remaining, rawAccepted));
 		}
 		item.materialized ??= concatFrameParts(item.headerPrefix, item.bodyBytes);
-		const view = item.offset === 0 ? item.materialized : item.materialized.subarray(item.offset);
-		const rawAccepted = sink.write(view, remaining);
-		return Math.max(0, Math.min(remaining, rawAccepted));
+		return Math.max(
+			0,
+			Math.min(
+				remaining,
+				sink.write(
+					item.offset === 0 ? item.materialized : item.materialized.subarray(item.offset),
+					remaining,
+				),
+			),
+		);
 	}
 
 	#enqueue(item: OutboundFrameRef, remainingBytes: number): void {
@@ -565,21 +646,24 @@ class ChannelStream {
 					continue;
 				}
 				const headerPrefix = encodeUpdHeaderPrefix(sharedHeaderHead, sub.sid, bodyBytes.byteLength);
-				const ok = sub.deliverFrameParts(headerPrefix, bodyBytes, seq, true, () => {
-					this.#slowPeerDrops += 1;
+				if (
+					!sub.deliverFrameParts(headerPrefix, bodyBytes, seq, true, () => {
+						this.#slowPeerDrops += 1;
+						toDrop.push(sub);
+					}) &&
+					sub.closed
+				)
 					toDrop.push(sub);
-				});
-				if (!ok && sub.closed) {
-					toDrop.push(sub);
-				}
 			}
-			for (const dead of toDrop) {
-				this.#subscribers.delete(dead);
-			}
+			for (const dead of toDrop) this.#subscribers.delete(dead);
 		}
-
 		return revision;
 	}
+
+	#dropSlow = (sub: Subscriber) => () => {
+		this.#slowPeerDrops += 1;
+		this.#subscribers.delete(sub);
+	};
 
 	subscribe(
 		sub: Subscriber,
@@ -590,50 +674,44 @@ class ChannelStream {
 		},
 	): { readonly mode: SspSnapMode; readonly replayedCount: number } {
 		this.#subscribers.add(sub);
-
 		const fromSeq = options?.fromSeq;
 		const fromEpoch = options?.fromEpoch;
-
 		if (fromSeq !== undefined && (fromEpoch === undefined || fromEpoch === this.#epoch)) {
 			const oldest = this.#history.peek();
 			const minCovered = oldest !== undefined ? oldest.seq - 1 : this.#headSeq;
 			if (fromSeq >= minCovered && fromSeq <= this.#headSeq) {
-				const snapHeader: WireHeader = {
-					t: "snap",
-					sid: sub.sid,
-					mode: "continue",
-					cursor: { epoch: this.#epoch, seq: fromSeq },
-				};
-				const snapFrame = encodeFramedEnvelope(snapHeader);
 				sub.lastSentSeq = fromSeq;
 				sub.lastAckedSeq = fromSeq;
-				sub.deliverFrame(snapFrame, fromSeq, false, () => {
-					this.#slowPeerDrops += 1;
-					this.#subscribers.delete(sub);
-				});
+				sub.deliverFrame(
+					encodeFramedEnvelope({
+						t: "snap",
+						sid: sub.sid,
+						mode: "continue",
+						cursor: { epoch: this.#epoch, seq: fromSeq },
+					}),
+					fromSeq,
+					false,
+					this.#dropSlow(sub),
+				);
 				let replayedCount = 0;
 				for (const rev of this.#history) {
 					if (rev.seq <= fromSeq) continue;
 					if (sub.closed) break;
-					const headerPrefix = encodeFramedHeaderPrefix(
-						{
-							t: "upd",
-							sid: sub.sid,
-							n: rev.seq,
-							cursor: rev.cursor,
-						},
-						rev.bodyBytes.byteLength,
+					sub.deliverFrameParts(
+						encodeFramedHeaderPrefix(
+							{ t: "upd", sid: sub.sid, n: rev.seq, cursor: rev.cursor },
+							rev.bodyBytes.byteLength,
+						),
+						rev.bodyBytes,
+						rev.seq,
+						true,
+						this.#dropSlow(sub),
 					);
-					sub.deliverFrameParts(headerPrefix, rev.bodyBytes, rev.seq, true, () => {
-						this.#slowPeerDrops += 1;
-						this.#subscribers.delete(sub);
-					});
 					replayedCount += 1;
 				}
 				return { mode: "continue", replayedCount };
 			}
 		}
-
 		sub.generation += 1;
 		const snapshot: SnapshotResult = this.#snapshotProvider
 			? this.#snapshotProvider({
@@ -652,21 +730,19 @@ class ChannelStream {
 					),
 					...(fromSeq !== undefined ? { reason: "cursor_evicted" } : {}),
 				};
-
-		const snapHeader: WireHeader = {
-			t: "snap",
-			sid: sub.sid,
-			mode: snapshot.mode,
-			cursor: snapshot.cursor,
-			...(snapshot.reason !== undefined ? { reason: snapshot.reason } : {}),
-		};
-		const snapFrame = encodeFramedEnvelope(snapHeader, snapshot.bodyBytes);
+		const snapFrame = encodeFramedEnvelope(
+			{
+				t: "snap",
+				sid: sub.sid,
+				mode: snapshot.mode,
+				cursor: snapshot.cursor,
+				...(snapshot.reason !== undefined ? { reason: snapshot.reason } : {}),
+			},
+			snapshot.bodyBytes,
+		);
 		sub.lastSentSeq = snapshot.seq;
 		sub.lastAckedSeq = snapshot.seq;
-		sub.deliverFrame(snapFrame, snapshot.seq, false, () => {
-			this.#slowPeerDrops += 1;
-			this.#subscribers.delete(sub);
-		});
+		sub.deliverFrame(snapFrame, snapshot.seq, false, this.#dropSlow(sub));
 		return { mode: snapshot.mode, replayedCount: 0 };
 	}
 
@@ -930,15 +1006,18 @@ export function makeLocalBlobStore(rootDir: string): LocalBlobStoreService {
 			}),
 		);
 
+	const failIo = (msg: string, cause: unknown) =>
+		cause instanceof HostStoreError
+			? cause
+			: new HostStoreError({ code: "io", message: msg, cause });
+
 	const readRange: LocalBlobStoreService["readRange"] = (digest, offset, length, signal) =>
 		Effect.try({
 			try: () => {
-				if (signal?.aborted) {
+				if (signal?.aborted)
 					throw new HostCallError({ code: "aborted", message: "Blob range read aborted" });
-				}
-				if (!/^[a-f0-9]{64}$/u.test(digest)) {
+				if (!/^[a-f0-9]{64}$/u.test(digest))
 					throw new HostCallError({ code: "invalid", message: `Invalid blob digest: ${digest}` });
-				}
 				if (
 					!Number.isSafeInteger(offset) ||
 					offset < 0 ||
@@ -951,26 +1030,19 @@ export function makeLocalBlobStore(rootDir: string): LocalBlobStoreService {
 					});
 				}
 				const boundedLen = Math.min(length, MAX_BLOB_RANGE_CHUNK);
-				const entry = records.get(digest);
-				const bucket = join(canonicalRoot, digest.slice(0, 2));
-				const path = entry?.path ?? join(bucket, digest);
-				const st = lstatSync(path, { throwIfNoEntry: false });
-				if (!st?.isFile()) {
+				const path = records.get(digest)?.path ?? join(canonicalRoot, digest.slice(0, 2), digest);
+				if (!lstatSync(path, { throwIfNoEntry: false })?.isFile())
 					throw new HostCallError({ code: "not_found", message: `Blob not found: ${digest}` });
-				}
 				const fd = openPrivateFileSync(path, constants.O_RDONLY, canonicalRoot);
 				try {
 					const actualSize = fstatSync(fd).size;
-					if (offset >= actualSize || boundedLen === 0) {
-						return new Uint8Array(0);
-					}
+					if (offset >= actualSize || boundedLen === 0) return new Uint8Array(0);
 					const toRead = Math.min(boundedLen, actualSize - offset);
 					const out = new Uint8Array(new ArrayBuffer(toRead));
 					let filled = 0;
 					while (filled < toRead) {
-						if (signal?.aborted) {
+						if (signal?.aborted)
 							throw new HostCallError({ code: "aborted", message: "Blob range read aborted" });
-						}
 						const n = readSync(fd, out, filled, toRead - filled, offset + filled);
 						if (n <= 0) break;
 						filled += n;
@@ -992,33 +1064,24 @@ export function makeLocalBlobStore(rootDir: string): LocalBlobStoreService {
 	const forget: LocalBlobStoreService["forget"] = (digest) =>
 		Effect.try({
 			try: () => {
-				if (!VALID_BLOB_DIGEST_RE.test(digest)) {
-					throw new HostStoreError({
-						code: "invalid",
-						message: `Invalid blob digest: ${digest}`,
-					});
-				}
+				if (!VALID_BLOB_DIGEST_RE.test(digest))
+					throw new HostStoreError({ code: "invalid", message: `Invalid blob digest: ${digest}` });
 				const normalized = digest.startsWith("sha256:") ? digest.slice(7) : digest;
 				const entry = records.get(normalized);
 				records.delete(normalized);
-				for (const [uploadId, sha] of stagedUploads.entries()) {
+				for (const [uploadId, sha] of stagedUploads.entries())
 					if (sha === normalized) stagedUploads.delete(uploadId);
-				}
 				const path = entry?.path ?? join(canonicalRoot, normalized.slice(0, 2), normalized);
-				const st = lstatSync(path, { throwIfNoEntry: false });
-				if (!st) return false;
+				if (!lstatSync(path, { throwIfNoEntry: false })) return false;
 				unlinkSync(path);
 				if (lstatSync(`${path}.meta`, { throwIfNoEntry: false })) unlinkSync(`${path}.meta`);
 				return true;
 			},
 			catch: (error) =>
-				error instanceof HostStoreError
-					? error
-					: new HostStoreError({
-							code: "io",
-							message: `Failed forgetting blob ${digest}: ${error instanceof Error ? error.message : String(error)}`,
-							cause: error,
-						}),
+				failIo(
+					`Failed forgetting blob ${digest}: ${error instanceof Error ? error.message : String(error)}`,
+					error,
+				),
 		});
 
 	const sweep: LocalBlobStoreService["sweep"] = (explicitNowMs) =>
@@ -1034,15 +1097,7 @@ export function makeLocalBlobStore(rootDir: string): LocalBlobStoreService {
 			return expired;
 		});
 
-	return {
-		rootDir: canonicalRoot,
-		publish,
-		stage,
-		stat,
-		readRange,
-		forget,
-		sweep,
-	};
+	return { rootDir: canonicalRoot, publish, stage, stat, readRange, forget, sweep };
 }
 
 export type LocalSspCallHandler = (request: {
@@ -1067,6 +1122,7 @@ interface LocalSspServerOptions {
 	readonly onCall: LocalSspCallHandler;
 	readonly peerInspector?: PeerUidInspector;
 	readonly verifyPeerUid?: (observedUid: number, expectedUid: number) => boolean;
+	readonly verifyPeerPid?: (pid: number | null) => boolean;
 	readonly handshakeTimeoutMs?: number;
 	readonly preAuthMaxBufferBytes?: number;
 	readonly features?: () => readonly SspKnownFeature[];
@@ -1201,32 +1257,28 @@ export function startLocalSspServer(
 				data.queuedBytes = 0;
 			};
 
+			const checkUid = (uid: number | null) =>
+				uid !== null &&
+				uid >= 0 &&
+				(options.verifyPeerUid ? options.verifyPeerUid(uid, expectedUid) : uid === expectedUid);
+			const sendWire = (socket: Bun.Socket<SspConnData>, frame: WireHeader) =>
+				writeControlFrame(socket, encodeFramedEnvelope(frame));
+
 			const failAndClose = (socket: Bun.Socket<SspConnData>, reason: string): void => {
 				if (socket.data.closed) return;
-				writeControlFrame(socket, encodeFramedEnvelope({ t: "bye", reason }));
+				sendWire(socket, { t: "bye", reason });
 				socket.end();
 				cleanupConn(socket, reason);
 			};
 
-			const handleEnvelope = (socket: Bun.Socket<SspConnData>, env: Envelope): void => {
+			const handleEnvelope = (socket: Bun.Socket<SspConnData>, env: Envelope) => {
 				if (socket.data.closed) return;
 				const header = env.header as Record<string, unknown>;
 
 				if (!socket.data.authenticated) {
-					if (header.t !== "hello") {
-						failAndClose(socket, "Expected hello frame");
-						return;
-					}
-					const observedUid = socket.data.peerUid;
-					const uidOk =
-						observedUid >= 0 &&
-						(options.verifyPeerUid
-							? options.verifyPeerUid(observedUid, expectedUid)
-							: observedUid === expectedUid);
-					if (!uidOk) {
-						failAndClose(socket, `Peer UID rejected (${sspCloseCodes.authentication})`);
-						return;
-					}
+					if (header.t !== "hello") return failAndClose(socket, "Expected hello frame");
+					if (!checkUid(socket.data.peerUid))
+						return failAndClose(socket, `Peer UID rejected (${sspCloseCodes.authentication})`);
 					const localHello: SspHello = {
 						t: "hello",
 						protocol: SSP_PROTOCOL_MAJOR,
@@ -1242,26 +1294,19 @@ export function startLocalSspServer(
 						limits: sspSessionDefaults.limits,
 						time: clock.currentTimeMillisUnsafe(),
 					};
-					if (header.protocol !== SSP_PROTOCOL_MAJOR) {
-						failAndClose(
+					if (header.protocol !== SSP_PROTOCOL_MAJOR)
+						return failAndClose(
 							socket,
 							`SSP/${SSP_PROTOCOL_MAJOR} minors ${SSP_MIN_MINOR}–${SSP_PROTOCOL_MINOR}`,
 						);
-						return;
-					}
 					const peerHello = Schema.decodeUnknownOption(SspHello)(header);
-					if (Option.isNone(peerHello)) {
-						failAndClose(socket, `Malformed hello (${sspCloseCodes.protocol})`);
-						return;
-					}
+					if (Option.isNone(peerHello))
+						return failAndClose(socket, `Malformed hello (${sspCloseCodes.protocol})`);
 					const negotiation = negotiateSspHello(localHello, peerHello.value, {
 						kind: "unix",
 						token: options.authToken,
 					});
-					if (!negotiation.ok) {
-						failAndClose(socket, negotiation.reason);
-						return;
-					}
+					if (!negotiation.ok) return failAndClose(socket, negotiation.reason);
 					socket.data.authenticated = true;
 					socket.data.maxConcurrentCalls = Math.min(
 						sspSessionDefaults.calls,
@@ -1273,8 +1318,7 @@ export function startLocalSspServer(
 					}
 					socket.data.decoder = new FrameDecoder(negotiation.ack.limits.message);
 					socket.data.wireLimits = sspWireLimits(negotiation.ack.limits);
-					const ack: SspHelloAck = negotiation.ack;
-					writeControlFrame(socket, encodeFramedEnvelope(ack));
+					sendWire(socket, negotiation.ack);
 					return;
 				}
 
@@ -1282,19 +1326,10 @@ export function startLocalSspServer(
 				if (Option.isNone(parsed)) return;
 				const frame = parsed.value;
 
-				if (frame.t === "ping") {
-					writeControlFrame(socket, encodeFramedEnvelope({ t: "pong", n: frame.n }));
-					return;
-				}
-
+				if (frame.t === "ping") return void sendWire(socket, { t: "pong", n: frame.n });
 				if (frame.t === "sub") {
-					if (frame.channel.startsWith("terminal:") && !isOwnerSocket) {
-						writeControlFrame(
-							socket,
-							encodeFramedEnvelope({ t: "end", sid: frame.sid, reason: "forbidden" }),
-						);
-						return;
-					}
+					if (frame.channel.startsWith("terminal:") && !isOwnerSocket)
+						return void sendWire(socket, { t: "end", sid: frame.sid, reason: "forbidden" });
 					const sid = frame.sid;
 					const existingSub = socket.data.subscriptions.get(sid);
 					if (existingSub !== undefined) {
@@ -1314,16 +1349,13 @@ export function startLocalSspServer(
 								writeSocketParts(socket, headerPrefix, bodyBytes),
 							onClose: (reason) => {
 								socket.data.subscriptions.delete(sid);
-								if (!socket.data.closed) {
-									writeControlFrame(socket, encodeFramedEnvelope({ t: "end", sid, reason }));
-								}
+								if (!socket.data.closed) sendWire(socket, { t: "end", sid, reason });
 							},
 						},
 					});
 					socket.data.subscriptions.set(sid, subscriber);
 					return;
 				}
-
 				if (frame.t === "unsub") {
 					const sub = socket.data.subscriptions.get(frame.sid);
 					if (sub !== undefined) {
@@ -1332,7 +1364,6 @@ export function startLocalSspServer(
 					}
 					return;
 				}
-
 				if (frame.t === "ack") {
 					const sub = socket.data.subscriptions.get(frame.sid);
 					if (sub !== undefined) {
@@ -1343,50 +1374,36 @@ export function startLocalSspServer(
 								typeof frame.generation === "number" ? frame.generation : undefined,
 							);
 						} catch (error) {
-							const msg = error instanceof Error ? error.message : String(error);
-							failAndClose(socket, msg);
+							failAndClose(socket, error instanceof Error ? error.message : String(error));
 						}
 					}
 					return;
 				}
-
 				if (frame.t === "cancel") {
 					const entry = socket.data.activeCalls.get(frame.id);
 					if (entry !== undefined) {
 						entry.cancelled = true;
 						entry.controller.abort(new Error("Cancelled by client"));
-						if (entry.fiber !== undefined) {
-							entry.fiber.interruptUnsafe();
-						}
+						entry.fiber?.interruptUnsafe();
 					}
 					return;
 				}
-
 				if (frame.t === "call") {
-					const callId = frame.id;
-					const method = frame.method;
-					const params = frame.params;
-					const requestId = frame.requestId;
-
+					const { id: callId, method, params, requestId } = frame;
 					if (
 						socket.data.activeCalls.has(callId) ||
 						socket.data.activeCalls.size >= socket.data.maxConcurrentCalls
 					) {
-						writeControlFrame(
-							socket,
-							encodeFramedEnvelope({
-								t: "res",
-								id: callId,
-								ok: false,
-								error: {
-									code: "busy",
-									message: `Concurrent call limit (${socket.data.maxConcurrentCalls}) exceeded`,
-								},
-							}),
-						);
-						return;
+						return void sendWire(socket, {
+							t: "res",
+							id: callId,
+							ok: false,
+							error: {
+								code: "busy",
+								message: `Concurrent call limit (${socket.data.maxConcurrentCalls}) exceeded`,
+							},
+						});
 					}
-
 					const controller = new AbortController();
 					const entry: ActiveCallEntry = {
 						id: callId,
@@ -1395,7 +1412,6 @@ export function startLocalSspServer(
 						cancelled: false,
 					};
 					socket.data.activeCalls.set(callId, entry);
-
 					const effect: Effect.Effect<unknown, HostCallError> = options.onCall({
 						id: callId,
 						method,
@@ -1406,24 +1422,21 @@ export function startLocalSspServer(
 						peerUid: socket.data.peerUid,
 						signal: controller.signal,
 					});
-
 					// invariant(P1-B/SSP): retain activeCalls entry until fiber exits so cancel never bypasses the concurrent call cap or emits stale results on id reuse.
 					const fiber = runFork(
 						effect.pipe(
 							Effect.onExit((exit) =>
 								Effect.sync(() => {
 									const isCurrent = socket.data.activeCalls.get(callId) === entry;
-									if (isCurrent) {
-										socket.data.activeCalls.delete(callId);
-									}
+									if (isCurrent) socket.data.activeCalls.delete(callId);
 									if (socket.data.closed || entry.cancelled || !isCurrent) return;
-									if (exit._tag === "Success") {
-										writeControlFrame(
-											socket,
-											encodeFramedEnvelope({ t: "res", id: callId, ok: true, result: exit.value }),
-										);
-										return;
-									}
+									if (exit._tag === "Success")
+										return void sendWire(socket, {
+											t: "res",
+											id: callId,
+											ok: true,
+											result: exit.value,
+										});
 									const squashed = Cause.squash(exit.cause);
 									const errPayload =
 										squashed instanceof HostCallError
@@ -1439,23 +1452,13 @@ export function startLocalSspServer(
 													code: "unavailable",
 													message: squashed instanceof Error ? squashed.message : String(squashed),
 												};
-									writeControlFrame(
-										socket,
-										encodeFramedEnvelope({
-											t: "res",
-											id: callId,
-											ok: false,
-											error: errPayload,
-										}),
-									);
+									sendWire(socket, { t: "res", id: callId, ok: false, error: errPayload });
 								}),
 							),
 							Effect.ignore,
 						),
 					);
-					if (socket.data.activeCalls.get(callId) === entry) {
-						entry.fiber = fiber;
-					}
+					if (socket.data.activeCalls.get(callId) === entry) entry.fiber = fiber;
 				}
 			};
 
@@ -1466,7 +1469,9 @@ export function startLocalSspServer(
 						socket: {
 							open(socket) {
 								const sockFd = (socket as { readonly fd?: number }).fd;
-								const inspectedUid = peerInspector.inspectPeerUid(sockFd);
+								const creds = peerInspector.inspectPeerCredentials?.(sockFd);
+								const inspectedUid =
+									creds !== undefined ? (creds?.uid ?? null) : peerInspector.inspectPeerUid(sockFd);
 								socket.data = {
 									decoder: new FrameDecoder(preAuthMaxBufferBytes),
 									wireLimits: undefined,
@@ -1483,24 +1488,31 @@ export function startLocalSspServer(
 									closed: false,
 								};
 								connections.add(socket);
-
-								const uidOk =
-									inspectedUid !== null &&
-									(options.verifyPeerUid
-										? options.verifyPeerUid(inspectedUid, expectedUid)
-										: inspectedUid === expectedUid);
-								if (!uidOk) {
-									failAndClose(socket, `Peer UID rejected (${sspCloseCodes.authentication})`);
-									return;
-								}
-
+								const pidOk =
+									creds === undefined
+										? (options.verifyPeerPid?.(null) ?? true)
+										: options.verifyPeerPid
+											? options.verifyPeerPid(creds?.pid ?? null)
+											: verifyLocalPeerPid(
+													creds?.pid ?? null,
+													cachedNativePeerInspector?.parentPid,
+												);
+								if (!checkUid(inspectedUid))
+									return failAndClose(
+										socket,
+										`Peer UID rejected (${sspCloseCodes.authentication})`,
+									);
+								if (!pidOk)
+									return failAndClose(
+										socket,
+										`Peer PID rejected (${sspCloseCodes.authentication})`,
+									);
 								socket.data.handshakeTimeoutFiber = runFork(
 									Effect.sleep(Duration.millis(handshakeTimeoutMs)).pipe(
 										Effect.andThen(
 											Effect.sync(() => {
-												if (!socket.data.closed && !socket.data.authenticated) {
+												if (!socket.data.closed && !socket.data.authenticated)
 													failAndClose(socket, "Handshake timeout");
-												}
 											}),
 										),
 									),
@@ -1515,32 +1527,26 @@ export function startLocalSspServer(
 										let gotFirstFrame = false;
 										const consumed = socket.data.decoder.pushFirst(view, (frame) => {
 											gotFirstFrame = true;
-											const env = decodeEnvelope(frame);
-											handleEnvelope(socket, env);
+											handleEnvelope(socket, decodeEnvelope(frame));
 										});
 										if (!gotFirstFrame) {
 											socket.data.preAuthBytesReceived += consumed;
-											if (socket.data.preAuthBytesReceived > preAuthMaxBufferBytes + 4) {
+											if (socket.data.preAuthBytesReceived > preAuthMaxBufferBytes + 4)
 												failAndClose(socket, "Pre-auth buffer limit exceeded");
-											}
 											return;
 										}
 										if (socket.data.closed) return;
-										if (!socket.data.authenticated) {
-											failAndClose(socket, "Expected hello frame");
-											return;
-										}
+										if (!socket.data.authenticated)
+											return failAndClose(socket, "Expected hello frame");
 										if (consumed >= view.byteLength) return;
 										view = view.subarray(consumed);
 									}
 									socket.data.decoder.push(view, (frame) => {
-										if (socket.data.closed) return;
-										const env = decodeEnvelope(frame, socket.data.wireLimits);
-										handleEnvelope(socket, env);
+										if (!socket.data.closed)
+											handleEnvelope(socket, decodeEnvelope(frame, socket.data.wireLimits));
 									});
 								} catch (error) {
-									const msg = error instanceof Error ? error.message : String(error);
-									failAndClose(socket, msg);
+									failAndClose(socket, error instanceof Error ? error.message : String(error));
 								}
 							},
 							drain(socket) {
@@ -1552,12 +1558,8 @@ export function startLocalSspServer(
 									}
 								}
 							},
-							close(socket) {
-								cleanupConn(socket, "disconnected");
-							},
-							error(socket, error) {
-								cleanupConn(socket, error.message);
-							},
+							close: (socket) => cleanupConn(socket, "disconnected"),
+							error: (socket, error) => cleanupConn(socket, error.message),
 						},
 					});
 					chmodSync(options.socketPath, 0o600);
@@ -1573,7 +1575,6 @@ export function startLocalSspServer(
 
 			const st = lstatSync(options.socketPath, { bigint: true });
 			let serverClosed = false;
-
 			const close = Effect.sync(() => {
 				if (serverClosed) return;
 				serverClosed = true;
@@ -1585,21 +1586,17 @@ export function startLocalSspServer(
 				}
 				listener.stop(true);
 				try {
-					const current = lstatSync(options.socketPath, { bigint: true, throwIfNoEntry: false });
-					if (current && current.ino === st.ino && current.dev === st.dev) {
-						unlinkSync(options.socketPath);
-					}
+					const cur = lstatSync(options.socketPath, { bigint: true, throwIfNoEntry: false });
+					if (cur && cur.ino === st.ino && cur.dev === st.dev) unlinkSync(options.socketPath);
 				} catch {}
 			});
-
-			const handle: LocalSspServerHandle = {
+			return {
 				socketPath: options.socketPath,
 				isOwnerSocket,
 				inode: st.ino,
 				activeConnections: () => connections.size,
 				close,
-			};
-			return handle;
+			} satisfies LocalSspServerHandle;
 		}),
 		(handle) => handle.close,
 	);

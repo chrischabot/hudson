@@ -30,6 +30,7 @@ import {
 	positive,
 	type Rec,
 	str,
+	syncSelectedFormValue,
 	table,
 	text,
 	when,
@@ -54,6 +55,7 @@ const HOST_SCREENS: ReadonlySet<SettingsScreenId> = new Set([
 	"models",
 	"payments",
 	"preauthorisations",
+	"privacy",
 	"projects",
 	"storage",
 	"usage",
@@ -1130,79 +1132,61 @@ export function attachHostScreens(input: {
 		void perform(actionKey, () => handler(value));
 		return true;
 	};
-	eventTarget.addEventListener(
-		"click",
-		(event) => {
-			const button = (event.target as Element | null)?.closest?.<HTMLElement>(
-				"[data-screen-action]",
-			);
-			if (!button) return;
-			const actionName = button.dataset.screenAction ?? "";
-			const value = button.dataset.screenValue ?? "";
-			if (actionName === "confirm-cancel") {
-				event.preventDefault();
-				patch({ confirm: undefined });
-				return;
-			}
-			if (actionName === "container-destroy" || actionName === "space-delete") {
-				event.preventDefault();
-				patch({ confirm: { action: actionName, value }, notice: undefined });
-				return;
-			}
-			if (actionName === "capability-mutate") {
-				let isRemove = false;
-				try {
-					isRemove = (JSON.parse(value) as Rec).action === "remove";
-				} catch {}
-				if (isRemove) {
-					event.preventDefault();
-					patch({ confirm: { action: actionName, value }, notice: undefined });
-					return;
-				}
-			}
-			if (act(actionName, value)) event.preventDefault();
-		},
-		{ signal },
-	);
-	eventTarget.addEventListener(
-		"change",
-		(event) => {
-			const { dataset, value } = event.target as HTMLSelectElement;
-			if (dataset.screenChoice)
-				act(
-					dataset.screenChoice,
-					JSON.stringify({ ...JSON.parse(dataset.screenValue ?? "{}"), value }),
-				);
-		},
-		{ signal },
-	);
-	eventTarget.addEventListener(
-		"submit",
-		(event) => {
-			const el = (event.target as Element | null)?.closest?.<HTMLFormElement>("[data-screen-form]");
-			const formName = el?.dataset.screenForm ?? "";
-			const handler = forms[formName];
-			if (!el || !handler) return;
+	const on = (type: string, fn: (e: Event) => void, targetEl: EventTarget = eventTarget) =>
+		targetEl.addEventListener(type, fn, { signal });
+	on("click", (event) => {
+		const button = (event.target as Element | null)?.closest?.<HTMLElement>("[data-screen-action]");
+		if (!button) return;
+		const actionName = button.dataset.screenAction ?? "";
+		const value = button.dataset.screenValue ?? "";
+		if (actionName === "confirm-cancel") {
 			event.preventDefault();
-			const value = el.dataset.screenValue ?? "";
-			const actionKey = `form:${formName}:${value}`;
-			if (inFlightActions.has(actionKey)) return;
-			if (live?.confirm) patch({ confirm: undefined });
-			const fields: Record<string, string> = {};
-			for (const [name, fieldValue] of new FormData(el))
-				if (typeof fieldValue === "string") fields[name] = fieldValue;
-			void perform(actionKey, () => handler(fields, value, el));
-		},
-		{ signal },
-	);
-	doc.addEventListener(
+			return patch({ confirm: undefined });
+		}
+		if (actionName === "container-destroy" || actionName === "space-delete") {
+			event.preventDefault();
+			return patch({ confirm: { action: actionName, value }, notice: undefined });
+		}
+		if (actionName === "capability-mutate") {
+			try {
+				if ((JSON.parse(value) as Rec).action === "remove") {
+					event.preventDefault();
+					return patch({ confirm: { action: actionName, value }, notice: undefined });
+				}
+			} catch {}
+		}
+		if (act(actionName, value)) event.preventDefault();
+	});
+	on("change", (event) => {
+		syncSelectedFormValue(event.target);
+		const { dataset, value } = event.target as HTMLSelectElement;
+		if (dataset.screenChoice)
+			act(
+				dataset.screenChoice,
+				JSON.stringify({ ...JSON.parse(dataset.screenValue ?? "{}"), value }),
+			);
+	});
+	on("submit", (event) => {
+		const el = (event.target as Element | null)?.closest?.<HTMLFormElement>("[data-screen-form]");
+		const formName = el?.dataset.screenForm ?? "";
+		const handler = forms[formName];
+		if (!el || !handler) return;
+		event.preventDefault();
+		const value = el.dataset.screenValue ?? "";
+		const actionKey = `form:${formName}:${value}`;
+		if (inFlightActions.has(actionKey)) return;
+		if (live?.confirm) patch({ confirm: undefined });
+		const fields: Record<string, string> = {};
+		for (const [name, fieldValue] of new FormData(el))
+			if (typeof fieldValue === "string") fields[name] = fieldValue;
+		void perform(actionKey, () => handler(fields, value, el));
+	});
+	on(
 		"keydown",
 		(event) => {
-			if ((event as KeyboardEvent).key === "Escape" && live?.confirm) {
-				patch({ confirm: undefined });
-			}
+			if ((event as KeyboardEvent).key === "Escape" && live?.confirm) patch({ confirm: undefined });
 		},
-		{ signal },
+		doc,
 	);
 
 	return {
@@ -1211,19 +1195,15 @@ export function attachHostScreens(input: {
 			target = next;
 			if (!changed) return;
 			screenGeneration += 1;
-			if (next) {
-				void load(next);
-			} else {
-				generation += 1;
-				live = undefined;
-				if (!signal.aborted) {
-					controller.updateWorkspace((prev) =>
-						prev.settings.live === undefined
-							? prev
-							: { ...prev, settings: { ...prev.settings, live: undefined } },
-					);
-				}
-			}
+			if (next) return void load(next);
+			generation += 1;
+			live = undefined;
+			if (!signal.aborted)
+				controller.updateWorkspace((prev) =>
+					prev.settings.live === undefined
+						? prev
+						: { ...prev, settings: { ...prev.settings, live: undefined } },
+				);
 		},
 	};
 }

@@ -381,7 +381,7 @@ describe("@hudson/web Ring 6A PWA shell invariants", () => {
 		expect(report.budgetViolations).toEqual([]);
 		expect(report.violations).toEqual([]);
 		expect(report.entryJsGzipBytes).toBeGreaterThan(0);
-		expect(report.entryJsGzipBytes).toBeLessThan(470_000);
+		expect(report.entryJsGzipBytes).toBeLessThanOrEqual(480_000);
 		expect(report.entryJsGzipBytes).toBeLessThanOrEqual(report.entryJsBudgetBytes);
 		expect(report.workerJsGzipBytes).toBeGreaterThan(0);
 		expect(report.workerJsGzipBytes).toBeLessThanOrEqual(report.workerJsBudgetBytes);

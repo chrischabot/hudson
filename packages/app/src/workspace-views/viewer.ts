@@ -33,6 +33,31 @@ import type {
 	WorkspaceViewCallbacks,
 } from "./types.ts";
 
+const lazyChunkListeners = new Set<() => void>();
+const lazyMods = new Map<string, unknown>();
+
+function loadMod<T>(key: string, loader: () => Promise<T>): T | undefined {
+	if (!lazyMods.has(key)) {
+		lazyMods.set(key, null);
+		void loader().then((mod) => {
+			lazyMods.set(key, mod);
+			notifyLazyChunkReady();
+		});
+	}
+	return (lazyMods.get(key) as T | null) ?? undefined;
+}
+
+export function notifyLazyChunkReady(): void {
+	for (const fn of [...lazyChunkListeners]) fn();
+}
+
+export function onLazyChunkReady(listener: () => void): () => void {
+	lazyChunkListeners.add(listener);
+	return () => {
+		lazyChunkListeners.delete(listener);
+	};
+}
+
 export function roomDock<Msg>(
 	h: Html.H<Msg>,
 	thread: ThreadViewData | undefined,
@@ -206,6 +231,27 @@ export function renderThreadViewer<Msg>(
 		readonly viewerHostId?: string;
 		readonly threadId?: string;
 		readonly callbacks?: WorkspaceViewCallbacks<Msg>;
+		readonly lightbox?: import("@hudson/elements").ZoomLightboxProps<Msg>;
+	},
+) {
+	const view = renderThreadViewerNode(h, viewer, theme, options);
+	if (!options?.lightbox?.open) return view;
+	const zoom = loadMod("zoom", () => import("@hudson/elements/zoom-lightbox"));
+	return zoom
+		? h.div
+				.attr("data-slot", "viewer-lightbox-host")
+				.children(view, zoom.ZoomLightbox(h, options.lightbox))
+		: view;
+}
+
+function renderThreadViewerNode<Msg>(
+	h: Html.H<Msg>,
+	viewer: ThreadViewerModel,
+	theme: ThemeMode,
+	options?: {
+		readonly viewerHostId?: string;
+		readonly threadId?: string;
+		readonly callbacks?: WorkspaceViewCallbacks<Msg>;
 	},
 ) {
 	switch (viewer.kind) {
@@ -232,12 +278,14 @@ export function renderThreadViewer<Msg>(
 				theme,
 			});
 		case "pdf": {
+			const pdfBar = loadMod("pdf-toolbar", () => import("@hudson/elements/document-outline"));
 			const threadId = options?.threadId;
 			const onPageChange = options?.callbacks?.onPdfPageChange;
 			const onZoomChange = options?.callbacks?.onPdfZoomChange;
 			const pageCount = viewer.controller?.getStats().pageCount ?? 0;
 			const page = Math.max(1, Math.min(pageCount || 1, viewer.page));
 			const zoom = Math.max(0.25, Math.min(4, viewer.zoom));
+			const canCtrl = pageCount > 0 && threadId !== undefined;
 			return PdfViewer(h, {
 				viewerId: viewer.viewerId,
 				title: viewer.title,
@@ -245,11 +293,14 @@ export function renderThreadViewer<Msg>(
 				pageCount,
 				zoom,
 				controller: viewer.controller,
-				...(pageCount > 0 && threadId !== undefined && onPageChange !== undefined
-					? { onPageChange: (page: number) => onPageChange(threadId, viewer.viewerId, page) }
+				...(pdfBar
+					? { toolbarSlot: pdfBar.PdfToolbar(h, { isLocal: Boolean(options?.viewerHostId) }) }
 					: {}),
-				...(pageCount > 0 && threadId !== undefined && onZoomChange !== undefined
-					? { onZoomChange: (zoom: number) => onZoomChange(threadId, viewer.viewerId, zoom) }
+				...(canCtrl && onPageChange !== undefined
+					? { onPageChange: (p: number) => onPageChange(threadId, viewer.viewerId, p) }
+					: {}),
+				...(canCtrl && onZoomChange !== undefined
+					? { onZoomChange: (z: number) => onZoomChange(threadId, viewer.viewerId, z) }
 					: {}),
 			});
 		}
@@ -262,49 +313,54 @@ export function renderThreadViewer<Msg>(
 				controller: viewer.controller,
 			});
 		case "terminal":
+		case "mcp-app": {
 			if (options?.viewerHostId === undefined && viewer.controller !== undefined) {
-				return TerminalViewer(h, {
-					viewerId: viewer.viewerId,
-					title: viewer.title,
-					ptyId: viewer.ptyId,
-					controller: viewer.controller,
-					searchQuery: viewer.searchQuery,
-				});
+				return viewer.kind === "terminal"
+					? TerminalViewer(h, {
+							viewerId: viewer.viewerId,
+							title: viewer.title,
+							ptyId: viewer.ptyId,
+							controller: viewer.controller,
+							searchQuery: viewer.searchQuery,
+						})
+					: McpAppViewer(h, {
+							viewerId: viewer.viewerId,
+							title: viewer.title,
+							server: viewer.server,
+							controller: viewer.controller,
+						});
 			}
+			const isTerm = viewer.kind === "terminal";
+			const onPlacement = options?.callbacks?.onViewerPlacement;
 			return h.section
 				.attrs({
-					"data-slot": "terminal-inline-anchor",
+					"data-slot": isTerm ? "terminal-inline-anchor" : "mcp-app-inline-anchor",
 					"data-viewer-id": viewer.viewerId,
-					"data-viewer-kind": "terminal",
-					"data-pty-id": viewer.ptyId,
+					"data-viewer-kind": isTerm ? "terminal" : "iframe",
+					...(isTerm ? { "data-pty-id": viewer.ptyId } : { "data-server": viewer.server }),
 				})
 				.children(
 					h.div.attr("data-slot", "inline-viewer-toolbar").children(
-						renderIcon(h, "terminal", { size: 14 }),
+						isTerm ? renderIcon(h, "terminal", { size: 14 }) : null,
 						h.span.children(viewer.title),
-						options?.callbacks?.onViewerPlacement !== undefined
+						isTerm ? null : Badge(h, { variant: "outline", children: viewer.server }),
+						onPlacement !== undefined
 							? ButtonGroup(h, {
-									ariaLabel: "Terminal placement",
-									children: [
+									ariaLabel: isTerm ? "Terminal placement" : "MCP app placement",
+									children: (
+										[
+											["dock", "Dock"],
+											["maximised", "Maximise"],
+											["parked", "Park"],
+										] as const
+									).map(([p, label]) =>
 										Button(h, {
 											variant: "ghost",
 											size: "sm",
-											onPress: options.callbacks.onViewerPlacement(viewer.viewerId, "dock"),
-											children: "Dock",
+											onPress: onPlacement(viewer.viewerId, p),
+											children: label,
 										}),
-										Button(h, {
-											variant: "ghost",
-											size: "sm",
-											onPress: options.callbacks.onViewerPlacement(viewer.viewerId, "maximised"),
-											children: "Maximise",
-										}),
-										Button(h, {
-											variant: "ghost",
-											size: "sm",
-											onPress: options.callbacks.onViewerPlacement(viewer.viewerId, "parked"),
-											children: "Park",
-										}),
-									],
+									),
 								})
 							: null,
 					),
@@ -313,7 +369,7 @@ export function renderThreadViewer<Msg>(
 							"data-slot": "inline-viewer-slot-anchor",
 							"data-viewer-id": viewer.viewerId,
 						})
-						.style({ minHeight: "240px", width: "100%" })
+						.style({ minHeight: isTerm ? "240px" : "320px", width: "100%" })
 						.onMount(
 							InlineViewerAnchorMount({
 								viewerHostId: options?.viewerHostId,
@@ -321,83 +377,31 @@ export function renderThreadViewer<Msg>(
 							}),
 						),
 				);
-		case "mcp-app":
-			if (options?.viewerHostId === undefined && viewer.controller !== undefined) {
-				return McpAppViewer(h, {
-					viewerId: viewer.viewerId,
-					title: viewer.title,
-					server: viewer.server,
-					controller: viewer.controller,
-				});
-			}
-			return h.section
-				.attrs({
-					"data-slot": "mcp-app-inline-anchor",
-					"data-viewer-id": viewer.viewerId,
-					"data-viewer-kind": "iframe",
-					"data-server": viewer.server,
-				})
-				.children(
-					h.div.attr("data-slot", "inline-viewer-toolbar").children(
-						h.span.children(viewer.title),
-						Badge(h, { variant: "outline", children: viewer.server }),
-						options?.callbacks?.onViewerPlacement !== undefined
-							? ButtonGroup(h, {
-									ariaLabel: "MCP app placement",
-									children: [
-										Button(h, {
-											variant: "ghost",
-											size: "sm",
-											onPress: options.callbacks.onViewerPlacement(viewer.viewerId, "dock"),
-											children: "Dock",
-										}),
-										Button(h, {
-											variant: "ghost",
-											size: "sm",
-											onPress: options.callbacks.onViewerPlacement(viewer.viewerId, "maximised"),
-											children: "Maximise",
-										}),
-										Button(h, {
-											variant: "ghost",
-											size: "sm",
-											onPress: options.callbacks.onViewerPlacement(viewer.viewerId, "parked"),
-											children: "Park",
-										}),
-									],
-								})
-							: null,
-					),
-					h.div
-						.attrs({
-							"data-slot": "inline-viewer-slot-anchor",
-							"data-viewer-id": viewer.viewerId,
-						})
-						.style({ minHeight: "320px", width: "100%" })
-						.onMount(
-							InlineViewerAnchorMount({
-								viewerHostId: options?.viewerHostId,
-								viewerId: viewer.viewerId,
-							}),
-						),
-				);
+		}
 		case "html-render":
 			return HtmlRenderFrame(h, {
 				viewerId: viewer.viewerId,
 				title: viewer.title,
-				sandboxOrigin: viewer.sandboxOrigin,
 				html: viewer.html,
-				height: viewer.height,
 				theme,
+				height: viewer.height,
+				sandboxOrigin: viewer.sandboxOrigin,
 				controller: viewer.controller,
 			});
 		case "artifact":
 			return ArtifactViewer(h, {
 				viewerId: viewer.viewerId,
 				title: viewer.title,
-				revision: viewer.revision,
 				html: viewer.html,
 				theme,
 				height: viewer.height,
+				revision: viewer.revision,
 			});
+		case "video": {
+			const vp = loadMod("video", () => import("@hudson/elements/video-preview"));
+			return vp
+				? vp.VideoPreview(h, viewer)
+				: h.div.attrs({ "data-slot": "lazy-loading" }).children(`Loading ${viewer.title}...`);
+		}
 	}
 }

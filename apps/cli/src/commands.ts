@@ -172,7 +172,7 @@ async function handleTuiVerb(
 }
 
 export async function dispatchCliCommand(
-	command: BaselineCliRootVerb | "tui",
+	command: BaselineCliRootVerb | "tui" | "onboard",
 	args: readonly string[],
 	io: CliIo,
 	signal: AbortSignal,
@@ -182,6 +182,11 @@ export async function dispatchCliCommand(
 
 	if (command === "tui") {
 		return handleTuiVerb(args, io, signal);
+	}
+
+	if (command === "onboard") {
+		const { runOnboardVerb } = await import("./verbs/onboard.ts");
+		return runOnboardVerb(args, io, signal, version);
 	}
 
 	if (command === "runner") {

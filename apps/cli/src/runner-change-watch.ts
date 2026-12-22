@@ -44,6 +44,7 @@ interface WatchedChange {
 		readonly log?: string;
 	}[];
 	readonly reviews: readonly {
+		readonly id?: string;
 		readonly author: string;
 		readonly state: string;
 		readonly body?: string;
@@ -87,13 +88,17 @@ const signals = (change: WatchedChange) => {
 			`conflict:${change.head.sha}`,
 			"The change request now conflicts with its base branch.",
 		);
-	change.reviews.forEach((review, index) => {
-		if (review.state === "CHANGES_REQUESTED" || (review.state === "COMMENTED" && review.body))
+	for (const review of change.reviews) {
+		if (review.state === "CHANGES_REQUESTED" || (review.state === "COMMENTED" && review.body)) {
+			const reviewKey = review.id
+				? `review:${review.id}`
+				: `review:${review.author}:${review.state}:${excerpt(review.body ?? "")}`;
 			found.set(
-				`review:${index}:${review.author}:${review.state}`,
+				reviewKey,
 				`${review.author} left a review (${review.state})${review.body ? `: ${excerpt(review.body)}` : "."}`,
 			);
-	});
+		}
+	}
 	for (const thread of change.unresolvedThreads)
 		for (const comment of thread.comments)
 			found.set(

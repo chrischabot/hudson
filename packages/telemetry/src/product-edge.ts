@@ -1,5 +1,11 @@
 import { signedBytes } from "@hudson/protocol/canonical";
 import { hexEncode, sha256 } from "@hudson/protocol/crypto";
+import {
+	MODEL_FAMILIES,
+	NATIVE_OPENAI_MODELS,
+	OPTIONAL_ANTHROPIC_MODELS,
+	OPTIONAL_GOOGLE_MODELS,
+} from "@hudson/protocol/harness-models";
 import type { RequestId, ThreadId } from "@hudson/protocol/ids";
 import { parseSemVer, ReleaseFeedSchema, UPDATE_FEED_DOMAIN } from "@hudson/protocol/release";
 import * as Data from "effect/Data";
@@ -7,21 +13,24 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+const ALL_CATALOGUE_MODELS = [
+	...NATIVE_OPENAI_MODELS,
+	...OPTIONAL_ANTHROPIC_MODELS,
+	...OPTIONAL_GOOGLE_MODELS,
+] as const;
+
+const WORKSPACE_RELEASE_VERSIONS = ["0.0.0", "0.1.0"] as const;
+
 const PRODUCT_CATALOGUE = {
-	apps: ["0.0.0"] as readonly string[],
-	runners: ["0.0.0"] as readonly string[],
-	modelIds: [
-		"gpt-4.1-mini",
-		"gpt-5-pro",
-		"gpt-5-mini",
-		"gpt-5-codex",
-		"gpt-5.1-codex",
-		"gpt-5.1-pro",
-		"gpt-5.1-vision",
-		"gpt-5.2-codex",
-		"gpt-5.2-pro",
+	apps: WORKSPACE_RELEASE_VERSIONS as readonly string[],
+	runners: WORKSPACE_RELEASE_VERSIONS as readonly string[],
+	modelIds: [...new Set(ALL_CATALOGUE_MODELS.map((model) => model.slug))] as readonly string[],
+	models: [
+		...new Set([
+			...MODEL_FAMILIES,
+			...ALL_CATALOGUE_MODELS.flatMap((model) => (model.family ? [model.family] : [])),
+		]),
 	] as readonly string[],
-	models: ["pro", "mini", "codex"] as readonly string[],
 } as const;
 
 const COUNT_BUCKETS = ["0", "1-5", "6-20", "21-100", "101+"] as const;

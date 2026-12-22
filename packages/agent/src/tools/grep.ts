@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { basename, relative } from "node:path";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import {
 	type ToolExecutionContext,
@@ -13,8 +14,13 @@ import { getCanonicalRoot, resolveWorkspacePath } from "./workspace-path.ts";
 
 const GREP_MAX_LINE_CHARS = 500;
 const GREP_DEFAULT_MAX_COUNT = 100;
+const GREP_DEFAULT_TIMEOUT_S = 10;
+const GREP_MAX_TIMEOUT_S = 60;
+const MAX_RG_JSON_LINE_BYTES = 1_600_000;
+const MAX_RG_STDERR_BYTES = 16_000;
 const RG_PATTERN_ERROR_RE =
 	/(?:regex parse error|PCRE2:|unclosed|invalid repetition|look-around|backreference|syntax error|error parsing glob)/iu;
+const fatalUtf8Decoder = new TextDecoder("utf-8", { fatal: true });
 
 function centerOversizedLine(
 	line: string,
@@ -62,6 +68,7 @@ interface SearchOptions {
 	readonly maxCount: number;
 	readonly hidden: boolean;
 	readonly offset: number;
+	readonly timeoutMs: number;
 	readonly signal?: AbortSignal;
 }
 
@@ -155,9 +162,10 @@ function runRipgrepPattern(
 				rgArgs.push("--type-add", `hudson:${filename}`, "--type", "hudson");
 			rgArgs.push("--", pattern, targetAbs);
 
+			const timeoutSignal = AbortSignal.timeout(options.timeoutMs);
 			const combinedSignal = options.signal
-				? AbortSignal.any([fiberSignal, options.signal])
-				: fiberSignal;
+				? AbortSignal.any([fiberSignal, options.signal, timeoutSignal])
+				: AbortSignal.any([fiberSignal, timeoutSignal]);
 
 			const child = spawn(rgBinary, rgArgs, {
 				stdio: ["ignore", "pipe", "pipe"],
@@ -167,8 +175,16 @@ function runRipgrepPattern(
 			let stderrBuf = "";
 			const page = matchPage(pattern, options);
 			let malformed = false;
+			let nonUtf8Error = false;
+			let lineLimitExceeded = false;
 			let stoppedEarly = false;
 			let settled = false;
+
+			const killNow = () => {
+				try {
+					child.kill("SIGKILL");
+				} catch {}
+			};
 
 			const stopEarly = () => {
 				if (stoppedEarly) return;
@@ -187,15 +203,16 @@ function runRipgrepPattern(
 			};
 
 			const onAbort = () => {
-				try {
-					child.kill("SIGTERM");
-				} catch {}
+				killNow();
+				const timedOut = timeoutSignal.aborted && !fiberSignal.aborted && !options.signal?.aborted;
 				finish(
 					Effect.fail(
 						new ToolExecutionError({
-							code: "aborted",
+							code: timedOut ? "timeout" : "aborted",
 							toolName: "grep",
-							message: "grep was aborted.",
+							message: timedOut
+								? `grep timed out after ${Math.round(options.timeoutMs / 1000)}s.`
+								: "grep was aborted.",
 						}),
 					),
 				);
@@ -209,6 +226,12 @@ function runRipgrepPattern(
 
 			const processLine = (line: string) => {
 				if (!line.trim()) return;
+				if (Buffer.byteLength(line, "utf8") > MAX_RG_JSON_LINE_BYTES) {
+					lineLimitExceeded = true;
+					stoppedEarly = true;
+					killNow();
+					return;
+				}
 				let event: unknown;
 				try {
 					event = JSON.parse(line);
@@ -226,12 +249,19 @@ function runRipgrepPattern(
 				const relPath = relative(baseRoot, rawPath) || rawPath;
 				const lineNum = typeof data.line_number === "number" ? data.line_number : 0;
 				const linesObj = isPlainRecord(data.lines) ? data.lines : undefined;
-				const rawText =
-					typeof linesObj?.text === "string"
-						? linesObj.text
-						: typeof linesObj?.bytes === "string"
-							? Buffer.from(linesObj.bytes, "base64").toString("utf8")
-							: "";
+				let rawText = "";
+				if (typeof linesObj?.text === "string") {
+					rawText = linesObj.text;
+				} else if (typeof linesObj?.bytes === "string") {
+					try {
+						rawText = fatalUtf8Decoder.decode(Buffer.from(linesObj.bytes, "base64"));
+					} catch {
+						nonUtf8Error = true;
+						stoppedEarly = true;
+						killNow();
+						return;
+					}
+				}
 				let column = -1;
 				if (eventType === "match") {
 					column = 0;
@@ -262,10 +292,18 @@ function runRipgrepPattern(
 					}
 					nl = stdoutBuf.indexOf("\n");
 				}
+				if (Buffer.byteLength(stdoutBuf, "utf8") > MAX_RG_JSON_LINE_BYTES) {
+					lineLimitExceeded = true;
+					stoppedEarly = true;
+					stdoutBuf = "";
+					killNow();
+				}
 			});
 
 			child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
-				stderrBuf += chunk;
+				if (stderrBuf.length < MAX_RG_STDERR_BYTES) {
+					stderrBuf += chunk.slice(0, MAX_RG_STDERR_BYTES - stderrBuf.length);
+				}
 			});
 
 			child.on("error", (error: NodeJS.ErrnoException) => {
@@ -287,7 +325,55 @@ function runRipgrepPattern(
 
 			child.on("close", (code) => {
 				combinedSignal.removeEventListener("abort", onAbort);
+				if (lineLimitExceeded) {
+					finish(
+						Effect.fail(
+							new ToolExecutionError({
+								code: "failed",
+								toolName: "grep",
+								message: `grep output line exceeded ${MAX_RG_JSON_LINE_BYTES} byte limit.`,
+							}),
+						),
+					);
+					return;
+				}
+				if (nonUtf8Error) {
+					finish(
+						Effect.fail(
+							new ToolExecutionError({
+								code: "failed",
+								toolName: "grep",
+								message: "grep encountered non-UTF-8 file content.",
+							}),
+						),
+					);
+					return;
+				}
 				if (!stoppedEarly && stdoutBuf.trim().length > 0) processLine(stdoutBuf);
+				if (lineLimitExceeded) {
+					finish(
+						Effect.fail(
+							new ToolExecutionError({
+								code: "failed",
+								toolName: "grep",
+								message: `grep output line exceeded ${MAX_RG_JSON_LINE_BYTES} byte limit.`,
+							}),
+						),
+					);
+					return;
+				}
+				if (nonUtf8Error) {
+					finish(
+						Effect.fail(
+							new ToolExecutionError({
+								code: "failed",
+								toolName: "grep",
+								message: "grep encountered non-UTF-8 file content.",
+							}),
+						),
+					);
+					return;
+				}
 				if (malformed || (!stoppedEarly && code !== 0 && code !== 1)) {
 					const details = stderrBuf.trim();
 					const invalid = RG_PATTERN_ERROR_RE.test(details);
@@ -313,9 +399,7 @@ function runRipgrepPattern(
 
 			return Effect.sync(() => {
 				combinedSignal.removeEventListener("abort", onAbort);
-				try {
-					child.kill("SIGTERM");
-				} catch {}
+				killNow();
 			});
 		},
 	);
@@ -325,9 +409,18 @@ const SAVED_OUTPUT_REF_RE = /^(?:blob:[a-f0-9]{64}|cmd:[A-Za-z0-9._-]+)$/u;
 
 function textSearch(pattern: string, options: SearchOptions) {
 	const page = matchPage(pattern, options);
-	const regex = options.fixedStrings
-		? undefined
-		: new RegExp(pattern, options.ignoreCase ? "iu" : "u");
+	let regex: RegExp | undefined;
+	if (!options.fixedStrings) {
+		try {
+			regex = new RegExp(pattern, options.ignoreCase ? "iu" : "u");
+		} catch (error) {
+			throw new ToolExecutionError({
+				code: "invalid_arguments",
+				toolName: "grep",
+				message: `Invalid grep pattern "${pattern}": ${error instanceof Error ? error.message : String(error)}`,
+			});
+		}
+	}
 	const needle = options.ignoreCase ? pattern.toLowerCase() : pattern;
 	const scan = (path: string, text: string) => {
 		const lines = text.split(/\r?\n/u);
@@ -352,39 +445,50 @@ function runFallbackGrepPattern(
 	baseRoot: string,
 	options: SearchOptions,
 ) {
-	return Effect.try({
-		try: () => {
-			const search = textSearch(pattern, options);
-			const { files, unreadable } = collectFiles(targetAbs, {
-				workspaceRoot: baseRoot,
-				...(options.glob !== undefined ? { glob: options.glob } : {}),
-				hidden: options.hidden,
-				limit: Number.POSITIVE_INFINITY,
-			});
-			let partial = unreadable > 0;
-			for (const file of files) {
-				const path = relative(baseRoot, file) || file;
-				let read: ReturnType<typeof readRegularFileOrDir>;
-				try {
-					read = readRegularFileOrDir("grep", file, path, MAX_READ_FILE_BYTES);
-				} catch (error) {
-					if (file === targetAbs) throw error;
-					partial = true;
-					continue;
+	return Effect.gen(function* () {
+		const clock = yield* Clock.Clock;
+		const deadline = Number(clock.monotonicTimeNanosUnsafe() / 1_000_000n) + options.timeoutMs;
+		return yield* Effect.try({
+			try: () => {
+				const search = textSearch(pattern, options);
+				const { files, unreadable } = collectFiles(targetAbs, {
+					workspaceRoot: baseRoot,
+					...(options.glob !== undefined ? { glob: options.glob } : {}),
+					hidden: options.hidden,
+					limit: Number.POSITIVE_INFINITY,
+				});
+				let partial = unreadable > 0;
+				for (const file of files) {
+					if (Number(clock.monotonicTimeNanosUnsafe() / 1_000_000n) > deadline) {
+						throw new ToolExecutionError({
+							code: "timeout",
+							toolName: "grep",
+							message: `grep timed out after ${Math.round(options.timeoutMs / 1000)}s.`,
+						});
+					}
+					const path = relative(baseRoot, file) || file;
+					let read: ReturnType<typeof readRegularFileOrDir>;
+					try {
+						read = readRegularFileOrDir("grep", file, path, MAX_READ_FILE_BYTES);
+					} catch (error) {
+						if (file === targetAbs) throw error;
+						partial = true;
+						continue;
+					}
+					if (read.kind !== "file" || hasBinaryNul(read.bytes)) continue;
+					if (!search.scan(path, fatalUtf8Decoder.decode(read.bytes))) break;
 				}
-				if (read.kind !== "file" || hasBinaryNul(read.bytes)) continue;
-				if (!search.scan(path, read.bytes.toString("utf8"))) break;
-			}
-			return partial ? { ...search.result(), incomplete: true } : search.result();
-		},
-		catch: (error) =>
-			error instanceof ToolExecutionError
-				? error
-				: new ToolExecutionError({
-						code: "failed",
-						toolName: "grep",
-						message: `Search incomplete: ${error instanceof Error ? error.message : String(error)}`,
-					}),
+				return partial ? { ...search.result(), incomplete: true } : search.result();
+			},
+			catch: (error) =>
+				error instanceof ToolExecutionError
+					? error
+					: new ToolExecutionError({
+							code: "failed",
+							toolName: "grep",
+							message: `Search incomplete: ${error instanceof Error ? error.message : String(error)}`,
+						}),
+		});
 	});
 }
 
@@ -412,20 +516,6 @@ export function executeGrepTool(
 		}
 
 		const fixedStrings = args.fixed_strings === true;
-		if (!fixedStrings) {
-			for (const pat of patternList) {
-				try {
-					new RegExp(pat, "u");
-				} catch (error) {
-					return yield* new ToolExecutionError({
-						code: "invalid_arguments",
-						toolName: "grep",
-						message: `Invalid regex "${pat}": ${error instanceof Error ? error.message : String(error)}`,
-					});
-				}
-			}
-		}
-
 		const pathArg = typeof args.path === "string" ? args.path : ".";
 		const ignoreCase = args.ignore_case === true;
 		const context =
@@ -437,6 +527,10 @@ export function executeGrepTool(
 				: GREP_DEFAULT_MAX_COUNT;
 		const hidden = args.hidden === true;
 		const offset = typeof args.offset === "number" && args.offset > 0 ? Math.floor(args.offset) : 0;
+		const timeoutSecs =
+			typeof args.timeout_s === "number" && Number.isFinite(args.timeout_s)
+				? Math.max(1, Math.min(GREP_MAX_TIMEOUT_S, Math.floor(args.timeout_s)))
+				: GREP_DEFAULT_TIMEOUT_S;
 		const glob = typeof args.glob === "string" ? args.glob : undefined;
 		const rgBinary = access?.ripgrepBinary ?? "rg";
 
@@ -449,6 +543,7 @@ export function executeGrepTool(
 			maxCount,
 			hidden,
 			offset,
+			timeoutMs: timeoutSecs * 1000,
 			...(ctx.signal ? { signal: ctx.signal } : {}),
 		};
 		const results: SinglePatternGrepResult[] = [];
@@ -463,9 +558,22 @@ export function executeGrepTool(
 				};
 			const text = new TextDecoder().decode(saved);
 			for (const pattern of patternList) {
-				const search = textSearch(pattern, options);
-				search.scan(pathArg, text);
-				results.push(search.result());
+				const found = yield* Effect.try({
+					try: () => {
+						const search = textSearch(pattern, options);
+						search.scan(pathArg, text);
+						return search.result();
+					},
+					catch: (error) =>
+						error instanceof ToolExecutionError
+							? error
+							: new ToolExecutionError({
+									code: "failed",
+									toolName: "grep",
+									message: error instanceof Error ? error.message : String(error),
+								}),
+				});
+				results.push(found);
 			}
 		} else {
 			const { absolutePath } = yield* resolveWorkspacePath("grep", pathArg, ctx, access);

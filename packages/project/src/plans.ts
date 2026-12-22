@@ -8,6 +8,18 @@ import { readableMemoryAudience } from "./executive-memory.ts";
 import { canAccessPrivateMemory, explainMemoryEntry, type MemoryEntryRecord } from "./memory.ts";
 import { type MemoryReadArgs, searchScopeMemory, type UtilityAbortError } from "./memory-search.ts";
 import { routeMemberObservation } from "./mission-sweeps.ts";
+import {
+	type CoordinatorSweepResult,
+	collectWorkspaceOverlapIncidents,
+	handlePrematureIdleWorker,
+	type ObservedWorker,
+	type RecordSweepIncidentFn,
+	resolvePrematureIdleIncident,
+	type SweepIncident,
+} from "./plans-idle.ts";
+
+export type { ObservedWorker };
+
 import { isAudienceVisible } from "./projection.ts";
 import { RefusalSignal } from "./refusals.ts";
 import {
@@ -587,55 +599,6 @@ const SWEEP_OWNER_QUESTION_RECHECK_MS = 15 * 60_000;
 const SWEEP_SILENT_RUNNING_PROBE_MS = 45 * 60_000;
 const SWEEP_POST_SETTLEMENT_PROOF_MS = 10 * 60_000;
 
-export interface ObservedWorker {
-	readonly hostId?: string;
-	readonly epoch?: number;
-	readonly missionId?: string;
-	readonly generation?: number;
-	readonly threadId: string;
-	readonly bindingId: string;
-	readonly kind: "formal_seat" | "spawned" | "adopted";
-	readonly runId: string | null;
-	readonly sourceRevision: number;
-	readonly state: "running" | "waiting_owner" | "settled" | "failed" | "idle";
-	readonly hostReachable: boolean;
-	readonly silentForMs: number;
-	readonly settledForMs?: number;
-	readonly workItemOpen?: boolean;
-	readonly hasProof?: boolean;
-	readonly repoId?: string;
-	readonly workspaceMode?: "independent" | "shared";
-	readonly changedPaths?: readonly string[];
-	readonly renamedPaths?: readonly { readonly from: string; readonly to: string }[];
-}
-
-interface SweepIncident {
-	readonly incidentKey: string;
-	readonly reason:
-		| "owner_question_link"
-		| "owner_question_recheck"
-		| "running_silent_probe"
-		| "settled_missing_proof"
-		| "terminal_failure"
-		| "workspace_overlap";
-	readonly bindingId: string;
-	readonly detail: string;
-}
-
-interface CoordinatorSweepResult {
-	readonly inspectedWorkers: number;
-	readonly incidents: readonly SweepIncident[];
-	readonly wakesTriggered: number;
-	readonly ownerNoticesTriggered: number;
-}
-
-const MULTI_SLASH_RE = /\/+/gu;
-
-function normalizeRepoPath(p: string): string {
-	const slashed = p.replaceAll("\\", "/").replace(MULTI_SLASH_RE, "/");
-	return slashed.startsWith("./") ? slashed.slice(2) : slashed;
-}
-
 export function runCoordinatorSweep(
 	conn: SqliteConnection,
 	workers: readonly ObservedWorker[],
@@ -644,19 +607,21 @@ export function runCoordinatorSweep(
 	return runSyncSavepointOutcome(conn, "plan062_sweep", (tx) => {
 		const incidents: SweepIncident[] = [];
 		const newlyAlerted: SweepIncident[] = [];
-		const recordIncident = (
-			key: string,
-			bindingId: string,
-			runId: string | null,
-			reason: SweepIncident["reason"],
-			sourceRevision: number,
-			detail: string,
-		): void => {
+		const recordIncident: RecordSweepIncidentFn = (
+			key,
+			bindingId,
+			runId,
+			reason,
+			sourceRevision,
+			detail,
+			options,
+		) => {
 			const existing = tx.get<{ readonly source_revision: number; readonly state: string }>(
 				"SELECT source_revision, state FROM coordinator_incidents WHERE incident_key = ?",
 				key,
 			);
 			const isNewAlert =
+				options?.forceAlert === true ||
 				existing === undefined ||
 				existing.state !== "open" ||
 				existing.source_revision < sourceRevision;
@@ -694,7 +659,7 @@ export function runCoordinatorSweep(
 						w.epoch,
 						w.missionId,
 						w.generation,
-						key,
+						options?.routeKey ?? key,
 						reason,
 						sourceRevision,
 						detail,
@@ -706,6 +671,11 @@ export function runCoordinatorSweep(
 		};
 
 		for (const w of workers) {
+			if (w.state === "idle" && w.runId !== null) {
+				handlePrematureIdleWorker(tx, w, nowMs, recordIncident);
+				continue;
+			}
+			resolvePrematureIdleIncident(tx, w, nowMs);
 			if (w.state === "waiting_owner") {
 				recordIncident(
 					`${w.bindingId}:${w.runId ?? "none"}:owner_question_link`,
@@ -767,46 +737,7 @@ export function runCoordinatorSweep(
 			}
 		}
 
-		const independentByRepo = new Map<
-			string,
-			{ readonly worker: ObservedWorker; readonly paths: Set<string> }[]
-		>();
-		for (const w of workers) {
-			if (w.workspaceMode !== "independent" || !w.repoId) continue;
-			const set = new Set<string>();
-			for (const p of w.changedPaths ?? []) set.add(normalizeRepoPath(p));
-			for (const r of w.renamedPaths ?? []) {
-				set.add(normalizeRepoPath(r.from));
-				set.add(normalizeRepoPath(r.to));
-			}
-			if (set.size === 0) continue;
-			const list = independentByRepo.get(w.repoId) ?? [];
-			list.push({ worker: w, paths: set });
-			independentByRepo.set(w.repoId, list);
-		}
-
-		for (const [repoId, group] of independentByRepo.entries()) {
-			for (const [i, a] of group.entries()) {
-				for (const b of group.slice(i + 1)) {
-					const overlapping: string[] = [];
-					for (const p of a.paths) {
-						if (b.paths.has(p)) overlapping.push(p);
-					}
-					if (overlapping.length > 0) {
-						const pair = [a.worker.threadId, b.worker.threadId].sort().join("|");
-						overlapping.sort();
-						recordIncident(
-							`overlap:${repoId}:${pair}:${overlapping.join(",")}`,
-							pair,
-							null,
-							"workspace_overlap",
-							Math.max(a.worker.sourceRevision, b.worker.sourceRevision),
-							`Overlapping changed paths in ${repoId}: ${overlapping.join(", ")}`,
-						);
-					}
-				}
-			}
-		}
+		collectWorkspaceOverlapIncidents(workers, recordIncident);
 
 		return {
 			inspectedWorkers: workers.length,

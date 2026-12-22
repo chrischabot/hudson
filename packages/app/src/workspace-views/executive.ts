@@ -14,6 +14,7 @@ import {
 } from "@hudson/ui";
 import { defaultSpaceRefreshPrompt, HUDSON_MIGRATION_PROMPT } from "@hudson/ui-logic";
 import * as Schema from "effect/Schema";
+import { TeamProposalCardWithPicker } from "../agents/view.ts";
 import { memoryRowControls } from "../frontstage-view.ts";
 import { renderB1Placeholder } from "./placeholder.ts";
 import type {
@@ -106,6 +107,21 @@ function watchPresentation<Msg>(h: Html.H<Msg>, body: Readonly<Record<string, un
 	);
 }
 
+function approvalActionLines(action: unknown): readonly string[] {
+	if (typeof action === "string") return [action];
+	if (!action || typeof action !== "object") return [String(action ?? "")];
+	return Object.entries(action as Record<string, unknown>).map(([k, v]) => {
+		const label = k.replaceAll("_", " ").replace(/([a-z])([A-Z])/gu, "$1 $2");
+		const val =
+			typeof v === "string" || typeof v === "number" || typeof v === "boolean"
+				? String(v)
+				: Array.isArray(v)
+					? v.map((item) => String(item)).join(", ")
+					: "configured";
+		return `${label.charAt(0).toUpperCase()}${label.slice(1)}: ${val}`;
+	});
+}
+
 function reportCards<Msg>(
 	h: Html.H<Msg>,
 	reports: readonly ProjectReportData[],
@@ -162,20 +178,30 @@ export function executiveRoomView<Msg>(
 						.children(
 							h.h3.children(c.question),
 							c.approval
-								? h.details
-										.attr("open", "")
+								? h.section
+										.attr("data-slot", "approval-receipt-card")
 										.children(
-											h.summary.children(`Approval terms for ${c.approval.option}`),
-											h.p.children(JSON.stringify(c.approval.terms.action)),
-											h.p.children(
-												"Effect " +
-													c.approval.terms.effectKey +
-													" · thread " +
-													c.approval.terms.thread +
-													" · generation " +
-													c.approval.terms.generation,
-											),
-											h.p.children(`Expires ${new Date(c.approval.terms.expiresMs).toUTCString()}`),
+											h.p
+												.attr("data-slot", "approval-receipt-summary")
+												.children(`Approval terms for ${c.approval.option}`),
+											h.ul
+												.attr("data-slot", "approval-receipt-terms")
+												.children(
+													approvalActionLines(c.approval.terms.action).map((line, idx) =>
+														h.li.key(String(idx)).children(line),
+													),
+												),
+											h.p
+												.attr("data-slot", "approval-receipt-expiry")
+												.children(`Expires ${new Date(c.approval.terms.expiresMs).toUTCString()}`),
+											h.details
+												.attr("data-slot", "approval-receipt-details")
+												.children(
+													h.summary.children("Technical receipt details"),
+													h.p.children(
+														`Effect ${c.approval.terms.effectKey} · thread ${c.approval.terms.thread} · generation ${c.approval.terms.generation}`,
+													),
+												),
 										)
 								: null,
 							c.expired
@@ -283,6 +309,20 @@ export function ProjectAndChiefScreenView<Msg>(
 						onReject: (id, rev) => options.callbacks.onPlanDecision(id, rev, "reject"),
 					})
 				: null,
+			options.data.proposalCard !== undefined && options.callbacks.onProposalLaunch !== undefined
+				? TeamProposalCardWithPicker(h, {
+						proposal: options.data.proposalCard.card,
+						...(options.data.proposalCard.activePicker !== undefined
+							? { activePicker: options.data.proposalCard.activePicker }
+							: {}),
+						onPickAgent: (payload) =>
+							options.callbacks.onProposalPick?.(payload) ?? options.callbacks.onNavigate("/chief"),
+						onLaunch: options.callbacks.onProposalLaunch,
+						onPickerEvent: (ev) =>
+							options.callbacks.onProposalPickerEvent?.(ev) ??
+							options.callbacks.onNavigate("/chief"),
+					})
+				: null,
 			executiveRoomView(h, options.data.room, options.data.decisionLink),
 			options.data.briefingError
 				? h.p.attr("role", "status").children(options.data.briefingError)
@@ -327,25 +367,28 @@ export function ProjectAndChiefScreenView<Msg>(
 						title: space.title,
 						description: space.description,
 						children: [
-							Textarea(h, {
-								value: space.sqlQuery,
-								rows: 3,
-								ariaLabel: "Space SQL query",
-								onUpdate: options.callbacks.onSpaceSqlChange,
-							}),
-							Button(h, {
-								variant: "secondary",
-								size: "sm",
-								onPress: options.callbacks.onSpaceRefresh(space.slug, refreshPrompt),
-								children: "Refresh space",
-							}),
 							Table(h, {
 								caption: space.title,
 								columns: space.columns,
 								rows: space.rows,
 							}),
+							h.details.attr("data-slot", "space-sql-disclosure").children(
+								h.summary.children("Inspect backing data (SQL)"),
+								Textarea(h, {
+									value: space.sqlQuery,
+									rows: 3,
+									ariaLabel: "Space SQL query",
+									onUpdate: options.callbacks.onSpaceSqlChange,
+								}),
+								Button(h, {
+									variant: "secondary",
+									size: "sm",
+									onPress: options.callbacks.onSpaceRefresh(space.slug, refreshPrompt),
+									children: "Refresh space",
+								}),
+							),
 						],
-					})
+					}).attr("data-slot", "interactive-page")
 				: null,
 			Card(h, {
 				title: "Events",

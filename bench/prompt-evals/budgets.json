@@ -19,56 +19,57 @@
 		"packages/agent/skills/self-awareness/SKILL.md": 1159,
 		"packages/agent/skills/deliverable-verification/SKILL.md": 1301,
 		"packages/agent/skills/wide-research/SKILL.md": 1155,
+		"packages/agent/skills/team-composition/SKILL.md": 1549,
 		"packages/agent/skills/skill-creator/SKILL.md": 1291
 	},
 	"assembled": {
 		"thread": {
-			"instructions": 5422,
-			"tools": 8468
+			"instructions": 5574,
+			"tools": 8519
 		},
 		"thread-reasoning": {
-			"instructions": 5553,
+			"instructions": 5705,
 			"tools": 0
 		},
 		"thread-utility": {
-			"instructions": 5534,
+			"instructions": 5686,
 			"tools": 0
 		},
 		"thread-vision": {
-			"instructions": 5543,
+			"instructions": 5695,
 			"tools": 0
 		},
 		"helper": {
 			"instructions": 2902,
-			"tools": 4950
+			"tools": 5032
 		},
 		"helper-reviewer": {
 			"instructions": 3142,
 			"tools": 0
 		},
 		"ops": {
-			"instructions": 4471,
-			"tools": 11047
+			"instructions": 4623,
+			"tools": 11001
 		},
 		"mission": {
-			"instructions": 4687,
-			"tools": 15319
+			"instructions": 4839,
+			"tools": 15170
 		},
 		"chief": {
-			"instructions": 4585,
-			"tools": 12452
+			"instructions": 4755,
+			"tools": 12437
 		},
 		"manager": {
-			"instructions": 4553,
-			"tools": 12452
+			"instructions": 4705,
+			"tools": 12437
 		},
 		"staff": {
-			"instructions": 4421,
+			"instructions": 4573,
 			"tools": 0
 		},
 		"errand": {
-			"instructions": 4363,
-			"tools": 4904
+			"instructions": 4515,
+			"tools": 4986
 		}
 	}
 }

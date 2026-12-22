@@ -1,7 +1,8 @@
+import { canonicalJson } from "@hudson/protocol/canonical";
 import { derivedKey } from "@hudson/protocol/crypto";
 import type { DecisionRequest, DecisionResult } from "@hudson/shared/decisions";
 import { scoreAnswer } from "@hudson/shared/decisions";
-import type { SqliteConnection } from "@hudson/store/sqlite";
+import type { SqliteConnection, SqliteReadSyncTx } from "@hudson/store/sqlite";
 import * as Effect from "effect/Effect";
 import { readableMemoryAudience } from "./executive-memory.ts";
 import {
@@ -10,6 +11,7 @@ import {
 	type MemoryEntryRecord,
 	recordMemoryDelivery,
 } from "./memory.ts";
+import { forgottenSpans } from "./memory-origins.ts";
 import { RefusalSignal } from "./refusals.ts";
 import { type ProjectStorageError, runSyncSavepointOutcome } from "./storage.ts";
 
@@ -58,12 +60,137 @@ function tokenizeQuery(query: string): readonly string[] {
 	return query
 		.trim()
 		.split(/\s+/u)
-		.map((t) => t.replace(/[^a-zA-Z0-9_-]/gu, ""))
+		.map((t) => t.replace(/[^\p{L}\p{N}_-]/gu, ""))
 		.filter((t) => t.length > 0);
 }
 
 function escapeFtsTerm(term: string): string {
 	return `"${term.replaceAll('"', '""')}"`;
+}
+
+export interface ExecutiveMemorySearchRow {
+	readonly id: string;
+	readonly revision: number;
+	readonly audience: string;
+	readonly source_spans: string;
+	readonly subject: string;
+	readonly text: string;
+	readonly category: string;
+	readonly privacy: string;
+	readonly tags: string;
+}
+
+export function searchExecutiveMemoryFtsSync(
+	tx: SqliteReadSyncTx,
+	args: {
+		readonly scope: string;
+		readonly entryId?: string;
+		readonly query: string;
+		readonly isOwner: boolean;
+		readonly audience: readonly string[];
+		readonly limit: number;
+		readonly offset: number;
+	},
+): readonly ExecutiveMemorySearchRow[] {
+	const trimmed = args.query.trim();
+	if (trimmed.length === 0) return [];
+	const tokens = tokenizeQuery(trimmed);
+	const audienceJson = canonicalJson(args.audience);
+	const privacySql = `(? = 1 OR (e.privacy = 'normal' AND json_array_length(r.source_spans) > 0 AND EXISTS(SELECT 1 FROM json_each(r.audience) a, json_each(?) recipient WHERE recipient.value <> 'owner' AND (a.value = recipient.value OR a.value = '*'))))`;
+	const forgottenSql = `NOT ${forgottenSpans("r.source_spans")}`;
+
+	const runFts = (
+		table: "mem_entry_fts" | "mem_entry_fts_trigram",
+		matchExpr: string,
+	): readonly ExecutiveMemorySearchRow[] =>
+		tx.all<ExecutiveMemorySearchRow>(
+			`SELECT e.id, e.category, e.tags, e.privacy, r.revision, r.audience, r.source_spans, e.subject, e.text
+			 FROM ${table} f
+			 JOIN mem_entry e ON e.id = f.entry_id
+			 JOIN mem_revision_sources r ON r.entry_id = e.id AND r.revision = e.revision
+			 WHERE ${table} MATCH ?
+				AND e.scope = ?
+				AND e.status = 'active'
+				AND (? IS NULL OR e.id = ?)
+				AND ${privacySql}
+				AND ${forgottenSql}
+			 ORDER BY bm25(${table}) ASC, e.id ASC
+			 LIMIT ? OFFSET ?`,
+			matchExpr,
+			args.scope,
+			args.entryId ?? null,
+			args.entryId ?? null,
+			Number(args.isOwner),
+			audienceJson,
+			args.limit,
+			args.offset,
+		);
+
+	const hasFts = (table: "mem_entry_fts" | "mem_entry_fts_trigram", matchExpr: string): boolean =>
+		tx.get<{ readonly ok: number }>(
+			`SELECT 1 AS ok
+			 FROM ${table} f
+			 JOIN mem_entry e ON e.id = f.entry_id
+			 JOIN mem_revision_sources r ON r.entry_id = e.id AND r.revision = e.revision
+			 WHERE ${table} MATCH ?
+				AND e.scope = ?
+				AND e.status = 'active'
+				AND (? IS NULL OR e.id = ?)
+				AND ${privacySql}
+				AND ${forgottenSql}
+			 LIMIT 1`,
+			matchExpr,
+			args.scope,
+			args.entryId ?? null,
+			args.entryId ?? null,
+			Number(args.isOwner),
+			audienceJson,
+		) !== undefined;
+
+	if (tokens.length > 0) {
+		const strictExpr = tokens.map(escapeFtsTerm).join(" AND ");
+		const strictHits = runFts("mem_entry_fts", strictExpr);
+		if (strictHits.length > 0 || (args.offset > 0 && hasFts("mem_entry_fts", strictExpr))) {
+			return strictHits;
+		}
+		if (tokens.length > 1) {
+			const relaxedExpr = tokens.map(escapeFtsTerm).join(" OR ");
+			const relaxedHits = runFts("mem_entry_fts", relaxedExpr);
+			if (relaxedHits.length > 0 || (args.offset > 0 && hasFts("mem_entry_fts", relaxedExpr))) {
+				return relaxedHits;
+			}
+		}
+	}
+	if (trimmed.length >= 3) {
+		const trigramHits = runFts("mem_entry_fts_trigram", escapeFtsTerm(trimmed));
+		if (trigramHits.length > 0) return trigramHits;
+	}
+	if (tokens.length === 0) {
+		const likePattern = `%${escapeSqlLikePattern(trimmed.toLowerCase())}%`;
+		return tx.all<ExecutiveMemorySearchRow>(
+			`SELECT e.id, e.category, e.tags, e.privacy, r.revision, r.audience, r.source_spans, e.subject, e.text
+			 FROM mem_entry e
+			 JOIN mem_revision_sources r ON r.entry_id = e.id AND r.revision = e.revision
+			 WHERE e.scope = ?
+				AND e.status = 'active'
+				AND (? IS NULL OR e.id = ?)
+				AND ${privacySql}
+				AND ${forgottenSql}
+				AND (LOWER(e.subject) LIKE ? ESCAPE '\\' OR LOWER(e.text) LIKE ? ESCAPE '\\')
+			 ORDER BY e.id ASC
+			 LIMIT ? OFFSET ?`,
+			args.scope,
+			args.entryId ?? null,
+			args.entryId ?? null,
+			Number(args.isOwner),
+			audienceJson,
+			likePattern,
+			likePattern,
+			args.limit,
+			args.offset,
+		);
+	}
+	return [];
 }
 
 export interface UtilityAbortError {

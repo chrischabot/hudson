@@ -1,13 +1,15 @@
-import type { CommandCategory, CommandContext } from "@hudson/ui-logic";
+import {
+	type CommandCategory,
+	type CommandContext,
+	DEBUG_THREAD_COMMAND_ID,
+} from "@hudson/ui-logic";
 import * as Effect from "effect/Effect";
 import { resolveWorkspaceRoute, SETTINGS_TEXT_SIZES } from "../workspace-views.ts";
 import type { ShellControllerRuntime } from "./controller-context.ts";
 import { applyQuestionnaireAnswer, applyQuestionnaireStep } from "./root-handlers.ts";
-import { decodeStrictSspParams } from "./ssp-helpers.ts";
 
 export function registerShellCommands(runtime: ShellControllerRuntime): void {
-	const { commands, options, toaster, state, receipts, services, nextIntentId, flushOutbox } =
-		runtime;
+	const { commands, options, toaster, state, services } = runtime;
 	const controller = runtime.getController();
 
 	const activeDoc = () =>
@@ -118,6 +120,18 @@ export function registerShellCommands(runtime: ShellControllerRuntime): void {
 	registerCmd("app.back", "Back", "Navigation", () => controller.back());
 	registerCmd("app.forward", "Forward", "Navigation", () => controller.forward());
 	registerCmd("thread.new", "New thread", "Thread", () => controller.navigate("/new"));
+	registerCmd(DEBUG_THREAD_COMMAND_ID, "New local debug thread", "Thread", () =>
+		controller.createDebugThread(),
+	);
+	registerCmd("view.split-swap", "Swap split panes", "Navigation", () =>
+		controller.dispatchWorkbenchAction({ type: "split.swap" }),
+	);
+	registerCmd("view.unsplit", "Close split view", "Navigation", () =>
+		controller.dispatchWorkbenchAction({ type: "split.unsplit" }),
+	);
+	registerCmd("view.sortie", "Sortie fleet globe", "App", () =>
+		controller.dispatchWorkbenchAction({ type: "sortie.toggle" }),
+	);
 	registerCmd("thread.choose-location", "New thread in another location", "Thread", () =>
 		controller.navigate("/hosts"),
 	);
@@ -350,20 +364,7 @@ export function registerShellCommands(runtime: ShellControllerRuntime): void {
 	});
 	registerCmd("thread.pin", "Pin or unpin thread", "Thread", () => {
 		const tid = currentThreadId();
-		const thread = tid ? state.workspace.threads[tid] : undefined;
-		if (!tid || tid === "_new_" || !thread) return;
-		const pinned = (state.workspace.directory.threads.get(tid)?.pinnedAt ?? null) === null;
-		return Effect.gen(function* () {
-			yield* receipts.submitDurableIntent({
-				clientIntentId: nextIntentId(`thread-pin-${tid}`),
-				hostId: thread.hostId,
-				threadId: tid,
-				operationKind: "mutation",
-				targetKey: `thread.pin:${tid}`,
-				payload: yield* decodeStrictSspParams("thread.pin", { threadId: tid, pinned }),
-			});
-			yield* flushOutbox;
-		});
+		if (tid && tid !== "_new_") return controller.runThreadAction(tid, "pin");
 	});
 	const pendingQuestionnaire = () => {
 		const tid = currentThreadId();

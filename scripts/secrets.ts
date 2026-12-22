@@ -5,8 +5,22 @@ import { basename, extname, join, resolve } from "node:path";
 const root = resolve(import.meta.dir, "..");
 const allowlistRel = "scripts/secrets-allowlist.json";
 const allowlistPath = join(root, allowlistRel);
-const args = new Set(process.argv.slice(2));
+const argv = process.argv.slice(2);
+const args = new Set(argv);
 const jsonOutput = args.has("--json");
+const parseGitRange = (): string | undefined => {
+	let range: string | undefined;
+	for (let i = 0; i < argv.length; i += 1) {
+		const arg = argv[i] ?? "";
+		if (arg.startsWith("--git-range=")) range = arg.slice("--git-range=".length);
+		else if (arg === "--git-range") range = argv[++i];
+	}
+	if (range !== undefined && (range.length === 0 || range.startsWith("-"))) {
+		throw new Error(`secrets: invalid --git-range "${range}"`);
+	}
+	return range;
+};
+const gitRange = parseGitRange();
 
 const BINARY_PROBE_BYTES = 8000;
 
@@ -442,7 +456,53 @@ const loadAllowlist = (): { entries: AllowEntry[]; errors: string[] } => {
 const allowKey = (path: string, rule: string, fingerprint: string): string =>
 	`${path}\0${rule}\0${fingerprint}`;
 
-const files = listFiles();
+const scanGitRange = (
+	range: string,
+	allowed: ReadonlyMap<string, AllowEntry>,
+	usedAllow: Set<string>,
+	findings: Finding[],
+): number => {
+	const proc = Bun.spawnSync(
+		["git", "log", "--diff-merges=first-parent", "-p", "--no-color", "-U0", range],
+		{ cwd: root, stdout: "pipe", stderr: "pipe" },
+	);
+	if (proc.exitCode !== 0) {
+		throw new Error(`secrets: git log failed: ${new TextDecoder().decode(proc.stderr)}`);
+	}
+	const diff = new TextDecoder().decode(proc.stdout);
+	const filesSeen = new Set<string>();
+	let currentFile: string | undefined;
+	let currentLine = 0;
+	for (const rawLine of diff.split("\n")) {
+		if (rawLine.startsWith("+++ ")) {
+			const target = rawLine.slice(4).trim();
+			currentFile = target.startsWith("b/") ? target.slice(2) : undefined;
+			if (currentFile) filesSeen.add(currentFile);
+			continue;
+		}
+		if (rawLine.startsWith("--- ")) continue;
+		if (rawLine.startsWith("@@ ")) {
+			const match = /\+(\d+)/u.exec(rawLine);
+			currentLine = match ? Number(match[1]) : 1;
+			continue;
+		}
+		if (currentFile && rawLine.startsWith("+")) {
+			const lineText = rawLine.slice(1);
+			for (const finding of scanFile(currentFile, lineText)) {
+				const adjusted: Finding = { ...finding, line: currentLine };
+				const key = allowKey(adjusted.path, adjusted.rule, adjusted.fingerprint);
+				if (allowed.has(key)) {
+					usedAllow.add(key);
+					continue;
+				}
+				findings.push(adjusted);
+			}
+			currentLine += 1;
+		}
+	}
+	return filesSeen.size;
+};
+
 const { entries: allowEntries, errors: allowErrors } = loadAllowlist();
 const allowed = new Map(
 	allowEntries.map((entry) => [allowKey(entry.path, entry.rule, entry.fingerprint), entry]),
@@ -451,25 +511,33 @@ const usedAllow = new Set<string>();
 const findings: Finding[] = [];
 let scanned = 0;
 
-for (const rel of files) {
-	const text = readText(rel);
-	if (text === undefined) continue;
-	scanned += 1;
-	for (const finding of scanFile(rel, text)) {
-		const key = allowKey(finding.path, finding.rule, finding.fingerprint);
-		if (allowed.has(key)) {
-			usedAllow.add(key);
-			continue;
+if (gitRange !== undefined) {
+	scanned = scanGitRange(gitRange, allowed, usedAllow, findings);
+} else {
+	const files = listFiles();
+	for (const rel of files) {
+		const text = readText(rel);
+		if (text === undefined) continue;
+		scanned += 1;
+		for (const finding of scanFile(rel, text)) {
+			const key = allowKey(finding.path, finding.rule, finding.fingerprint);
+			if (allowed.has(key)) {
+				usedAllow.add(key);
+				continue;
+			}
+			findings.push(finding);
 		}
-		findings.push(finding);
 	}
 }
 
 findings.sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line || a.column - b.column);
 
-const stale = allowEntries.filter(
-	(entry) => !usedAllow.has(allowKey(entry.path, entry.rule, entry.fingerprint)),
-);
+const stale =
+	gitRange !== undefined
+		? []
+		: allowEntries.filter(
+				(entry) => !usedAllow.has(allowKey(entry.path, entry.rule, entry.fingerprint)),
+			);
 
 if (jsonOutput) {
 	console.log(

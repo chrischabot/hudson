@@ -227,6 +227,7 @@ export interface HostEdgeUplinkOptions {
 		readonly sourceId: string;
 		readonly provider: string;
 	}) => Effect.Effect<readonly VerifiedSource[], HostCallError>;
+	readonly onWebhookEvent?: (draft: ReceivedEventDraft) => Effect.Effect<void>;
 }
 
 export interface HostEdgeUplinkService {
@@ -1657,17 +1658,13 @@ export function makeHostEdgeUplink(options: HostEdgeUplinkOptions): HostEdgeUpli
 					.pipe(Effect.result);
 
 				if (admitRes._tag === "Success") {
-					for (const eventId of singleGroupEventIds) {
-						atomicallyMarkedEventIds.add(eventId);
-					}
-					if (items.length > 1) {
-						folded += items.length - 1;
-					}
+					if (options.onWebhookEvent) yield* options.onWebhookEvent(tail.draft).pipe(Effect.ignore);
+					for (const eventId of singleGroupEventIds) atomicallyMarkedEventIds.add(eventId);
+					if (items.length > 1) folded += items.length - 1;
 				} else {
 					for (const it of items) {
-						if (!failedStagedOffers.has(it.offer.eventId)) {
+						if (!failedStagedOffers.has(it.offer.eventId))
 							failedStagedOffers.set(it.offer.eventId, admitRes.failure.message);
-						}
 					}
 				}
 			}

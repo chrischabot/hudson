@@ -25,7 +25,75 @@ const ALLOWED_TRANSPORT_HEADERS: ReadonlySet<string> = new Set([
 	"openai-beta",
 	"x-client-request-id",
 	"session_id",
+	"session-id",
+	"thread-id",
+	"x-api-key",
+	"anthropic-version",
+	"anthropic-beta",
+	"x-goog-api-key",
+	"api-revision",
+	"http-referer",
+	"x-title",
 ]);
+
+const UPLOAD_CHUNK_BYTES = 65_536;
+
+interface MeteredUpload {
+	readonly totalBytes: () => number;
+	readonly handedOverBytes: () => number;
+	readonly unfinished: () => boolean;
+	readonly createStream: () => ReadableStream<Uint8Array>;
+}
+
+function createMeteredUpload(
+	bytes: Uint8Array<ArrayBuffer>,
+	chunkBytes = UPLOAD_CHUNK_BYTES,
+): MeteredUpload {
+	const total = bytes.byteLength;
+	const pieceSize = Math.max(1, Math.min(chunkBytes, total || 1));
+	let handedOver = 0;
+	return {
+		totalBytes: () => total,
+		handedOverBytes: () => handedOver,
+		unfinished: () => handedOver < total,
+		createStream: () => {
+			let offset = 0;
+			return new ReadableStream<Uint8Array>({
+				pull(controller) {
+					if (offset >= total) {
+						controller.close();
+						return;
+					}
+					const end = Math.min(total, offset + pieceSize);
+					const slice = bytes.subarray(offset, end);
+					offset = end;
+					handedOver = end;
+					controller.enqueue(slice);
+					if (offset >= total) controller.close();
+				},
+			});
+		},
+	};
+}
+
+function buildUploadAwareTransportError(
+	base: {
+		readonly code: "header_timeout" | "network_error" | "websocket_closed";
+		readonly status?: number;
+		readonly message: string;
+	},
+	upload?: MeteredUpload,
+): TransportError {
+	const unfinished = upload ? upload.unfinished() : false;
+	return new TransportError({
+		code: base.code,
+		...(base.status !== undefined ? { status: base.status } : {}),
+		message: base.message,
+		...(unfinished && upload
+			? { uploadUnfinished: true, uploadHandedOverBytes: upload.handedOverBytes() }
+			: {}),
+	});
+}
 
 export type UnderlyingFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
@@ -42,7 +110,10 @@ export interface HudsonGuardedFetchConfig {
 	readonly capabilities?: Partial<ModelCapabilities> | (() => Partial<ModelCapabilities>);
 	readonly defaultHeaders?: Record<string, string>;
 	readonly headerTimeoutMs?: number;
+	readonly firstEventTimeoutMs?: number;
+	readonly thinkingTimeoutMs?: number;
 	readonly eventIdleTimeoutMs?: number;
+	readonly meteredUpload?: boolean;
 	readonly clock?: Clock.Clock;
 	readonly onDispatch?: (info: {
 		readonly url: string;
@@ -246,9 +317,15 @@ function encodeGuardedPayload(
 	});
 }
 
+const THINKING_FRAME_RE =
+	/"(?:thinking_delta|thinking|reasoning)"|"thought"\s*:\s*true|event:\s*ping/iu;
+const CONTENT_FRAME_RE = /"(?:text_delta|input_json_delta|functionCall)"/iu;
+
 function wrapBodyWithIdleTimeout(
 	body: ReadableStream<Uint8Array>,
 	clock: Clock.Clock,
+	firstEventTimeoutMs: number,
+	thinkingTimeoutMs: number,
 	idleTimeoutMs: number,
 	callerSignal: AbortSignal | undefined,
 ): ReadableStream<Uint8Array> {
@@ -257,6 +334,7 @@ function wrapBodyWithIdleTimeout(
 	let watchdogArmed = false;
 	let lastBreak = false;
 	let lastCr = false;
+	let frameTail = "";
 	let watchdogFiber: Fiber.Fiber<void, never> | undefined;
 	let controllerRef: ReadableStreamDefaultController<Uint8Array> | undefined;
 
@@ -287,10 +365,16 @@ function wrapBodyWithIdleTimeout(
 		callerSignal?.removeEventListener("abort", onAbort);
 	};
 
-	const armWatchdog = () => {
+	const armWatchdog = (phase: "first_event" | "thinking" | "idle") => {
 		stopWatchdog();
-		if (finished || !Number.isFinite(idleTimeoutMs) || idleTimeoutMs <= 0) return;
-		const timerEffect = Effect.flatMap(clock.sleep(Duration.millis(idleTimeoutMs)), () =>
+		const timeoutMs =
+			phase === "first_event"
+				? firstEventTimeoutMs
+				: phase === "thinking"
+					? thinkingTimeoutMs
+					: idleTimeoutMs;
+		if (finished || !Number.isFinite(timeoutMs) || timeoutMs <= 0) return;
+		const timerEffect = Effect.flatMap(clock.sleep(Duration.millis(timeoutMs)), () =>
 			Effect.sync(() => {
 				if (finished) return;
 				finished = true;
@@ -298,7 +382,7 @@ function wrapBodyWithIdleTimeout(
 				callerSignal?.removeEventListener("abort", onAbort);
 				const err = new TransportError({
 					code: "idle_timeout",
-					message: `Response stream exceeded idle timeout of ${String(idleTimeoutMs)} ms`,
+					message: `Response stream exceeded ${phase} timeout of ${String(timeoutMs)} ms`,
 				});
 				controllerRef?.error(err);
 				void reader.cancel(err).catch(() => {});
@@ -322,7 +406,7 @@ function wrapBodyWithIdleTimeout(
 			async pull(controller) {
 				if (!watchdogArmed) {
 					watchdogArmed = true;
-					armWatchdog();
+					armWatchdog("first_event");
 				}
 				try {
 					const result = await reader.read();
@@ -333,6 +417,10 @@ function wrapBodyWithIdleTimeout(
 						return;
 					}
 					const chunk = result.value;
+					if (chunk.byteLength > 0) {
+						const decoded = textDecoder.decode(chunk, { stream: true });
+						frameTail = (frameTail + decoded).slice(-2048);
+					}
 					let sawEventBoundary = false;
 					for (let i = 0; i < chunk.byteLength; i++) {
 						const byte = chunk[i] ?? 0;
@@ -348,7 +436,10 @@ function wrapBodyWithIdleTimeout(
 						lastBreak = isLineBreak;
 					}
 					if (sawEventBoundary) {
-						armWatchdog();
+						const inThinking =
+							THINKING_FRAME_RE.test(frameTail) && !CONTENT_FRAME_RE.test(frameTail);
+						frameTail = "";
+						armWatchdog(inThinking ? "thinking" : "idle");
 					}
 					controller.enqueue(chunk);
 				} catch (error) {
@@ -414,6 +505,8 @@ export function sendGuardedRequest(
 		const allowedOrigins = normalizeAllowedOrigins(config.allowedOrigins);
 		const headerTimeoutMs = config.headerTimeoutMs ?? HEADER_TIMEOUT_MS;
 		const eventIdleTimeoutMs = config.eventIdleTimeoutMs ?? EVENT_IDLE_TIMEOUT_MS;
+		const firstEventTimeoutMs = config.firstEventTimeoutMs ?? eventIdleTimeoutMs;
+		const thinkingTimeoutMs = config.thinkingTimeoutMs ?? eventIdleTimeoutMs;
 		const baseFetch = config.baseFetch ?? globalThis.fetch;
 
 		const { urlString, method, headers: rawHeaders, signal } = resolveRequestDetails(input, init);
@@ -477,6 +570,7 @@ export function sendGuardedRequest(
 			compressed: encoded.compressed,
 		});
 
+		const upload = config.meteredUpload ? createMeteredUpload(encoded.bytes) : undefined;
 		const innerController = new AbortController();
 
 		const doFetch: Effect.Effect<Response, TransportError> = Effect.tryPromise({
@@ -484,13 +578,16 @@ export function sendGuardedRequest(
 				const fetchSignal = signal
 					? AbortSignal.any([signal, innerController.signal, effectSignal])
 					: AbortSignal.any([innerController.signal, effectSignal]);
-				return baseFetch(parsedUrl.toString(), {
+				const body = upload ? upload.createStream() : encoded.bytes;
+				const reqInit: RequestInit & { duplex?: "half" } = {
 					method: "POST",
 					headers,
-					body: encoded.bytes,
+					body,
 					redirect: "manual",
 					signal: fetchSignal,
-				});
+					...(upload ? { duplex: "half" as const } : {}),
+				};
+				return baseFetch(parsedUrl.toString(), reqInit);
 			},
 			catch: (error) => {
 				if (error instanceof TransportError) return error;
@@ -501,15 +598,21 @@ export function sendGuardedRequest(
 					});
 				}
 				if (innerController.signal.aborted) {
-					return new TransportError({
-						code: "header_timeout",
-						message: `Request exceeded header timeout of ${String(headerTimeoutMs)} ms`,
-					});
+					return buildUploadAwareTransportError(
+						{
+							code: "header_timeout",
+							message: `Request exceeded header timeout of ${String(headerTimeoutMs)} ms`,
+						},
+						upload,
+					);
 				}
-				return new TransportError({
-					code: "network_error",
-					message: error instanceof Error ? error.message : "Network request failed",
-				});
+				return buildUploadAwareTransportError(
+					{
+						code: "network_error",
+						message: error instanceof Error ? error.message : "Network request failed",
+					},
+					upload,
+				);
 			},
 		});
 
@@ -517,18 +620,15 @@ export function sendGuardedRequest(
 			clock.sleep(Duration.millis(headerTimeoutMs)),
 			() =>
 				Effect.suspend(() => {
-					innerController.abort(
-						new TransportError({
+					const timeoutError = buildUploadAwareTransportError(
+						{
 							code: "header_timeout",
 							message: `Request exceeded header timeout of ${String(headerTimeoutMs)} ms`,
-						}),
+						},
+						upload,
 					);
-					return Effect.fail(
-						new TransportError({
-							code: "header_timeout",
-							message: `Request exceeded header timeout of ${String(headerTimeoutMs)} ms`,
-						}),
-					);
+					innerController.abort(timeoutError);
+					return Effect.fail(timeoutError);
 				}),
 		);
 
@@ -564,6 +664,22 @@ export function sendGuardedRequest(
 					status: response.status,
 					message: `Redirect response (${String(response.status)}) forbidden on guarded inference transport`,
 				}),
+			);
+		}
+
+		if (response.status === 408 && upload?.unfinished()) {
+			if (response.body) {
+				yield* Effect.promise(() => response.body?.cancel().catch(() => {}) ?? Promise.resolve());
+			}
+			return yield* Effect.fail(
+				buildUploadAwareTransportError(
+					{
+						code: "header_timeout",
+						status: 408,
+						message: "HTTP 408 returned while request upload was incomplete",
+					},
+					upload,
+				),
 			);
 		}
 
@@ -619,12 +735,29 @@ export function sendGuardedRequest(
 			return response;
 		}
 
-		const guardedStream = wrapBodyWithIdleTimeout(response.body, clock, eventIdleTimeoutMs, signal);
+		const guardedStream = wrapBodyWithIdleTimeout(
+			response.body,
+			clock,
+			firstEventTimeoutMs,
+			thinkingTimeoutMs,
+			eventIdleTimeoutMs,
+			signal,
+		);
 		return new Response(guardedStream, {
 			status: response.status,
 			statusText: response.statusText,
 			headers: response.headers,
 		});
+	});
+}
+
+export function createWebSocketUploadError(message: string, byteLength: number): TransportError {
+	return new TransportError({
+		code: "websocket_closed",
+		message,
+		...(byteLength > UPLOAD_CHUNK_BYTES
+			? { uploadUnfinished: true, uploadHandedOverBytes: 0 }
+			: {}),
 	});
 }
 

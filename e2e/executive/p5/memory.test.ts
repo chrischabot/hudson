@@ -14,7 +14,7 @@ test("An open wiki clears revoked text and shows the Home undo window for initia
 		status: "applied",
 	});
 	await page.getByRole("button", { name: /specialists? active/ }).click();
-	const drawer = page.getByRole("complementary", { name: "Backstage Drawer" });
+	const drawer = page.getByRole("complementary", { name: "Team & Plan Drawer" });
 	await drawer.locator("summary").filter({ hasText: "Vendor renewal" }).click();
 	await drawer.getByText("Revision 1 · Undo available", { exact: true }).waitFor();
 	expect(

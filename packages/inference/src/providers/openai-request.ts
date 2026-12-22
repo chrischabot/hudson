@@ -2,6 +2,12 @@ import { sha256Hex } from "@hudson/protocol/canonical";
 import { findModelDescriptor, type ThinkingLevel } from "@hudson/protocol/harness-models";
 import * as Effect from "effect/Effect";
 import {
+	resolveDefaultDialect,
+	shouldHoistInstructionsToInput,
+	type WireDialectSpec,
+} from "../dialect-registry.ts";
+import {
+	applyLeftOutToMessages,
 	explicitCacheBreakpoint,
 	markDeveloperBreakpoints,
 	promptCacheRetention,
@@ -13,7 +19,13 @@ import {
 	type InferenceToolDefinition,
 	type ModelCapabilities,
 } from "../types.ts";
-import { isPlainRecord, textEncoder, toolOutputImages } from "./common.ts";
+import {
+	customToolToFunctionFallback,
+	isPlainRecord,
+	normalizeCustomToolArgumentsJson,
+	textEncoder,
+	toolOutputImages,
+} from "./common.ts";
 
 function stripAsyncProperty(tool: Record<string, unknown>): {
 	readonly cleaned: Record<string, unknown>;
@@ -68,14 +80,7 @@ function sanitizeToolDefinition(
 			// invariant(07-agent-core §2.3.3): when a model/provider lacks custom grammar tools, fall back to a single-input function declaration rather than dropping the tool.
 			const fallbackFn: Record<string, unknown> = {
 				type: "function",
-				name: tool.name,
-				description: tool.description,
-				parameters: tool.parameters ?? {
-					type: "object",
-					properties: { input: { type: "string" } },
-					required: ["input"],
-					additionalProperties: false,
-				},
+				...customToolToFunctionFallback(tool),
 				strict: false,
 			};
 			return stripAsyncProperty(fallbackFn).cleaned;
@@ -256,15 +261,7 @@ function convertMessageToOpenAIItems(
 				} else {
 					let functionArgs = part.argumentsJson;
 					if (part.toolKind === "custom") {
-						let isJsonObject = false;
-						try {
-							const parsed: unknown = JSON.parse(part.argumentsJson);
-							isJsonObject =
-								typeof parsed === "object" && parsed !== null && !Array.isArray(parsed);
-						} catch {}
-						if (!isJsonObject) {
-							functionArgs = JSON.stringify({ input: part.argumentsJson });
-						}
+						functionArgs = normalizeCustomToolArgumentsJson(part.argumentsJson);
 					}
 					items.push({
 						type: "function_call",
@@ -313,6 +310,7 @@ function convertMessageToOpenAIItems(
 export interface FinalizeOpenAIRequestOptions {
 	readonly transport?: "http" | "websocket";
 	readonly capabilities?: Partial<ModelCapabilities>;
+	readonly dialect?: WireDialectSpec;
 }
 
 export interface FinalizedOpenAIResponsesRequest {
@@ -377,11 +375,18 @@ export function finalizeOpenAIResponsesRequest(
 		}
 
 		const strippedFields: string[] = [];
+		const resolvedDialect =
+			options?.dialect ?? resolveDefaultDialect(request.dialect ?? "openai", request.baseUrl);
+		const hoistInstructions = shouldHoistInstructionsToInput(request.model, {
+			dialect: resolvedDialect,
+			capabilities: caps,
+		});
+		const leftOutApplied = applyLeftOutToMessages(request);
 		const customToolNames = new Set<string>(
 			(request.tools ?? []).filter((tool) => tool.kind === "custom").map((tool) => tool.name),
 		);
 		const customCallIds = new Set<string>();
-		for (const msg of request.messages) {
+		for (const msg of leftOutApplied.messages) {
 			if (Array.isArray(msg.content)) {
 				for (const part of msg.content) {
 					if (
@@ -394,9 +399,31 @@ export function finalizeOpenAIResponsesRequest(
 			}
 		}
 		const convertedItems: Record<string, unknown>[] = [];
-		for (const msg of request.messages) {
+		if (
+			hoistInstructions &&
+			request.instructions !== undefined &&
+			request.instructions.length > 0
+		) {
+			convertedItems.push({
+				type: "message",
+				role: "developer",
+				content: [{ type: "input_text", text: request.instructions }],
+			});
+		}
+		let seenNonSystem = false;
+		for (const msg of leftOutApplied.messages) {
+			const isSystemLike = msg.role === "system" || msg.role === "developer";
+			if (!isSystemLike) seenNonSystem = true;
+			const effectiveMsg: InferenceMessage =
+				isSystemLike && seenNonSystem && resolvedDialect.capabilities.inlineDeveloperAsUser
+					? {
+							role: "user",
+							content:
+								typeof msg.content === "string" ? `[${msg.role}]\n${msg.content}` : msg.content,
+						}
+					: msg;
 			const converted = convertMessageToOpenAIItems(
-				msg,
+				effectiveMsg,
 				request,
 				caps,
 				customCallIds,
@@ -408,7 +435,7 @@ export function finalizeOpenAIResponsesRequest(
 		const convertedInput =
 			request.purpose !== "utility" &&
 			request.promptCacheTtl !== undefined &&
-			!request.messages.some((msg) => msg.cacheControl !== undefined)
+			!leftOutApplied.messages.some((msg) => msg.cacheControl !== undefined)
 				? markDeveloperBreakpoints(convertedItems, caps, request.promptCacheTtl)
 				: convertedItems;
 
@@ -420,7 +447,11 @@ export function finalizeOpenAIResponsesRequest(
 			store: false,
 		};
 
-		if (request.instructions !== undefined && request.instructions.length > 0) {
+		if (
+			!hoistInstructions &&
+			request.instructions !== undefined &&
+			request.instructions.length > 0
+		) {
 			payload.instructions = request.instructions;
 		}
 
@@ -546,13 +577,28 @@ export function finalizeOpenAIResponsesRequest(
 			request.includeEncryptedReasoning === true ||
 			(request.includeEncryptedReasoning !== false &&
 				(Object.keys(reasoning).length > 0 || caps.reasoningEncryptedInclude === "yes"));
+		const includeFields: string[] = [];
 		if (wantsEncryptedInclude && caps.reasoningEncryptedInclude !== "no") {
-			payload.include = ["reasoning.encrypted_content"];
+			includeFields.push("reasoning.encrypted_content");
 		} else if (
 			request.includeEncryptedReasoning === true &&
 			caps.reasoningEncryptedInclude === "no"
 		) {
 			strippedFields.push("include");
+		}
+		const hasHostedWebSearch =
+			Array.isArray(payload.tools) &&
+			payload.tools.some(
+				(tool) =>
+					isPlainRecord(tool) &&
+					typeof tool.type === "string" &&
+					tool.type.startsWith("web_search"),
+			);
+		if (hasHostedWebSearch) {
+			includeFields.push("web_search_call.action.sources");
+		}
+		if (includeFields.length > 0) {
+			payload.include = includeFields;
 		}
 
 		const textConfig: Record<string, unknown> = {};

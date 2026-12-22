@@ -48,5 +48,9 @@
 	<array>
 		<string>remote-notification</string>
 	</array>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Hudson uses the microphone only when you press and hold to dictate a message on your device.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Hudson uses on-device speech recognition to transcribe voice messages privately without sending audio to third parties.</string>
 </dict>
 </plist>

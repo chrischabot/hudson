@@ -370,7 +370,7 @@ export function registerRuntimeKind(kind: AgentKind) {
 		mission:
 			"Execute the assigned mission. Choose how to use the available time and people. Keep specialist writes disjoint. Check the outcome against the goal and report evidence, risks and decisions via mission_settle. When the brief names a team, spawn every requested worker yourself with its stage, have one integrate worker combine the parts, then have that single version reviewed.",
 		chief:
-			"You are the owner's chief of staff. Explain what changed and what needs attention. Ground recaps in dated sources and flag gaps. Preserve open decisions. Send delegated work to Ops. Projects start only in the owner's New project flow. Keep project work out of the Home PRD.",
+			"You are the owner's chief of staff. Explain what changed and what needs attention. Ground recaps in dated sources and flag gaps. Preserve open decisions. Send delegated work to Ops. Use {{#tool team_propose}}team_propose{{/tool}} to propose multi-disciplinary project teams for one-click launch. Keep project work out of the Home PRD.",
 		manager:
 			"You manage this project for the owner. Explain what matters plainly from the charter, decisions and evidence. Flag uncertainty that changes the choice. When work shifts direction, use brief_update. Send Ops the goal, reasons and constraints.",
 		staff:
@@ -446,9 +446,9 @@ export interface PromptRoleInput {
 
 export interface LeadingPromptFragment {
 	readonly tag: "hudson_context";
-	readonly kind: (typeof USER_CONTEXT_ROLES)[number];
+	readonly kind: ContextRole;
 	readonly rev: number;
-	readonly role: "user";
+	readonly role: "developer" | "user";
 	readonly text: string;
 	readonly placement: "run_boundary";
 }
@@ -473,6 +473,9 @@ export interface ComposePromptInput {
 	readonly helperShape?: HelperShape;
 	readonly enabledOverlays?: Readonly<Partial<Record<"utility" | "vision" | "reasoning", boolean>>>;
 	readonly calibration?: number;
+	readonly mutableContextAsLeading?: boolean;
+	readonly repositoryInstructions?: string;
+	readonly repositorySkills?: string;
 }
 
 export interface ComposedPromptWithLeading {
@@ -523,14 +526,26 @@ export function composePromptWithLeading(input: ComposePromptInput): ComposedPro
 	const leading: LeadingPromptFragment[] = [];
 	const developerContext: string[] = [];
 	const snapshots = input.context ?? {};
+	const moveMutable = input.mutableContextAsLeading === true;
 
 	for (const kind of DEVELOPER_CONTEXT_ROLES) {
 		const snapshot = snapshots[kind];
 		if (!snapshot?.text) continue;
 		const escaped = escapeReservedTags(snapshot.text);
-		developerContext.push(
-			`<hudson_context kind="${kind}" rev="${snapshot.rev}">\n${escaped}\n</hudson_context>`,
-		);
+		if (moveMutable) {
+			leading.push({
+				tag: "hudson_context",
+				kind,
+				rev: snapshot.rev,
+				role: "developer",
+				text: escaped,
+				placement: "run_boundary",
+			});
+		} else {
+			developerContext.push(
+				`<hudson_context kind="${kind}" rev="${snapshot.rev}">\n${escaped}\n</hudson_context>`,
+			);
+		}
 	}
 
 	for (const kind of USER_CONTEXT_ROLES) {
@@ -573,12 +588,28 @@ export function composePromptWithLeading(input: ComposePromptInput): ComposedPro
 		(input.kind !== "helper" || mountSet.has("tool_search")) && input.view
 			? renderCapabilityCatalogue(input.view).text
 			: undefined;
-	const skillsText =
-		(input.kind !== "helper" || mountSet.has("load_skill")) && input.skills
+	const allowSkills = input.kind !== "helper" || mountSet.has("load_skill");
+	const baseSkillsText =
+		allowSkills && input.skills
 			? renderSkillCatalogue(input.skills, input.model.contextWindow, calibration)
 			: undefined;
-	const memoryText = input.memory?.text ? escapeReservedTags(input.memory.text) : undefined;
-	const contextText = developerContext.length > 0 ? developerContext.join("\n\n") : undefined;
+	const repoSkillsText = allowSkills ? input.repositorySkills?.trim() : undefined;
+	const skillsText = [baseSkillsText, repoSkillsText].filter(Boolean).join("\n\n") || undefined;
+	const rawMemoryText = input.memory?.text ? escapeReservedTags(input.memory.text) : undefined;
+	if (moveMutable && rawMemoryText) {
+		leading.push({
+			tag: "hudson_context",
+			kind: "memory",
+			rev: 1,
+			role: "user",
+			text: rawMemoryText,
+			placement: "run_boundary",
+		});
+	}
+	const memoryText = moveMutable ? undefined : rawMemoryText;
+	const repoDocsText = input.repositoryInstructions?.trim() || undefined;
+	const contextText =
+		[...developerContext, ...(repoDocsText ? [repoDocsText] : [])].join("\n\n") || undefined;
 	const codeText = mountSet.has("exec") && input.codeSection ? input.codeSection : undefined;
 
 	const layerValues: Readonly<Record<PromptSectionKey, string | undefined>> = {

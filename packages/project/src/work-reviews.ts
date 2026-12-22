@@ -141,3 +141,68 @@ export function assignWorkReview(
 		reviewer.thread_id,
 	);
 }
+
+function ensureReviewerRetirementsTable(tx: SqliteSyncTx): void {
+	tx.run(
+		"CREATE TABLE IF NOT EXISTS reviewer_retirements(reviewer_thread_id TEXT PRIMARY KEY,author_thread_id TEXT NOT NULL,mission_id TEXT NOT NULL,generation INTEGER NOT NULL,work_item_id TEXT,retired_ms INTEGER NOT NULL,reopened_ms INTEGER) STRICT",
+	);
+}
+
+export function autoRetireReviewerOnVerdict(
+	tx: SqliteSyncTx,
+	reviewerThreadId: string,
+	authorThreadId: string,
+	missionId: string,
+	generation: number,
+	nowMs: number,
+): { readonly retired: boolean; readonly reason?: string } {
+	const authorSeat =
+		tx.get("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='staff_seats'") !== undefined
+			? tx.get<{ readonly state: string }>(
+					"SELECT state FROM staff_seats WHERE thread_id=? ORDER BY generation DESC LIMIT 1",
+					authorThreadId,
+				)
+			: undefined;
+	if (authorSeat && (authorSeat.state === "retired" || authorSeat.state === "archived")) {
+		return { retired: false, reason: "caller_retired" };
+	}
+	const authorMission =
+		tx.get("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='missions'") !== undefined
+			? tx.get<{ readonly state: string }>(
+					"SELECT state FROM missions WHERE id=? AND generation=? AND current=1",
+					missionId,
+					generation,
+				)
+			: undefined;
+	if (authorMission && ["cancelled", "settled", "superseded"].includes(authorMission.state)) {
+		return { retired: false, reason: "caller_settled" };
+	}
+	ensureReviewerRetirementsTable(tx);
+	tx.run(
+		`INSERT INTO reviewer_retirements(reviewer_thread_id,author_thread_id,mission_id,generation,work_item_id,retired_ms,reopened_ms)
+		 VALUES(?,?,?,?,NULL,?,NULL)
+		 ON CONFLICT(reviewer_thread_id) DO UPDATE SET
+			author_thread_id=excluded.author_thread_id,
+			mission_id=excluded.mission_id,
+			generation=excluded.generation,
+			work_item_id=excluded.work_item_id,
+			retired_ms=excluded.retired_ms,
+			reopened_ms=NULL`,
+		reviewerThreadId,
+		authorThreadId,
+		missionId,
+		generation,
+		nowMs,
+	);
+	if (
+		tx.get("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='staff_seats'") !== undefined
+	) {
+		tx.run(
+			"UPDATE staff_seats SET state='retired', retired_at=?, updated_at=?, version=version+1 WHERE thread_id=? AND state='active'",
+			nowMs,
+			nowMs,
+			reviewerThreadId,
+		);
+	}
+	return { retired: true };
+}

@@ -21,6 +21,7 @@ import type { SqliteConnection } from "@hudson/store/sqlite";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import type * as Scope from "effect/Scope";
+import type { AttentionFirewallService } from "./attention-firewall.ts";
 import type { HostChannelsBridgeService } from "./bridges.ts";
 import {
 	briefingDue,
@@ -30,6 +31,10 @@ import {
 	readEdgeBindingIds,
 	recordBriefingDelivered,
 } from "./briefing.ts";
+import {
+	dispatchChannelNoticeWithFirewall,
+	pushInteractionWithFirewall,
+} from "./channels-firewall.ts";
 import type { DeliveryLedgerService } from "./deliveries.ts";
 import { HostCallError } from "./errors.ts";
 import type { HubPeerService } from "./hub-peer.ts";
@@ -241,6 +246,7 @@ export function startHostChannels(deps: {
 	readonly deliveries: DeliveryLedgerService;
 	readonly channelsBridge: HostChannelsBridgeService;
 	readonly decide?: DecideEffect<unknown>;
+	readonly attentionFirewall?: AttentionFirewallService;
 	readonly options?: HostChannelsOptions;
 	readonly edge: () =>
 		| {
@@ -747,29 +753,22 @@ export function startHostChannels(deps: {
 							Effect.logWarning(`Interaction card was not sent: ${error.message}`),
 						),
 					);
-				const hubPeer = deps.edge()?.hubPeer;
 				const payload = record(interaction.payload);
 				const id = text(interaction.id);
 				const title = text(payload.title) ?? text(payload.tool);
-				if (hubPeer && id && title)
-					yield* hubPeer
-						.push({
-							notificationId: `ntf_${derivedKey("hudson/interaction-push/v1", threadId, id)}`,
-							threadId,
-							kind:
-								payload.kind === "policy.confirm" || payload.kind === "approval"
-									? "approval"
-									: "question",
-							urgency: "normal",
-							title,
-							body: text(payload.reason) ?? text(payload.body) ?? title,
-							...(link ? { link } : {}),
-						})
-						.pipe(
-							Effect.catch((error) =>
-								Effect.logWarning(`Interaction push was not sent: ${error.message}`),
-							),
-						);
+				if (id) {
+					yield* pushInteractionWithFirewall(deps.attentionFirewall, deps.edge()?.hubPeer, {
+						threadId,
+						notificationId: `ntf_${derivedKey("hudson/interaction-push/v1", threadId, id)}`,
+						kind:
+							payload.kind === "policy.confirm" || payload.kind === "approval"
+								? "approval"
+								: "question",
+						title,
+						body: text(payload.reason) ?? text(payload.body),
+						link,
+					});
+				}
 			});
 
 		const withdrawInteraction: HostChannelsService["withdrawInteraction"] = ({
@@ -801,20 +800,9 @@ export function startHostChannels(deps: {
 			raiseInteraction,
 			withdrawInteraction,
 			notify: (params) =>
-				Effect.gen(function* () {
-					const at = yield* Clock.currentTimeMillis;
-					return yield* local
-						.notify({
-							noticeId: params.noticeId,
-							at,
-							urgency: params.urgency,
-							markdown: params.markdown,
-							fromThreadId: params.threadId,
-							...(params.foldKey ? { foldKey: params.foldKey } : {}),
-							...(params.link ? { link: params.link } : {}),
-						})
-						.pipe(Effect.mapError(failure));
-				}),
+				dispatchChannelNoticeWithFirewall(deps.attentionFirewall, params, (input) =>
+					local.notify(input).pipe(Effect.mapError(failure)),
+				),
 			getNoticePreferences,
 			setNoticePreferences,
 			briefing,

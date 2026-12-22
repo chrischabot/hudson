@@ -42,6 +42,7 @@ const CHIEF_BASE_INTERVAL_MS = 15 * MINUTE_MS;
 const CHIEF_COALESCE_WINDOW_MS = 120_000;
 const DEFAULT_EXPEDITE_MS = MINUTE_MS;
 const DEFAULT_REPEAT_INTERVAL_MS = 4 * HOUR_MS;
+export const MAX_ADAPTIVE_WAKE_INTERVAL_MS = 8 * HOUR_MS;
 const DEFAULT_OFF_HOURS_MAX_INTERVAL_MS = 4 * HOUR_MS;
 export const DEFAULT_FULL_BATCH_ITEMS = 40;
 const DEFAULT_DIGEST_MAX_WAIT_MS = 6 * HOUR_MS;
@@ -98,6 +99,8 @@ class WakeError extends Schema.TaggedError<WakeError>()("WakeError", {
 	code: WakeErrorCodeSchema,
 	message: Schema.String,
 }) {}
+
+const wakeErr = (code: WakeErrorCode, message: string) => new WakeError({ code, message });
 
 const utf8Encoder = new TextEncoder();
 const usNumbers = new Intl.NumberFormat("en-US");
@@ -1036,11 +1039,8 @@ interface WakeSnapshotMetadata {
 	readonly accompanying: readonly string[];
 }
 
-interface WakeNextDecision {
+interface WakeNextDecision extends WakeSnapshotMetadata {
 	readonly decision: WakeDecision;
-	readonly snapshot: WakeSnapshot;
-	readonly priorityDue: number | null;
-	readonly accompanying: readonly string[];
 }
 
 interface EnqueueReceiptEntry {
@@ -1051,16 +1051,36 @@ interface EnqueueReceiptEntry {
 
 const DEFAULT_RECEIPT_MIN_AGE_MS = 24 * HOUR_MS;
 
-class TargetWakeStateMachine {
+export interface PersistedWakeTargetState {
+	readonly currentIntervalMs: number;
+	readonly idleStreak: number;
+	readonly lastWakeAt: number | null;
+	readonly nextCheckAt: number | null;
+}
+
+interface TargetWakeStateMachineParams {
+	readonly targetId: EventTargetId;
+	readonly threadId: ThreadId;
+	readonly policy: EventWakePolicy;
+	readonly sequence: WakeSequenceAllocator;
+	readonly buildOrigin?: WakeOriginBuilder;
+	readonly initialState?: Partial<PersistedWakeTargetState>;
+	readonly maxSettledRetained?: number;
+	readonly maxReceiptsRetained?: number;
+	readonly receiptMinAgeMs?: number;
+	readonly maxClaimedBatchIds?: number;
+}
+
+export class TargetWakeStateMachine {
 	readonly targetId: EventTargetId;
 	readonly threadId: ThreadId;
 	#policy: EventWakePolicy;
 	readonly #sequence: WakeSequenceAllocator;
 	readonly #buildOrigin: WakeOriginBuilder;
 	#currentIntervalMs: number;
-	#lastWakeAt: number | null = null;
-	#nextCheckAt: number | null = null;
-	#idleStreak = 0;
+	#lastWakeAt: number | null;
+	#nextCheckAt: number | null;
+	#idleStreak: number;
 	#openRoutineBatchId: BatchId | null = null;
 	#openImmediateBatchId: BatchId | null = null;
 	readonly #enqueueReceipts = new Map<string, EnqueueReceiptEntry>();
@@ -1073,17 +1093,7 @@ class TargetWakeStateMachine {
 	readonly #receiptMinAgeMs: number;
 	readonly #maxClaimedBatchIds: number;
 
-	constructor(params: {
-		readonly targetId: EventTargetId;
-		readonly threadId: ThreadId;
-		readonly policy: EventWakePolicy;
-		readonly sequence: WakeSequenceAllocator;
-		readonly buildOrigin?: WakeOriginBuilder;
-		readonly maxSettledRetained?: number;
-		readonly maxReceiptsRetained?: number;
-		readonly receiptMinAgeMs?: number;
-		readonly maxClaimedBatchIds?: number;
-	}) {
+	constructor(params: TargetWakeStateMachineParams) {
 		if (!params.sequence || typeof params.sequence.next !== "function") {
 			throw new TypeError("TargetWakeStateMachine requires a shared WakeSequenceAllocator");
 		}
@@ -1092,7 +1102,13 @@ class TargetWakeStateMachine {
 		this.#policy = validatePolicy(params.policy);
 		this.#sequence = params.sequence;
 		this.#buildOrigin = params.buildOrigin ?? defaultWakeOrigin;
-		this.#currentIntervalMs = this.#policy.baseIntervalMs;
+		this.#currentIntervalMs = Math.max(
+			this.#policy.baseIntervalMs,
+			params.initialState?.currentIntervalMs ?? this.#policy.baseIntervalMs,
+		);
+		this.#lastWakeAt = params.initialState?.lastWakeAt ?? null;
+		this.#nextCheckAt = params.initialState?.nextCheckAt ?? null;
+		this.#idleStreak = Math.max(0, Math.trunc(params.initialState?.idleStreak ?? 0));
 		this.#maxSettledRetained = Math.max(1, params.maxSettledRetained ?? 256);
 		this.#maxReceiptsRetained = Math.max(
 			1,
@@ -1105,22 +1121,67 @@ class TargetWakeStateMachine {
 		);
 	}
 
+	exportState(): PersistedWakeTargetState {
+		return {
+			currentIntervalMs: this.#currentIntervalMs,
+			idleStreak: this.#idleStreak,
+			lastWakeAt: this.#lastWakeAt,
+			nextCheckAt: this.#nextCheckAt,
+		};
+	}
+
+	onToolCall(now: number): PersistedWakeTargetState {
+		this.#currentIntervalMs = this.#policy.baseIntervalMs;
+		this.#idleStreak = 0;
+		this.#nextCheckAt = now;
+		return this.exportState();
+	}
+
+	advanceAdaptiveIdle(
+		acted: boolean,
+		now: number,
+		options?: {
+			readonly wakeClass?: WakeBatchClass;
+			readonly expedited?: boolean;
+			readonly maxCapMs?: number;
+		},
+	): PersistedWakeTargetState {
+		if (acted || options?.wakeClass === "immediate" || options?.expedited) {
+			this.#currentIntervalMs = this.#policy.baseIntervalMs;
+			this.#idleStreak = 0;
+			return this.exportState();
+		}
+		const nextIdle = this.#idleStreak + 1;
+		const active =
+			!this.#policy.activeHours ||
+			dailyHours(now, this.#policy.timezone, this.#policy.activeHours).inside;
+		const ceiling = Math.min(
+			options?.maxCapMs ?? MAX_ADAPTIVE_WAKE_INTERVAL_MS,
+			active ? this.#policy.maxIntervalMs : this.#policy.offHoursMaxIntervalMs,
+		);
+		const backoffEvery = this.#policy.adaptive.idleBatchesBeforeBackoff;
+		this.#idleStreak = nextIdle;
+		if (nextIdle >= backoffEvery && nextIdle % backoffEvery === 0) {
+			this.#currentIntervalMs = Math.min(
+				ceiling,
+				Math.ceil(this.#currentIntervalMs * this.#policy.adaptive.backoffFactor),
+			);
+		}
+		return this.exportState();
+	}
+
 	get policy(): EventWakePolicy {
 		return this.#policy;
 	}
-
 	get openRoutineBatchId(): BatchId | null {
 		return this.#openRoutineBatchId;
 	}
-
 	get openImmediateBatchId(): BatchId | null {
 		return this.#openImmediateBatchId;
 	}
-
 	get openBatchCount(): number {
 		return Number(this.#openRoutineBatchId !== null) + Number(this.#openImmediateBatchId !== null);
 	}
-
 	get pendingItemCount(): number {
 		let count = 0;
 		for (const item of this.#items.values()) {
@@ -1128,43 +1189,33 @@ class TargetWakeStateMachine {
 		}
 		return count;
 	}
-
 	get retainedBatchCount(): number {
 		return this.#batches.size;
 	}
-
 	get retainedReceiptCount(): number {
 		return this.#enqueueReceipts.size;
 	}
-
 	get currentIntervalMs(): number {
 		return this.#currentIntervalMs;
 	}
-
 	get lastWakeAt(): number | null {
 		return this.#lastWakeAt;
 	}
-
 	get nextCheckAt(): number | null {
 		return this.#nextCheckAt;
 	}
-
 	get idleStreak(): number {
 		return this.#idleStreak;
 	}
-
 	get retainedClaimedBatchIdCount(): number {
 		return this.#claimedBatchIds.size;
 	}
-
 	nextSequence(): number {
 		return this.#sequence.next();
 	}
-
 	getBatch(batchId: BatchId): FrozenWakeBatch | undefined {
 		return this.#batches.get(batchId);
 	}
-
 	updatePolicy(policy: EventWakePolicy): void {
 		this.#policy = validatePolicy(policy);
 	}
@@ -1426,11 +1477,7 @@ class TargetWakeStateMachine {
 				params.decision.class === "immediate"
 					? this.#openImmediateBatchId !== null
 					: this.#openRoutineBatchId !== null;
-			if (slotBusy) {
-				return Effect.fail(
-					new WakeError({ code: "slot_unavailable", message: "wake batch slot unavailable" }),
-				);
-			}
+			if (slotBusy) return Effect.fail(wakeErr("slot_unavailable", "wake batch slot unavailable"));
 			const groupSet = new Set(params.decision.groupIds);
 			const matchedDecisionGroupIds = new Set<EventGroupId>();
 			const selectedGroups: ClaimableWakeGroup[] = [];
@@ -1449,27 +1496,15 @@ class TargetWakeStateMachine {
 				seenDecisionItems.add(itemId);
 				const item = this.#items.get(itemId);
 				if (!item || item.batchId !== null || item.settledAt !== null) {
-					return Effect.fail(
-						new WakeError({
-							code: "snapshot_mismatch",
-							message: "wake snapshot changed before claim",
-						}),
-					);
+					return Effect.fail(wakeErr("snapshot_mismatch", "wake snapshot changed before claim"));
 				}
 				pendingSelectedItems.push(item);
 			}
 			if (matchedDecisionGroupIds.size !== groupSet.size) {
-				return Effect.fail(
-					new WakeError({
-						code: "snapshot_mismatch",
-						message: "wake snapshot changed before claim",
-					}),
-				);
+				return Effect.fail(wakeErr("snapshot_mismatch", "wake snapshot changed before claim"));
 			}
 			if (!selectedGroups.length && !pendingSelectedItems.length) {
-				return Effect.fail(
-					new WakeError({ code: "empty_batch", message: "cannot claim an empty wake batch" }),
-				);
+				return Effect.fail(wakeErr("empty_batch", "cannot claim an empty wake batch"));
 			}
 			pendingSelectedItems.sort((a, b) => a.seq - b.seq);
 			const reportBudget = this.#policy.digestBudgetTokens[params.decision.class];
@@ -1530,17 +1565,12 @@ class TargetWakeStateMachine {
 			const batchId = deriveBatchId(this.targetId, params.decision.class, fromSeq, toSeq);
 			if (this.#batches.has(batchId) || this.#claimedBatchIds.has(batchId)) {
 				return Effect.fail(
-					new WakeError({
-						code: "batch_already_exists",
-						message: `wake batch ${batchId} was already claimed`,
-					}),
+					wakeErr("batch_already_exists", `wake batch ${batchId} was already claimed`),
 				);
 			}
 			const boundary = params.boundary ?? hexEncode(randomBytes(8));
 			if (!/^[0-9a-f]{16}$/u.test(boundary)) {
-				return Effect.fail(
-					new WakeError({ code: "invalid_boundary", message: "Invalid source boundary hex" }),
-				);
+				return Effect.fail(wakeErr("invalid_boundary", "Invalid source boundary hex"));
 			}
 
 			// invariant(AD-31): stage state-part projection and rendering before mutating #stateParts or claiming the batch
@@ -1788,27 +1818,10 @@ class TargetWakeStateMachine {
 			this.#openImmediateBatchId = null;
 		}
 		this.#nextCheckAt = now;
-
-		if (receipt.acted || updated.wakeClass === "immediate" || updated.expedited) {
-			this.#currentIntervalMs = this.#policy.baseIntervalMs;
-			this.#idleStreak = 0;
-		} else {
-			const nextIdle = this.#idleStreak + 1;
-			const active =
-				!this.#policy.activeHours ||
-				dailyHours(now, this.#policy.timezone, this.#policy.activeHours).inside;
-			const ceiling = active ? this.#policy.maxIntervalMs : this.#policy.offHoursMaxIntervalMs;
-			if (nextIdle >= this.#policy.adaptive.idleBatchesBeforeBackoff) {
-				this.#currentIntervalMs = Math.min(
-					ceiling,
-					Math.ceil(this.#currentIntervalMs * this.#policy.adaptive.backoffFactor),
-				);
-				this.#idleStreak = 0;
-			} else {
-				this.#idleStreak = nextIdle;
-			}
-		}
-
+		this.advanceAdaptiveIdle(receipt.acted, now, {
+			wakeClass: updated.wakeClass,
+			expedited: updated.expedited,
+		});
 		this.pruneSettled(now);
 		return {
 			outcome: receipt.acted ? "consumed" : "idle",
@@ -2016,17 +2029,7 @@ interface WakeSchedulerService {
 	) => Effect.Effect<WakeDecision>;
 	readonly renderEvents: (batch: RenderEventsBatch) => Effect.Effect<RenderedEvents, WakeError>;
 	readonly renderWake: (batch: WakeRenderInput) => Effect.Effect<RenderedWake, WakeError>;
-	readonly createTargetState: (params: {
-		readonly targetId: EventTargetId;
-		readonly threadId: ThreadId;
-		readonly policy: EventWakePolicy;
-		readonly sequence: WakeSequenceAllocator;
-		readonly buildOrigin?: WakeOriginBuilder;
-		readonly maxSettledRetained?: number;
-		readonly maxReceiptsRetained?: number;
-		readonly receiptMinAgeMs?: number;
-		readonly maxClaimedBatchIds?: number;
-	}) => TargetWakeStateMachine;
+	readonly createTargetState: (params: TargetWakeStateMachineParams) => TargetWakeStateMachine;
 	readonly createDrainer: (options?: {
 		readonly maxRows?: number;
 		readonly maxBytes?: number;
@@ -2047,20 +2050,12 @@ export const WakeSchedulerLive: Layer.Layer<WakeScheduler> = Layer.succeed(WakeS
 	renderEvents: (batch) =>
 		Effect.try({
 			try: () => renderEvents(batch),
-			catch: (error) =>
-				new WakeError({
-					code: "invalid_budget",
-					message: error instanceof Error ? error.message : String(error),
-				}),
+			catch: (e) => wakeErr("invalid_budget", e instanceof Error ? e.message : String(e)),
 		}),
 	renderWake: (batch) =>
 		Effect.try({
 			try: () => renderWake(batch),
-			catch: (error) =>
-				new WakeError({
-					code: "invalid_budget",
-					message: error instanceof Error ? error.message : String(error),
-				}),
+			catch: (e) => wakeErr("invalid_budget", e instanceof Error ? e.message : String(e)),
 		}),
 	createTargetState: (params) => new TargetWakeStateMachine(params),
 	createDrainer: (options) => new BoundedWakeDrainer(options),

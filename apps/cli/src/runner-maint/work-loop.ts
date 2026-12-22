@@ -1,3 +1,4 @@
+import { canonicalJson, sha256Hex } from "@hudson/protocol/canonical";
 import type { ThreadId } from "@hudson/protocol/ids";
 import type { RpDeliverItem } from "@hudson/protocol/rp";
 import type { DefaultNativeWorkRuntime } from "@hudson/runner/boot";
@@ -22,6 +23,72 @@ import {
 	publishMissionTerminals,
 	publishSettlementReceipts,
 } from "./work-delivery.ts";
+
+function publishHarnessProblemNotices(
+	journal: ThreadJournalService,
+	session: NonNullable<WorkRuntimeState["session"]>,
+) {
+	return Effect.gen(function* () {
+		const rows = yield* journal.read((tx) =>
+			tx.all<{
+				readonly id: number;
+				readonly conversation_id: number;
+				readonly created_ms: number;
+				readonly payload_json: string;
+			}>(
+				`SELECT e.id, e.conversation_id, e.created_ms, e.payload_json
+				 FROM thread_entries e
+				 WHERE e.kind = 'notice'
+				   AND e.search_text LIKE 'harness_problem:%'
+				   AND NOT EXISTS (
+				     SELECT 1 FROM thread_requests q WHERE q.request_id = 'problem-notice:' || e.id
+				   )
+				 ORDER BY e.id ASC
+				 LIMIT 32`,
+			),
+		);
+		for (const row of rows) {
+			let parsed: Record<string, unknown>;
+			try {
+				parsed = JSON.parse(row.payload_json) as Record<string, unknown>;
+			} catch {
+				continue;
+			}
+			if (parsed.kind !== "harness_problem") continue;
+			const category = typeof parsed.category === "string" ? parsed.category : "other";
+			const summary = typeof parsed.summary === "string" ? parsed.summary : "Problem reported";
+			const blocking = parsed.blocking === true;
+			const notice = {
+				reportId: `prob_${row.id}`,
+				entryId: row.id,
+				category,
+				summary,
+				...(typeof parsed.toolName === "string" ? { toolName: parsed.toolName } : {}),
+				...(typeof parsed.details === "string" ? { details: parsed.details } : {}),
+				blocking,
+				action: blocking ? "run_doctor" : "inspect_problem",
+				diagnosticCommand: "hudson doctor",
+				createdMs: row.created_ms,
+			};
+			yield* session
+				.notify("runner.update", {
+					conversationId: row.conversation_id,
+					kind: "harness_problem",
+					notice,
+				})
+				.pipe(Effect.ignore);
+			const digest = sha256Hex(canonicalJson(notice));
+			yield* commitOrFail(journal, [
+				{
+					_tag: "RecordRequest",
+					requestId: `problem-notice:${row.id}`,
+					digest,
+					state: "committed",
+				},
+			]).pipe(Effect.ignore);
+		}
+	});
+}
 
 export function runWorkEventLoop(input: {
 	readonly threadId: ThreadId;
@@ -65,13 +132,25 @@ export function runWorkEventLoop(input: {
 			)
 				continue;
 			if (!input.state.unloading && input.state.session)
-				yield* input.changeWatches
-					.sweepDue(yield* Clock.currentTimeMillis)
-					.pipe(
-						Effect.catch((error) =>
-							Effect.logWarning(`Change request watch not swept: ${String(error)}`),
-						),
-					);
+				yield* input.changeWatches.sweepDue(yield* Clock.currentTimeMillis).pipe(
+					Effect.catch((error) =>
+						Effect.gen(function* () {
+							yield* Effect.logWarning(`Change request watch not swept: ${String(error)}`);
+							if (input.state.session) {
+								yield* input.state.session
+									.notify("runner.update", {
+										conversationId: 1,
+										kind: "runtime_failure",
+										category: "channel",
+										source: "runner.change_watch",
+										message: error instanceof Error ? error.message : String(error),
+										action: "retry_or_inspect",
+									})
+									.pipe(Effect.ignore);
+							}
+						}),
+					),
+				);
 			const idleAt = "compact" in input.engine ? yield* idleCompactionAt(input.journal) : null;
 			if (
 				idleAt !== null &&
@@ -83,6 +162,7 @@ export function runWorkEventLoop(input: {
 				continue;
 			let deadline = yield* nextWakeDeadline(input.journal);
 			if (input.state.session) {
+				yield* publishHarnessProblemNotices(input.journal, input.state.session).pipe(Effect.ignore);
 				if (!input.ownerCopy) yield* publishMissionTerminals(input.journal, input.state.session);
 				yield* publishSettlementReceipts(input.journal, input.state.session);
 				yield* publishClosedInteractions(input.journal, input.state.session, (requestId, digest) =>
@@ -91,7 +171,21 @@ export function runWorkEventLoop(input: {
 					]),
 				).pipe(
 					Effect.catch((error) =>
-						Effect.logWarning(`Interaction close not relayed yet: ${String(error)}`),
+						Effect.gen(function* () {
+							yield* Effect.logWarning(`Interaction close not relayed yet: ${String(error)}`);
+							if (input.state.session) {
+								yield* input.state.session
+									.notify("runner.update", {
+										conversationId: 1,
+										kind: "runtime_failure",
+										category: "delivery",
+										source: "runner.interactions",
+										message: error instanceof Error ? error.message : String(error),
+										action: "retry_or_inspect",
+									})
+									.pipe(Effect.ignore);
+							}
+						}),
 					),
 				);
 				if (input.usage) yield* input.usage.publish;
@@ -112,6 +206,18 @@ export function runWorkEventLoop(input: {
 								(yield* Clock.currentTimeMillis) + Math.min(60_000, 1_000 * 2 ** unsentTries);
 							deadline = Math.min(deadline ?? again, again);
 							yield* Effect.logWarning(`Channel reply not sent yet: ${String(error)}`);
+							if (input.state.session) {
+								yield* input.state.session
+									.notify("runner.update", {
+										conversationId: 1,
+										kind: "runtime_failure",
+										category: "channel",
+										source: "runner.channel_reply",
+										message: error instanceof Error ? error.message : String(error),
+										action: "retry_or_inspect",
+									})
+									.pipe(Effect.ignore);
+							}
 						}),
 					),
 				);

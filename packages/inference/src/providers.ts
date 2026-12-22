@@ -3,6 +3,12 @@ export {
 	type AnthropicMessagesProviderConfig,
 	makeAnthropicMessagesProvider,
 } from "./providers/anthropic.ts";
+export {
+	ChatCompletionsLive,
+	type ChatCompletionsProviderConfig,
+	makeChatCompletionsProvider,
+	resolveChatCompletionsEndpoint,
+} from "./providers/chat-completions.ts";
 export { meterProvider } from "./providers/common.ts";
 export {
 	classifyContextOverflow,

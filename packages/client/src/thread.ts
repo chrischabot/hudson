@@ -27,7 +27,10 @@ const LEASE_TIER_RANK: Readonly<Record<LeaseTier, number>> = {
 	cold: 0,
 };
 
-export const DESKTOP_MAX_WARM_LEASES = 3;
+export const DESKTOP_MAX_WARM_LEASES = 32;
+const DESKTOP_MAX_WARM_BYTES = 64 * 1024 * 1024;
+const WEB_MAX_WARM_LEASES = 8;
+const WEB_MAX_WARM_BYTES = 16 * 1024 * 1024;
 export const DESKTOP_MAX_COLD_SLOTS = 4;
 const WARM_RETENTION_MS = 5 * 60 * 1_000;
 const HIDDEN_DEMOTION_MS = 30 * 1_000;
@@ -44,6 +47,8 @@ export interface ThreadLeasePolicy {
 	readonly shell: LeaseShellKind;
 	readonly metered: boolean;
 	readonly direct: boolean;
+	readonly maxWarmLeases?: number;
+	readonly maxWarmBytes?: number;
 }
 
 type LeaseDeliveryClass = "interactive" | "visible" | "warm" | "metered" | "none";
@@ -64,6 +69,7 @@ interface ThreadLeaseEntry {
 	readonly updatedAt: number;
 	readonly warmExpiresAt: number | null;
 	readonly hubNeeded: boolean;
+	readonly payloadBytes: number;
 }
 
 interface ThreadLeaseCachePort {
@@ -82,6 +88,7 @@ export interface ThreadLeaseManagerService {
 	readonly release: (threadId: string, holderId: string) => Effect.Effect<void>;
 	readonly setVisibility: (visible: boolean) => Effect.Effect<void>;
 	readonly setPolicy: (policy: Partial<ThreadLeasePolicy>) => Effect.Effect<void>;
+	readonly setPayloadBytes: (threadId: string, bytes: number) => Effect.Effect<void>;
 	readonly readWithCacheBarrier: <A>(
 		threadId: string,
 		read: () => Effect.Effect<A>,
@@ -102,6 +109,7 @@ export function createThreadLeaseManager(
 		const policyRef = yield* Ref.make<ThreadLeasePolicy>(initialPolicy);
 		const holdersRef = yield* Ref.make<Map<string, Map<string, LeaseTier>>>(new Map());
 		const hostsRef = yield* Ref.make<Map<string, string>>(new Map());
+		const bytesRef = yield* Ref.make<Map<string, number>>(new Map());
 		const leases = yield* SubscriptionRef.make<ReadonlyMap<string, ThreadLeaseEntry>>(new Map());
 		const warmTimersRef = yield* Ref.make<Map<string, Fiber.Fiber<void, never>>>(new Map());
 		const hiddenTimerRef = yield* Ref.make<Fiber.Fiber<void, never> | null>(null);
@@ -143,35 +151,39 @@ export function createThreadLeaseManager(
 			Effect.gen(function* () {
 				const policy = yield* Ref.get(policyRef);
 				const current = yield* SubscriptionRef.get(leases);
-				const maxWarm =
-					policy.shell === "desktop" && !policy.metered && policy.direct
-						? DESKTOP_MAX_WARM_LEASES
-						: 0;
-				const maxCold =
-					policy.shell === "desktop" && !policy.metered && policy.direct
-						? DESKTOP_MAX_COLD_SLOTS
-						: 0;
-
+				const keepWarm = !policy.metered && policy.direct && policy.shell !== "mobile";
+				const maxWarm = keepWarm
+					? (policy.maxWarmLeases ??
+						(policy.shell === "desktop" ? DESKTOP_MAX_WARM_LEASES : WEB_MAX_WARM_LEASES))
+					: 0;
+				const maxWarmBytes = keepWarm
+					? (policy.maxWarmBytes ??
+						(policy.shell === "desktop" ? DESKTOP_MAX_WARM_BYTES : WEB_MAX_WARM_BYTES))
+					: 0;
+				const maxCold = keepWarm && policy.shell === "desktop" ? DESKTOP_MAX_COLD_SLOTS : 0;
 				const warmEntries = Array.from(current.values())
 					.filter((e) => e.tier === "warm")
 					.sort((a, b) => a.updatedAt - b.updatedAt);
 				const coldEntries = Array.from(current.values())
 					.filter((e) => e.tier === "cold")
 					.sort((a, b) => a.updatedAt - b.updatedAt);
-
-				const toDemoteWarm = warmEntries.slice(0, Math.max(0, warmEntries.length - maxWarm));
+				let warmBytes = warmEntries.reduce((sum, e) => sum + e.payloadBytes, 0);
+				let warmCount = warmEntries.length;
 				const nextMap = new Map(current);
-				for (const item of toDemoteWarm) {
-					nextMap.set(item.threadId, {
+				for (const item of warmEntries) {
+					if (warmCount <= maxWarm && warmBytes <= maxWarmBytes) break;
+					warmCount -= 1;
+					warmBytes -= item.payloadBytes;
+					const demoted: ThreadLeaseEntry = {
 						...item,
 						tier: "cold",
 						delivery: "none",
 						warmExpiresAt: null,
 						hubNeeded: false,
-					});
-					coldEntries.push(nextMap.get(item.threadId) as ThreadLeaseEntry);
+					};
+					nextMap.set(item.threadId, demoted);
+					coldEntries.push(demoted);
 				}
-
 				coldEntries.sort((a, b) => a.updatedAt - b.updatedAt);
 				const toEvict = coldEntries.slice(0, Math.max(0, coldEntries.length - maxCold));
 				for (const item of toEvict) {
@@ -192,8 +204,9 @@ export function createThreadLeaseManager(
 				const policy = yield* Ref.get(policyRef);
 				const holders = (yield* Ref.get(holdersRef)).get(threadId);
 				const hostId = (yield* Ref.get(hostsRef)).get(threadId) ?? "";
+				const payloadBytes = (yield* Ref.get(bytesRef)).get(threadId) ?? 0;
 				const explicitTier = highestTierFor(holders);
-				const canKeepWarm = policy.shell === "desktop" && !policy.metered && policy.direct;
+				const canKeepWarm = !policy.metered && policy.direct && policy.shell !== "mobile";
 
 				let tier: LeaseTier;
 				let warmExpiresAt: number | null = null;
@@ -214,6 +227,7 @@ export function createThreadLeaseManager(
 					updatedAt: now,
 					warmExpiresAt,
 					hubNeeded: tier === "focused" || tier === "visible",
+					payloadBytes,
 				};
 
 				yield* SubscriptionRef.update(leases, (map) => {
@@ -284,6 +298,7 @@ export function createThreadLeaseManager(
 					if (entry) return entry;
 					const now = yield* Clock.currentTimeMillis;
 					const policy = yield* Ref.get(policyRef);
+					const payloadBytes = (yield* Ref.get(bytesRef)).get(threadId) ?? 0;
 					return {
 						threadId,
 						hostId,
@@ -292,6 +307,7 @@ export function createThreadLeaseManager(
 						updatedAt: now,
 						warmExpiresAt: null,
 						hubNeeded: tier === "focused" || tier === "visible",
+						payloadBytes,
 					};
 				}),
 			release: (threadId, holderId) =>
@@ -383,6 +399,23 @@ export function createThreadLeaseManager(
 					const ids = Array.from((yield* SubscriptionRef.get(leases)).keys());
 					for (const id of ids) yield* recomputeThread(id);
 				}),
+			setPayloadBytes: (threadId, bytes) =>
+				Effect.gen(function* () {
+					const safe = Number.isFinite(bytes) ? Math.max(0, Math.trunc(bytes)) : 0;
+					yield* Ref.update(bytesRef, (m) => {
+						const next = new Map(m);
+						next.set(threadId, safe);
+						return next;
+					});
+					yield* SubscriptionRef.update(leases, (map) => {
+						const cur = map.get(threadId);
+						if (!cur || cur.payloadBytes === safe) return map;
+						const next = new Map(map);
+						next.set(threadId, { ...cur, payloadBytes: safe });
+						return next;
+					});
+					yield* evictIfNeeded();
+				}),
 			readWithCacheBarrier: (threadId, read) =>
 				lockFor(threadId).withPermits(1)(
 					Effect.gen(function* () {
@@ -465,11 +498,7 @@ export function createThreadReplicaRegistry(
 						retryAttempts: attempts,
 						connected,
 					};
-					yield* Ref.update(registryRef, (m) => {
-						const next = new Map(m);
-						next.set(threadId, record);
-						return next;
-					});
+					yield* Ref.update(registryRef, (m) => new Map(m).set(threadId, record));
 					return record;
 				}),
 			get: (threadId) => Ref.get(registryRef).pipe(Effect.map((m) => m.get(threadId))),
@@ -497,29 +526,24 @@ interface ContextUsageView {
 	readonly nearLimit: boolean;
 }
 
+const DEFAULT_SOFT_LINE_RATIO = 0.85;
+
 export function projectContextUsage(input: {
 	readonly contextTokens: number | null | undefined;
 	readonly contextWindow: number | null | undefined;
 	readonly softLineRatio?: number;
 }): ContextUsageView | null {
-	if (
-		input.contextTokens === null ||
-		input.contextTokens === undefined ||
-		input.contextWindow === null ||
-		input.contextWindow === undefined ||
-		input.contextWindow <= 0
-	) {
-		return null;
-	}
-	const softRatio = input.softLineRatio ?? 0.85;
-	const ratio = Math.min(1, Math.max(0, input.contextTokens / input.contextWindow));
-	const softLine = Math.floor(input.contextWindow * softRatio);
+	const { contextTokens, contextWindow } = input;
+	if (contextTokens == null || contextWindow == null || contextWindow <= 0) return null;
+	const softRatio = input.softLineRatio ?? DEFAULT_SOFT_LINE_RATIO;
+	const ratio = Math.min(1, Math.max(0, contextTokens / contextWindow));
+	const softLine = Math.floor(contextWindow * softRatio);
 	return {
-		contextTokens: input.contextTokens,
-		windowTokens: input.contextWindow,
+		contextTokens,
+		windowTokens: contextWindow,
 		ratio,
 		softLine,
-		nearLimit: input.contextTokens >= softLine,
+		nearLimit: contextTokens >= softLine,
 	};
 }
 
@@ -676,9 +700,8 @@ function toStepPart(step: Step): UIMessagePart {
 	const input = step.latestInput ?? step.input;
 	switch (step.state) {
 		case "input-streaming":
-			return { ...base, state: "input-streaming", input };
 		case "input-available":
-			return { ...base, state: "input-available", input };
+			return { ...base, state: step.state, input };
 		case "output-available":
 			return { ...base, state: "output-available", input, output: step.result };
 		case "output-error":
@@ -689,37 +712,27 @@ function toStepPart(step: Step): UIMessagePart {
 				errorText: step.inputError ?? step.result?.text ?? "Tool failed",
 			};
 		case "held":
-			if (step.interaction) {
-				return {
-					...base,
-					state: "approval-requested",
-					input,
-					approval: { id: step.interaction.id },
-				};
-			}
-			return { type: "data-hudson-tool", id: step.callId, data: step };
+			return step.interaction
+				? { ...base, state: "approval-requested", input, approval: { id: step.interaction.id } }
+				: { type: "data-hudson-tool", id: step.callId, data: step };
 		default:
 			return { type: "data-hudson-tool", id: step.callId, data: step };
 	}
 }
 
 function toBlockParts(block: Block): UIMessagePart[] {
-	switch (block.kind) {
-		case "text":
-			return [{ type: "text", text: block.markdown, state: block.state }];
-		case "steps":
-			return block.steps.map(toStepPart);
-		case "files":
-			return block.attachments.map(toAttachmentPart);
-		case "app":
-			return [{ type: "data-hudson-app", id: block.key, data: block }];
-		case "html-render":
-			return [{ type: "data-hudson-html", id: block.key, data: block }];
-		case "ui-spec":
-			return [{ type: "data-hudson-ui", id: block.key, data: block }];
-		case "plan-doc":
-			return [{ type: "data-hudson-plan", id: block.key, data: block }];
-	}
+	if (block.kind === "text") return [{ type: "text", text: block.markdown, state: block.state }];
+	if (block.kind === "steps") return block.steps.map(toStepPart);
+	if (block.kind === "files") return block.attachments.map(toAttachmentPart);
+	const tag =
+		block.kind === "app"
+			? "data-hudson-app"
+			: block.kind === "html-render"
+				? "data-hudson-html"
+				: block.kind === "ui-spec"
+					? "data-hudson-ui"
+					: "data-hudson-plan";
+	return [{ type: tag, id: block.key, data: block }];
 }
 
 export function toUIMessages(rows: readonly TranscriptRow[]): readonly UIMessage[] {
@@ -735,8 +748,8 @@ export function toUIMessages(rows: readonly TranscriptRow[]): readonly UIMessage
 		// invariant(BP05-2.2): alternate toUIMessages adapter excludes chrome-only markers/dividers
 		switch (row.kind) {
 			case "user": {
-				const parts: UIMessagePart[] = [];
-				if (row.text.length > 0) parts.push({ type: "text", text: row.text, state: "done" });
+				const parts: UIMessagePart[] =
+					row.text.length > 0 ? [{ type: "text", text: row.text, state: "done" }] : [];
 				for (const att of row.attachments) parts.push(toAttachmentPart(att));
 				messages.push({
 					id,
@@ -748,30 +761,24 @@ export function toUIMessages(rows: readonly TranscriptRow[]): readonly UIMessage
 			}
 			case "response": {
 				const parts = row.blocks.flatMap(toBlockParts);
-				for (const source of row.footer?.sources ?? []) {
+				for (const src of row.footer?.sources ?? []) {
 					parts.push({
 						type: "source-url",
-						sourceId: source.id,
-						url: source.url,
-						...(source.title !== undefined && source.title.length > 0
-							? { title: source.title }
-							: {}),
+						sourceId: src.id,
+						url: src.url,
+						...(src.title ? { title: src.title } : {}),
 					});
 				}
-				if (row.suggestedReplies && row.suggestedReplies.length > 0) {
+				if (row.suggestedReplies?.length) {
 					parts.push({
 						type: "data-hudson-suggested-replies",
 						data: {
 							options: row.suggestedReplies,
-							...(row.suggestedRepliesPrompt !== undefined && row.suggestedRepliesPrompt.length > 0
-								? { prompt: row.suggestedRepliesPrompt }
-								: {}),
+							...(row.suggestedRepliesPrompt ? { prompt: row.suggestedRepliesPrompt } : {}),
 						},
 					});
 				}
-				if (row.stop) {
-					parts.push({ type: "data-hudson-stop", data: row.stop });
-				}
+				if (row.stop) parts.push({ type: "data-hudson-stop", data: row.stop });
 				messages.push({
 					id,
 					role: "assistant",
@@ -784,17 +791,10 @@ export function toUIMessages(rows: readonly TranscriptRow[]): readonly UIMessage
 				});
 				break;
 			}
-			case "tool-group": {
-				if (row.orphan) {
-					messages.push({
-						id,
-						role: "assistant",
-						metadata,
-						parts: row.steps.map(toStepPart),
-					});
-				}
+			case "tool-group":
+				if (row.orphan)
+					messages.push({ id, role: "assistant", metadata, parts: row.steps.map(toStepPart) });
 				break;
-			}
 			case "notice": {
 				if (row.noticeKind === "project-presentation" && row.presentation) {
 					messages.push({

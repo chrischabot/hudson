@@ -17,6 +17,7 @@ import type { EventGroupId } from "@hudson/protocol/ids";
 import type { StoreError } from "@hudson/store/errors";
 import type { SqliteConnection, SqliteSyncTx } from "@hudson/store/sqlite";
 import * as Effect from "effect/Effect";
+import { advanceDueDutyRunsSync } from "./duties.ts";
 import { calendarWindows, effectiveWakePolicy } from "./event-rules.ts";
 import { RefusalSignal } from "./refusals.ts";
 import {
@@ -24,7 +25,17 @@ import {
 	type ProjectStorageError,
 	runSyncSavepointOutcome,
 } from "./storage.ts";
+import {
+	driveTargetWakeMachineSync,
+	inspectWakeAccumulation,
+	resolveClaimWakeInputsSync,
+	resolveQuietWakeGroupsSync,
+	settleWakeBatchSync,
+	type WakeAccumulationSnapshot,
+} from "./wake-pace.ts";
 import { groupNotice } from "./wake-voices.ts";
+
+export { inspectWakeAccumulation };
 
 const STORM_OPENING_LIMIT_PER_MIN = 50;
 const STORM_WINDOW_MS = 60_000;
@@ -87,12 +98,6 @@ interface ClaimedWakeBatch {
 	readonly renderText: string;
 	readonly renderHash: string;
 	readonly estimatedTokens: number;
-}
-
-interface WakeAccumulationSnapshot {
-	readonly openBatches: number;
-	readonly heldRows: number;
-	readonly pendingLedgerRows: number;
 }
 
 function urgencyFromSeverity(severity: 1 | 2 | 3 | 4 | 5): EventUrgency {
@@ -566,6 +571,7 @@ export function claimWakeSync(tx: SqliteSyncTx, input: WakeClaim): ClaimedWakeBa
 		Math.max(1, input.maxItems ?? MAX_WAKE_BATCH_ITEMS),
 	);
 	assertProjectHomeWritableSync(tx);
+	advanceDueDutyRunsSync(tx, input.nowMs, input.targetId);
 	const account = input.targetId === "account";
 	const status = tx.get<{ status: string }>(
 		`SELECT status FROM ${account ? "account_meta" : "project_meta"} LIMIT 1`,
@@ -661,13 +667,14 @@ export function claimWakeSync(tx: SqliteSyncTx, input: WakeClaim): ClaimedWakeBa
 		emergencyOnly,
 	);
 	if (!groups.length) return null;
-	const policy = effectiveWakePolicy(tx, account, input.timezone ?? "UTC");
+	const claimInputs = resolveClaimWakeInputsSync(tx, {
+		targetId: input.targetId,
+		policy: effectiveWakePolicy(tx, account, input.timezone ?? "UTC"),
+		idleMs: cfg.idle_ms,
+		publish: Boolean(input.publish),
+	});
 	const selected = decideWake(
-		{
-			...policy,
-			maxIntervalMs: cfg.idle_ms,
-			...(input.publish ? {} : { coalesceWindowMs: 0, expediteMs: 0, digestMaxWaitMs: 0 }),
-		},
+		claimInputs.policy,
 		{
 			groups: groups.map((g) => ({
 				groupId: g.group_id,
@@ -680,17 +687,7 @@ export function claimWakeSync(tx: SqliteSyncTx, input: WakeClaim): ClaimedWakeBa
 			immediateBatch: null,
 			suspended: null,
 			routineHoldUntil: hold,
-			state: {
-				currentIntervalMs: policy.baseIntervalMs,
-				lastWakeAt: input.publish
-					? (tx.get<{ last: number | null }>(
-							"SELECT max(created_at) AS last FROM wake_batches WHERE target_id=? AND wake_class='routine'",
-							input.targetId,
-						)?.last ?? null)
-					: null,
-				nextCheckAt: null,
-				idleStreak: 0,
-			},
+			state: claimInputs.state,
 		},
 		input.nowMs,
 	);
@@ -825,6 +822,15 @@ export function claimWakeSync(tx: SqliteSyncTx, input: WakeClaim): ClaimedWakeBa
 		tx.run("UPDATE wake_items SET state='done' WHERE batch_id=?", batchId);
 		tx.run("UPDATE wake_ledger SET state='done' WHERE id=?", batchId);
 	}
+	if (input.publish && wakeClass === "routine") {
+		driveTargetWakeMachineSync(tx, {
+			targetId: input.targetId,
+			account,
+			...(input.timezone !== undefined ? { timezone: input.timezone } : {}),
+			nowMs: input.nowMs,
+			outcome: { kind: "claim" },
+		});
+	}
 	return {
 		batchId,
 		targetId: input.targetId,
@@ -856,25 +862,11 @@ export function settleWakeBatch(
 	batchId: string,
 	state: "done" | "stopped",
 	nowMs: number,
+	options?: { readonly acted?: boolean },
 ): Effect.Effect<boolean, ProjectStorageError | RefusalSignal> {
 	return runSyncSavepointOutcome(conn, "wake_settle", (tx) => {
 		assertProjectHomeWritableSync(tx);
-		const res = tx.run(
-			"UPDATE wake_batches SET state = ?, delivery_count = delivery_count + 1, updated_at = ? WHERE batch_id = ?",
-			state,
-			nowMs,
-			batchId,
-		);
-		if (res.changes > 0) {
-			tx.run("UPDATE wake_items SET state = ? WHERE batch_id = ?", state, batchId);
-			tx.run(
-				"UPDATE wake_ledger SET state = ?, updated_at = ? WHERE id = ?",
-				state,
-				nowMs,
-				batchId,
-			);
-		}
-		return res.changes > 0;
+		return settleWakeBatchSync(tx, batchId, state, nowMs, options?.acted ?? false);
 	}).pipe(
 		Effect.flatMap((o) =>
 			o.ok
@@ -899,15 +891,7 @@ export function runQuietWakeTick(
 	return Effect.gen(function* () {
 		const resolvedGroups = yield* runSyncSavepointOutcome(conn, "wake_quiet_housekeeping", (tx) => {
 			assertProjectHomeWritableSync(tx);
-			const cutoff = nowMs - GROUP_INACTIVE_RESOLVE_MS;
-			const res = tx.run(
-				`UPDATE event_groups
-				 SET state = 'resolved'
-				 WHERE target_id = ? AND state = 'open' AND unseen_count = 0 AND last_activity_at <= ? AND NOT EXISTS(SELECT 1 FROM wake_items w JOIN ingested_events e USING(seq) WHERE e.group_id=event_groups.group_id AND w.state='held')`,
-				targetId,
-				cutoff,
-			);
-			return res.changes;
+			return resolveQuietWakeGroupsSync(tx, targetId, nowMs, GROUP_INACTIVE_RESOLVE_MS);
 		}).pipe(
 			Effect.flatMap((o) =>
 				o.ok
@@ -916,36 +900,18 @@ export function runQuietWakeTick(
 			),
 		);
 
-		const claimed = yield* claimWakeBatch(conn, {
-			targetId,
-			wakeClass: "routine",
-			nowMs,
-		});
+		const claimed = yield* claimWakeBatch(conn, { targetId, wakeClass: "routine", nowMs });
+		if (claimed === null) {
+			yield* runSyncSavepointOutcome(conn, "wake_quiet_idle_step", (tx) => {
+				driveTargetWakeMachineSync(tx, {
+					targetId,
+					account: targetId === "account",
+					nowMs,
+					outcome: { kind: "idle_tick", acted: false, wakeClass: "routine" },
+				});
+			});
+		}
 		const accumulation = yield* inspectWakeAccumulation(conn, targetId);
 		return { claimed, accumulation, resolvedGroups };
-	});
-}
-
-export function inspectWakeAccumulation(
-	conn: SqliteConnection,
-	targetId: string,
-): Effect.Effect<WakeAccumulationSnapshot, StoreError> {
-	return conn.readQueryOnly((tx) => {
-		const openBatches =
-			tx.get<{ readonly cnt: number }>(
-				"SELECT COUNT(*) AS cnt FROM wake_batches WHERE target_id = ? AND state NOT IN ('done', 'stopped')",
-				targetId,
-			)?.cnt ?? 0;
-		const heldRows =
-			tx.get<{ readonly cnt: number }>(
-				"SELECT COUNT(*) AS cnt FROM wake_items WHERE target_id = ? AND state = 'held'",
-				targetId,
-			)?.cnt ?? 0;
-		const pendingLedgerRows =
-			tx.get<{ readonly cnt: number }>(
-				"SELECT COUNT(*) AS cnt FROM wake_ledger WHERE target_id = ? AND state = 'pending'",
-				targetId,
-			)?.cnt ?? 0;
-		return { openBatches, heldRows, pendingLedgerRows };
 	});
 }

@@ -242,7 +242,7 @@ test(
 
 		const trigger = room.page.getByRole("button", { name: /specialists? active/ });
 		await trigger.click();
-		const drawer = room.page.getByRole("complementary", { name: "Backstage Drawer" });
+		const drawer = room.page.getByRole("complementary", { name: "Team & Plan Drawer" });
 		await drawer.getByText("Reviewer", { exact: true }).waitFor();
 	},
 	{ timeout: 180_000 },

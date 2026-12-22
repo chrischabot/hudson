@@ -18,6 +18,9 @@ import * as Effect from "effect/Effect";
 import type * as Redacted from "effect/Redacted";
 import type * as Scope from "effect/Scope";
 import type * as Stream from "effect/Stream";
+import type { WireDialectPreset } from "./dialect-registry.ts";
+import type { LeftOutMemo } from "./prompt-cache.ts";
+import type { InferenceSearchSource } from "./providers/hosted-search.ts";
 
 export const OPENAI_ISSUER = "https://auth.openai.com";
 export const OPENAI_PLAN_SCOPE = "chatgpt.tokens.use.direct";
@@ -77,6 +80,36 @@ export const CONSECUTIVE_ABSENCE_THRESHOLD = 2;
 export const LIMIT_PROBE_CONFIRMATION_COUNT = 3;
 export const LIMIT_RESET_GRACE_MS = 5_000;
 export const LIMIT_BACKOFF_STEPS_MS = [60_000, 120_000, 240_000, 480_000, 900_000] as const;
+export const RETRY_5XX_STREAM_MAX_ATTEMPTS = 4;
+export const RETRY_RATE_LIMIT_WINDOW_MS = 600_000;
+export const RETRY_NETWORK_WINDOW_MS = 600_000;
+export const RETRY_BASE_DELAY_MS = 500;
+export const RETRY_MAX_BACKOFF_MS = 60_000;
+export const RETRY_MAX_RETRY_AFTER_MS = 600_000;
+
+export type RetryBudgetClass = "server_or_stream" | "rate_limit_or_network" | "none";
+
+export interface SplitRetryPolicy {
+	readonly budgetClass: RetryBudgetClass;
+	readonly maxAttempts?: number;
+	readonly windowMs?: number;
+	readonly baseDelayMs: number;
+	readonly maxBackoffMs: number;
+	readonly maxRetryAfterMs: number;
+}
+export const SPLIT_RETRY_DEFAULTS = Object.freeze({
+	serverOrStreamAttempts: RETRY_5XX_STREAM_MAX_ATTEMPTS,
+	rateLimitWindowMs: RETRY_RATE_LIMIT_WINDOW_MS,
+	networkWindowMs: RETRY_NETWORK_WINDOW_MS,
+	baseDelayMs: RETRY_BASE_DELAY_MS,
+	maxBackoffMs: RETRY_MAX_BACKOFF_MS,
+	maxRetryAfterMs: RETRY_MAX_RETRY_AFTER_MS,
+});
+export class InferenceConfigError extends Data.TaggedError("InferenceConfigError")<{
+	readonly code: "ambient_api_key" | "invalid_config" | "unsupported_provider";
+	readonly exitCode?: number;
+	readonly message: string;
+}> {}
 export const CRED_LEASE_DOMAIN = "hudson/cred-lease/v1";
 export const SIGN_OUT_TOMBSTONE_DOMAIN = "hudson/profile-tombstone/v1";
 export const SANDBOX_CHECKPOINT_DOMAIN = "hudson/sandbox-checkpoint/v1";
@@ -128,12 +161,6 @@ export const CAPABILITY_NAMES = [
 
 export type CapabilityName = (typeof CAPABILITY_NAMES)[number];
 export type ModelCapabilities = Readonly<Record<CapabilityName, CapabilitySetting>>;
-
-export class InferenceConfigError extends Data.TaggedError("InferenceConfigError")<{
-	readonly code: "ambient_api_key" | "invalid_config" | "unsupported_provider";
-	readonly exitCode?: number;
-	readonly message: string;
-}> {}
 
 export class CredentialError extends Data.TaggedError("CredentialError")<{
 	readonly code:
@@ -226,6 +253,8 @@ export class TransportError extends Data.TaggedError("TransportError")<{
 	readonly status?: number;
 	readonly message: string;
 	readonly retryAfterMs?: number;
+	readonly uploadUnfinished?: boolean;
+	readonly uploadHandedOverBytes?: number;
 }> {}
 
 export class SseParseError extends Data.TaggedError("SseParseError")<{
@@ -249,6 +278,7 @@ export class InferenceSuspend extends Data.TaggedError("InferenceSuspend")<{
 	readonly retryAtMs?: number;
 	readonly message: string;
 	readonly profileId?: InferenceProfileId;
+	readonly prefixEpoch?: number;
 	readonly retryOwner: "governor" | "runner" | "owner";
 }> {}
 
@@ -257,6 +287,7 @@ export class InferenceRetryDeferred extends Data.TaggedError("InferenceRetryDefe
 		| "transient_http"
 		| "proxy_large_503"
 		| "stream_lost"
+		| "empty_reasoning_burst"
 		| "reasoning_rejected"
 		| "capability_rejected"
 		| "websocket_fallback"
@@ -265,6 +296,8 @@ export class InferenceRetryDeferred extends Data.TaggedError("InferenceRetryDefe
 	readonly message: string;
 	readonly rejectedParam?: string;
 	readonly rejectedCapability?: CapabilityName;
+	readonly prefixEpoch?: number;
+	readonly reboundModel?: string;
 	readonly partialDiscarded: boolean;
 	readonly retryOwner: "runner" | "compaction";
 }> {}
@@ -276,11 +309,13 @@ export class InferenceFailure extends Data.TaggedError("InferenceFailure")<{
 		| "invalid_schema"
 		| "context_overflow"
 		| "model_not_found"
+		| "repetition_detected"
 		| "provider_error"
 		| "aborted"
 		| "replay_mismatch";
 	readonly status?: number;
 	readonly message: string;
+	readonly prefixEpoch?: number;
 	readonly fatal: boolean;
 	readonly retryOwner: "none" | "runner";
 }> {}
@@ -406,11 +441,20 @@ export type InferenceContentPart =
 			readonly detail?: "auto" | "low" | "high" | "original";
 	  }
 	| {
+			readonly type: "video";
+			readonly mediaType: string;
+			readonly dataBase64?: string;
+			readonly url?: string;
+			readonly byteLength?: number;
+	  }
+	| {
 			readonly type: "tool_call";
 			readonly callId: string;
 			readonly name: string;
 			readonly argumentsJson: string;
 			readonly toolKind?: "function" | "custom";
+			readonly thoughtSignature?: string;
+			readonly signature?: string;
 	  }
 	| {
 			readonly type: "tool_result";
@@ -425,6 +469,14 @@ export type InferenceContentPart =
 			readonly summary?: string;
 			readonly encryptedContent?: string;
 			readonly epoch?: number;
+			readonly source?: string;
+			readonly signature?: string;
+			readonly reasoningDetails?: readonly Record<string, unknown>[];
+	  }
+	| {
+			readonly type: "native_step";
+			readonly step: Record<string, unknown>;
+			readonly dialect?: string;
 	  };
 
 export interface InferenceMessage {
@@ -485,6 +537,15 @@ export interface InferenceRequest {
 	readonly prefixEpoch?: number;
 	readonly capabilities?: Partial<ModelCapabilities>;
 	readonly purpose?: "turn" | "compaction" | "utility" | "admission";
+	readonly dialect?: WireDialectPreset;
+	readonly baseUrl?: string;
+	readonly leftOut?: LeftOutMemo;
+	readonly omitImages?: boolean;
+	readonly streamOptions?: { readonly includeUsage?: boolean };
+	readonly geminiApiMode?: "generate_content" | "interactions";
+	readonly previousInteractionId?: string;
+	readonly zeroDataRetention?: boolean;
+	readonly skipThoughtSignatureValidator?: boolean;
 	readonly signal?: AbortSignal;
 	readonly layoutPayload?: (payload: Record<string, unknown>) => Record<string, unknown>;
 }
@@ -516,21 +577,9 @@ export interface InferenceRequestFrame {
 }
 
 export type InferenceStreamEvent =
-	| {
-			readonly _tag: "ResponseStarted";
-			readonly responseId: string;
-			readonly model: string;
-	  }
-	| {
-			readonly _tag: "TextDelta";
-			readonly delta: string;
-			readonly outputIndex: number;
-	  }
-	| {
-			readonly _tag: "ReasoningDelta";
-			readonly delta: string;
-			readonly outputIndex: number;
-	  }
+	| { readonly _tag: "ResponseStarted"; readonly responseId: string; readonly model: string }
+	| { readonly _tag: "TextDelta"; readonly delta: string; readonly outputIndex: number }
+	| { readonly _tag: "ReasoningDelta"; readonly delta: string; readonly outputIndex: number }
 	| {
 			readonly _tag: "ReasoningEncrypted";
 			readonly encryptedContent: string;
@@ -580,11 +629,21 @@ export interface InferenceResponse {
 		readonly name: string;
 		readonly argumentsJson: string;
 		readonly toolKind?: "function" | "custom";
+		readonly thoughtSignature?: string;
+		readonly signature?: string;
 	}[];
+	readonly thoughtSignatures?: Readonly<Record<string, string>>;
+	readonly sources?: readonly InferenceSearchSource[];
+	readonly leftOut?: LeftOutMemo;
+	readonly nativeSteps?: readonly Record<string, unknown>[];
+	readonly interactionId?: string;
+	readonly reasoningDetails?: readonly Record<string, unknown>[];
 	readonly pictures?: readonly string[];
 	readonly usage: UsageMeasurement;
 	readonly serviceTier?: string;
 	readonly run?: RunRecord;
+	readonly prefixEpoch?: number;
+	readonly reboundFrom?: string;
 }
 
 export interface InferenceProviderService {
@@ -595,6 +654,10 @@ export interface InferenceProviderService {
 	readonly complete: (
 		request: InferenceRequest,
 	) => Effect.Effect<InferenceResponse, InferenceProviderError>;
+	readonly waitForHold?: (input: {
+		readonly reason: "auth_required" | "budget" | "usage_limit";
+		readonly detail?: "background_consent";
+	}) => Effect.Effect<{ readonly held: boolean; readonly consent?: "missing" | "granted" }>;
 }
 
 export class InferenceProvider extends Context.Service<
@@ -628,6 +691,7 @@ export interface PlanLease {
 	readonly profileId: InferenceProfileId;
 	readonly priority: WorkPriorityClass;
 	readonly acquiredAtMs: number;
+	readonly attemptGeneration?: number;
 	readonly preempted: () => Effect.Effect<boolean>;
 	readonly markActiveRequest: (active: boolean) => Effect.Effect<void>;
 	readonly release: Effect.Effect<void>;
@@ -645,10 +709,12 @@ export interface PlanGovernorService {
 		readonly utilization?: number;
 		readonly velocity?: number;
 		readonly generation?: number;
+		readonly attemptGeneration?: number;
 	}) => Effect.Effect<void>;
 	readonly profileState: (profileId: InferenceProfileId) => Effect.Effect<{
 		readonly phase: "ok" | "limited" | "unavailable";
 		readonly retryAtMs?: number;
+		readonly generation?: number;
 		readonly activeCount: number;
 		readonly queuedCount: number;
 	}>;

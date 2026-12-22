@@ -38,16 +38,16 @@ interface ShellPageSpec {
 
 const PAGES: Readonly<Record<string, ShellPageSpec>> = {
 	"pair.html": {
-		title: "Connect Hudson",
-		heading: "Connect your Hudson room",
+		title: "Welcome to Hudson",
+		heading: "Set up Hudson",
 		lines: [
-			"Open the Chief room on this machine, paste a room link, or paste a host invitation from another Hudson device.",
+			"Start with your project folder, pick an appearance, connect a model provider, or connect an existing room.",
 		],
 		roomForm: true,
 		enrolForm: true,
 		footer: {
-			heading: "New to Hudson?",
-			line: "Set up Hudson on this computer and sign in with your AI subscription.",
+			heading: "Guided setup",
+			line: "Configure this computer in 4 quick steps.",
 		},
 		actions: [["/setup", "Set up this computer"]],
 	},

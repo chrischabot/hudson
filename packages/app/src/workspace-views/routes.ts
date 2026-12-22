@@ -66,6 +66,8 @@ export function resolveWorkspaceRoute(
 		case "Root":
 		case "Today":
 			return { kind: "today" };
+		case "Prs":
+			return { kind: "prs" };
 		case "Chats":
 			return { kind: "chats" };
 		case "Archive":
@@ -115,6 +117,7 @@ export function resolveWorkspaceRoute(
 		case "SettingsModels":
 		case "SettingsNotifications":
 		case "SettingsPayments":
+		case "SettingsPrivacy":
 		case "SettingsPreauthorisations":
 		case "SettingsProjects":
 		case "SettingsStorage":

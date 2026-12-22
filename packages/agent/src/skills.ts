@@ -16,16 +16,20 @@ import { basename, dirname, isAbsolute, join, relative, sep, win32 } from "node:
 import { canonicalJson } from "@hudson/protocol/canonical";
 import { createSha256, hexEncode, sha256 } from "@hudson/protocol/crypto";
 import type { ThreadId } from "@hudson/protocol/ids";
+import { compareUtf8Bytes as compareUtf8BytesRaw } from "@hudson/shared/discovery";
 import { utf8ByteLength } from "@hudson/shared/output";
 import {
 	atomicPublishSync,
 	ensurePrivateDirectorySync,
+	isTrustedPathPermissionsSync,
 	publishContentAddressedSync,
 	syncDirectorySync,
 } from "@hudson/store/fs";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { bundledSkillText } from "./bundled-skills.ts";
+import { escapeReservedTags as escapeSkillText } from "./catalogues.ts";
+import { isProtectedCredentialPath } from "./skills-trust.ts";
 import {
 	BUNDLED_SKILL_NAMES,
 	SKILL_CATALOGUE_MAX_TOKENS,
@@ -68,8 +72,6 @@ const AUTHORING_NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
 const SCRIPT_TOOL_NAME_RE = /^[a-z][a-z0-9_]{0,63}$/u;
 const DIGEST_RE = /^[a-f0-9]{64}$/u;
 const OFFSET_MARKER_RE = /^(.+)#hudson-offset=(\d+)$/u;
-const RESERVED_TAG_RE =
-	/<(?=\/?(?:hudson_|(?:source|skill_content|skills_reloaded|capabilities_update|capabilities)(?=[\s/>]|$)))/giu;
 const UNSUPPORTED_FRONTMATTER_FIELDS = ["hooks", "model", "context"] as const;
 const ALLOWED_AUTHORING_FRONTMATTER_KEYS = new Set([
 	"name",
@@ -205,29 +207,18 @@ export interface SkillCatalogSource {
 	readonly expand?: (text: string, continuation: boolean) => Effect.Effect<string, SkillError>;
 }
 
-function compareUtf8Bytes(a: string, b: string): number {
-	return Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
-}
-
-function escapeSkillText(text: string): string {
-	return text.replace(RESERVED_TAG_RE, "&lt;");
-}
-
-function escapeXmlAttribute(value: string): string {
-	return value
+const compareUtf8Bytes = (a: string, b: string): number =>
+	compareUtf8BytesRaw(utf8Encoder.encode(a), utf8Encoder.encode(b));
+const escapeXmlAttribute = (value: string): string =>
+	value
 		.replaceAll("&", "&amp;")
 		.replaceAll('"', "&quot;")
 		.replaceAll("<", "&lt;")
 		.replaceAll(">", "&gt;");
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-function toRecordCopy(value: unknown): Record<string, unknown> {
-	return isPlainRecord(value) ? Object.fromEntries(Object.entries(value)) : {};
-}
+const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
+	value !== null && typeof value === "object" && !Array.isArray(value);
+const toRecordCopy = (value: unknown): Record<string, unknown> =>
+	isPlainRecord(value) ? Object.fromEntries(Object.entries(value)) : {};
 
 function isErrnoCode(error: unknown, ...codes: readonly string[]): boolean {
 	return (
@@ -1764,7 +1755,7 @@ export function discoverCheckoutSkills(
 						if (isErrnoCode(error, "ENOENT", "ENOTDIR")) return [];
 						throw error;
 					}
-					if (canonical !== base) return [];
+					if (canonical !== base || !isTrustedPathPermissionsSync(canonical)) return [];
 					let entries: Dirent[];
 					try {
 						entries = await readdir(canonical, { withFileTypes: true });
@@ -1777,8 +1768,16 @@ export function discoverCheckoutSkills(
 						assertNotAborted(signal);
 						if (!entry.isDirectory()) continue;
 						const candidate = join(canonical, entry.name);
+						const manifestPath = join(candidate, "SKILL.md");
+						if (
+							isProtectedCredentialPath(candidate) ||
+							!isTrustedPathPermissionsSync(candidate) ||
+							!isTrustedPathPermissionsSync(manifestPath)
+						) {
+							continue;
+						}
 						try {
-							const manifestStat = await lstat(join(candidate, "SKILL.md"));
+							const manifestStat = await lstat(manifestPath);
 							if (!manifestStat.isFile()) continue;
 						} catch (error) {
 							if (isErrnoCode(error, "ENOENT", "ENOTDIR")) continue;
@@ -1993,8 +1992,11 @@ export function renderSkillContentPage(input: {
 
 		const truncated = end < content.length;
 		const more = truncated ? continuationFor(end) : "";
-		const rendered = `${header}\n${preamble}${page}${more}${footer}\n</skill_content>`;
-
+		const baseRendered = `${header}\n${preamble}${page}${more}${footer}\n</skill_content>`;
+		const rendered =
+			record.scope === "workspace"
+				? `<repository-skill>\n${baseRendered}\n</repository-skill>`
+				: baseRendered;
 		return {
 			name: record.name,
 			revision: record.revision,
@@ -2008,7 +2010,6 @@ export function renderSkillContentPage(input: {
 		};
 	});
 }
-
 export interface ThreadSkillPinStore {
 	readonly pins: () => readonly ThreadSkillPin[];
 	readonly receipt: (callId: string) => ThreadSkillPinReceipt | undefined;
@@ -2182,7 +2183,6 @@ export function makeSkillCatalog(sources: readonly SkillCatalogSource[]): SkillC
 		if (rankDiff !== 0) return rankDiff;
 		return compareUtf8Bytes(a.record.name, b.record.name);
 	});
-
 	const selectByName = (name: string, pinnedRevision?: string): SkillCatalogSource | undefined => {
 		if (pinnedRevision !== undefined) {
 			const exact = orderedSources.find(
@@ -2205,7 +2205,6 @@ export function makeSkillCatalog(sources: readonly SkillCatalogSource[]): SkillC
 				}
 				return [...selected.values()].sort((a, b) => compareUtf8Bytes(a.name, b.name));
 			}),
-
 		load: (request) =>
 			Effect.gen(function* () {
 				const matched = selectByName(request.name, request.pinnedRevision);

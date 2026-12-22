@@ -1,5 +1,5 @@
 ## await [function]
-Sleep until targets (exec sessions, helpers, wait:false questions) finish, timeout (default 24h; aborts unfinished Mission targets), or message arrives. Re-await remainder after any/n.
+Wait on targets/messages or sleep; 24h default aborts unfinished Mission targets. Re-await after any/n.
 {
   "type": "object",
   "properties": {
@@ -172,7 +172,7 @@ Start helper for one bounded parallel/wide-read task.
 }
 
 ## send_input [function]
-Message a helper to steer/continue (interrupt:true preempts).
+Steer helper (interrupt:true preempts).
 {
   "type": "object",
   "properties": {
@@ -719,10 +719,7 @@ Run ledgered effect (replays receipt if key exists).
           "type": "string"
         },
         "parent": {
-          "type": [
-            "string",
-            "null"
-          ]
+          "type": "string"
         },
         "branch": {
           "type": "string"

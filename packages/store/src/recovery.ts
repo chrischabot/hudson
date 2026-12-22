@@ -1114,7 +1114,7 @@ export function makeRecoveryService(options?: {
 			}
 
 			const checkFence = buildRecoveryFenceCheck(request.writerFence);
-			return yield* request.connection.writeImmediate(
+			return yield* request.connection.withDurableCommit(
 				(tx) => {
 					const decision = evaluateReservationState(tx);
 					if (decision.kind === "duplicate") {
@@ -1726,7 +1726,7 @@ export function makeRecoveryService(options?: {
 					create: false,
 				});
 
-				const outcome = yield* conn.writeImmediate((tx) => {
+				const outcome = yield* conn.withDurableCommit((tx) => {
 					const meta = readMetaInTx(tx);
 					if (meta.thread_id !== expectedThreadId) {
 						throw new StoreError({
@@ -2149,7 +2149,7 @@ export function makeRecoveryService(options?: {
 			}
 
 			const checkFence = buildRecoveryFenceCheck(request.writerFence, true);
-			return yield* request.connection.writeImmediate(
+			return yield* request.connection.withDurableCommit(
 				(tx) => {
 					const decision = evaluateRelease(tx);
 					if (decision.kind === "duplicate") {
@@ -2230,7 +2230,7 @@ export function makeRecoveryService(options?: {
 			}
 
 			const checkFence = buildRecoveryFenceCheck(callOptions?.writerFence);
-			return yield* connection.writeImmediate(
+			return yield* connection.withDurableCommit(
 				(tx) => {
 					const meta = readMetaInTx(tx);
 					const commitSeq = meta.next_commit_seq;

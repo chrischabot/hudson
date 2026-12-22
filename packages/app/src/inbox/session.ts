@@ -29,7 +29,7 @@ import { attachReview } from "../review/session.ts";
 import type { HudsonAppController } from "../shell/types.ts";
 import { attachBoard } from "../studio/session.ts";
 import { resolveWorkspaceRoute } from "../workspace-views/routes.ts";
-import { answered, filterChange, submission, toggled } from "./answers.ts";
+import { createDockDetailBridge, filterChange, submission, toggled } from "./answers.ts";
 import { primaryAction } from "./choices.ts";
 import { answerConfirmation } from "./confirm.ts";
 import { type DeviceStorage, draftKeeper, readScenario, scenarioText } from "./drafts.ts";
@@ -229,6 +229,7 @@ export function attachInbox(options: {
 			confirmation.again();
 			if (view().updates !== null) await loadUpdates();
 			if (view().completed !== null) await loadCompleted();
+			dockBridge.prefetchNeeds(list.items);
 		} catch {
 			if (ticket === generation) patch({ connected: true, status: "failed" });
 		}
@@ -317,7 +318,9 @@ export function attachInbox(options: {
 					: {}),
 				...(handled ? { message: `Already handled. ${item.disposition ?? ""}`.trim() } : {}),
 			});
-			trigger = presented(trigger, ready(view().detail));
+			const nextDetail = view().detail;
+			if (nextDetail?.itemId === itemId) dockBridge.cacheDetail(nextDetail);
+			trigger = presented(trigger, ready(nextDetail));
 			void enrich({ view, patchDetail, query, post }, itemId).catch(() => undefined);
 			void converse(itemId);
 			if (opening) {
@@ -347,14 +350,10 @@ export function attachInbox(options: {
 		navigate(inboxHref("needs_you"), true);
 	};
 
-	const confirmation = answerConfirmation({
-		query,
-		view,
-		patchDetail,
-		settled: () => {
-			trigger = presented(trigger, ready(view().detail));
-		},
-	});
+	const onPresented = () => {
+		trigger = presented(trigger, ready(view().detail));
+	};
+	const confirmation = answerConfirmation({ query, view, patchDetail, settled: onPresented });
 	// invariant(mission-control-05): every answer keeps one stored request ID per exact revision and choice, so a lost reply is reconciled against the host before anything is sent again.
 	const submit = async (detail: InboxDetail, decline = false) => {
 		const { action, item } = detail;
@@ -413,6 +412,17 @@ export function attachInbox(options: {
 	};
 	const focusScope = () =>
 		win.requestAnimationFrame(() => doc.getElementById("inbox-scope-title")?.focus());
+	const dockBridge = createDockDetailBridge({
+		patch,
+		query,
+		decodeDetail,
+		patchDetail,
+		navigate,
+		itemHref,
+		submit,
+		focusScope,
+		onPresented,
+	});
 	const handle = async (event: InboxEvent): Promise<void> => {
 		const data = view();
 		const { detail } = data;
@@ -540,16 +550,9 @@ export function attachInbox(options: {
 				return;
 			}
 			case "choose":
-				if (!detail || event.index === undefined) return;
-				patchDetail(detail.itemId, { choice: event.index, scopeOpen: false, message: null });
-				trigger = presented(trigger, ready(view().detail));
-				return;
 			case "answer":
 			case "answer-text":
-				if (!detail || !event.id) return;
-				patchDetail(detail.itemId, { answers: answered(detail.answers, event) });
-				trigger = presented(trigger, ready(view().detail));
-				return;
+				return dockBridge.dispatch(event, detail, data.tab);
 			case "try":
 			case "try-time":
 			case "try-reset":
@@ -578,7 +581,7 @@ export function attachInbox(options: {
 			case "review-changes":
 				if (!detail) return;
 				patchDetail(detail.itemId, { previous: null });
-				trigger = presented(trigger, ready(view().detail));
+				onPresented();
 				return void settleFocus("primary");
 			case "snooze":
 			case "wake":
@@ -622,6 +625,8 @@ export function attachInbox(options: {
 				return load();
 			case "completed":
 				return data.completed === null ? loadCompleted() : patch({ completed: null });
+			case "toggle-master-detail":
+				return patch((cur) => ({ masterDetail: cur.masterDetail !== true }));
 		}
 	};
 
@@ -729,23 +734,27 @@ export function attachInbox(options: {
 			trigger = presented(trigger, ready(view().detail));
 			settleFocus("primary");
 		},
+		onPlan: () => {
+			const detailItem = view().detail?.item;
+			if (detailItem) run({ kind: "panel", id: detailItem.itemId, value: "plan" });
+		},
+		onExplain: (id) => id && run({ kind: "panel", id, value: "why" }),
+		onSkip: (id) => id && run({ kind: "dismiss", id }),
 	});
 	const refresh = async () => {
 		await load();
 		const { detail } = view();
 		if (detail !== null && detail.status !== "loading" && detail.send !== "sending")
 			await readDetail(detail.itemId, false);
-		await brief.refresh();
-		await board.refresh();
-		await plan.refresh();
-		await review.refresh();
+		await Promise.all([brief.refresh(), board.refresh(), plan.refresh(), review.refresh()]);
 	};
 	const desk = { win, doc, signal, view, patch, query, mutate, post, drafts };
+	const common = { win, doc, controller, query, mutate, signal };
 	const board = attachBoard(desk);
 	const plan = attachDocument({
 		...desk,
 		refusal,
-		changed: () => refresh(),
+		changed: refresh,
 		show: (scope) => navigate(planHref(hrefNow(), scope)),
 		review: (value) => review.handle({ name: "open", value }),
 	});
@@ -759,31 +768,21 @@ export function attachInbox(options: {
 		review: (value) => review.handle({ name: "open", value }),
 	});
 	const agents = attachAgents({
-		win,
-		doc,
-		controller,
-		query,
-		mutate,
-		signal,
+		...common,
 		settings: () => void Effect.runPromise(controller.openSettings("models")),
 		changed: async () => {
 			const before = view().detail;
 			await refresh();
-			const answered = before?.item?.tab === "needs_you" && !eligible(before.itemId);
-			if (answered) advance(before.itemId, `${before.item?.subject} · Agent chosen`);
+			if (before?.item?.tab === "needs_you" && !eligible(before.itemId))
+				advance(before.itemId, `${before.item?.subject} · Agent chosen`);
 		},
 		detail: () => view().detail,
 	});
 	const review = attachReview({
-		win,
-		doc,
-		controller,
-		query,
-		mutate,
+		...common,
 		post,
 		storage,
 		viewer: options.viewer,
-		signal,
 		now,
 		codeOf: (error) => (error instanceof Refused ? error.code : undefined),
 		go: navigate,

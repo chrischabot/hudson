@@ -15,8 +15,11 @@ import { type DurableStoragePort, execRun, queryAll, queryOne, runTx } from "./s
 const KEEP_MS = 30 * 86_400_000;
 const LIVE_MS = 15_000;
 const WAITING_PER_PAIR = 256;
+const MAX_TOTAL_ENVELOPES = 8_192;
 const LIVE_PER_PERSON = 64;
 const BATCH = 32;
+const MAX_REVIEW_PUT_BYTES = 2_500_000;
+const MAX_REVIEW_TAKE_BYTES = 65_536;
 
 interface LiveItem {
 	readonly from: string;
@@ -91,6 +94,11 @@ export function makeReviewRelay(storage: DurableStoragePort): ReviewRelay {
 					)?.n ?? 0;
 				if (count >= WAITING_PER_PAIR)
 					throw hubError("rate_limited", 429, "Too much is waiting for this person.");
+				const total =
+					queryOne<{ n: number }>(storage.sql, "SELECT count(*) AS n FROM review_envelopes")?.n ??
+					0;
+				if (total >= MAX_TOTAL_ENVELOPES)
+					throw hubError("rate_limited", 429, "The review relay queue is full.");
 				execRun(
 					storage.sql,
 					"INSERT INTO review_envelopes(recipient,sender,id,mark,body,expires_ms) VALUES(?,?,?,?,?,?)",
@@ -174,23 +182,63 @@ export function makeReviewRelay(storage: DurableStoragePort): ReviewRelay {
 	return { put, take };
 }
 
+async function readReviewRelayJson(request: Request, maxBytes: number): Promise<unknown> {
+	const header = request.headers.get("content-length");
+	if (header !== null) {
+		const declared = Number(header.trim());
+		if (!Number.isFinite(declared) || declared < 0 || declared > maxBytes) {
+			throw hubError("payload_too_large", 413, "Review relay payload exceeds size limit.");
+		}
+	}
+	if (!request.body) {
+		throw hubError("invalid_request", 400, "This is not a review envelope.");
+	}
+	const reader = request.body.getReader();
+	const chunks: Uint8Array[] = [];
+	let total = 0;
+	for (;;) {
+		const next = await reader.read();
+		if (next.done) break;
+		total += next.value.byteLength;
+		if (total > maxBytes) {
+			await reader.cancel().catch(() => {});
+			throw hubError("payload_too_large", 413, "Review relay payload exceeds size limit.");
+		}
+		chunks.push(next.value);
+	}
+	const combined = new Uint8Array(total);
+	let offset = 0;
+	for (const chunk of chunks) {
+		combined.set(chunk, offset);
+		offset += chunk.byteLength;
+	}
+	try {
+		return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(combined)) as unknown;
+	} catch {
+		throw hubError("invalid_request", 400, "This is not a review envelope.");
+	}
+}
+
 export const serveReviewRelay = (relay: ReviewRelay, request: Request): Promise<Response> => {
 	const path = new URL(request.url).pathname;
-	const run =
+	const route =
 		request.method !== "POST"
 			? undefined
 			: path === "/v1/reviews/put"
-				? relay.put
+				? { run: relay.put, maxBytes: MAX_REVIEW_PUT_BYTES }
 				: path === "/v1/reviews/take"
-					? relay.take
+					? { run: relay.take, maxBytes: MAX_REVIEW_TAKE_BYTES }
 					: undefined;
-	if (!run) return Promise.resolve(new Response(null, { status: 404 }));
+	if (!route) return Promise.resolve(new Response(null, { status: 404 }));
 	return Effect.runPromise(
 		Effect.tryPromise({
-			try: () => request.json() as Promise<unknown>,
-			catch: () => hubError("invalid_request", 400, "This is not a review envelope."),
+			try: () => readReviewRelayJson(request, route.maxBytes),
+			catch: (error) =>
+				error && typeof error === "object" && "status" in error && "code" in error
+					? (error as HubError)
+					: hubError("invalid_request", 400, "This is not a review envelope."),
 		}).pipe(
-			Effect.flatMap((raw): Effect.Effect<object, HubError> => run(raw)),
+			Effect.flatMap((raw): Effect.Effect<object, HubError> => route.run(raw)),
 			Effect.map((body) => Response.json(body, { headers: { "Cache-Control": "no-store" } })),
 			Effect.catch((error) =>
 				Effect.succeed(

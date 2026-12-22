@@ -189,6 +189,21 @@
 	text-align: start;
 }
 
+[data-slot="review-pin-summary"] {
+	position: absolute;
+	inset: auto auto 28px 30px;
+	z-index: 2;
+}
+@media (min-width: 768px) {
+	[data-slot="review-root"][data-view="full"] > [data-slot="review-body"] {
+		grid-column: 1;
+		grid-row: 2;
+	}
+	[data-slot="review-root"][data-view="full"] > [data-slot="review-panel"] {
+		grid-column: 2;
+		grid-row: 2;
+	}
+}
 [data-slot="review-body"] {
 	position: relative;
 	display: grid;
@@ -650,7 +665,7 @@
 	font-size: 14px;
 }
 
-[data-slot="hudson-app-shell"]:has([data-slot="openai-signin-banner"]) {
+[data-slot="hudson-app-shell"][data-has-signin="1"] {
 	--mc-banner: 41px;
 }
 [data-slot="review-root"][data-view="side"] {

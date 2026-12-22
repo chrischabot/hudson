@@ -17,6 +17,7 @@ import {
 	transcriptAction,
 } from "./root-messages.ts";
 import type { HudsonAppController, HudsonAppShellProps } from "./types.ts";
+import type { ShellWorkbenchHooks } from "./view.ts";
 import { editedSettings } from "./workspace-defaults.ts";
 
 export function applyPdfViewChange(
@@ -217,6 +218,14 @@ export function executePaletteSelection(
 		const destination = paletteDestination(item);
 		if (destination === null || !(yield* ctrl.palette.recordPick(item))) return;
 		yield* ctrl.closeCommandPalette();
+		if (item.kind === "command" && item.id === "thread.debug") {
+			yield* ctrl.createDebugThread();
+			return;
+		}
+		if (item.kind === "command" && item.id === "view.sortie") {
+			ctrl.dispatchWorkbenchAction({ type: "sortie.toggle" });
+			return;
+		}
 		if (
 			item.kind === "command" &&
 			(item.id === "app.settings" || item.id === "app.keyboard-shortcuts")
@@ -319,7 +328,58 @@ export function buildShellViewCallbacks(
 		onViewerClose: (viewerId) => AppRootMsg.ViewerClose({ viewerId }),
 		onPlanDecision: (planId, revision, decision) =>
 			AppRootMsg.PlanDecision({ planId, revision, decision }),
+		onProposalPick: (payload) => wb({ type: "proposal.pick", roleId: payload.roleId }),
+		onProposalLaunch: (proposal) => wb({ type: "proposal.launch", proposal }),
+		onProposalPickerEvent: (event) => wb({ type: "proposal.picker", event }),
+		onTeamSharingEvent: (event) => wb({ type: "teamSharing.event", event }),
 		onElements: elementsEvent,
 		onTranscriptAction: transcriptAction,
+	};
+}
+
+const wb = (payload: unknown) => AppRootMsg.Workbench({ payload });
+
+export function buildWorkbenchHooks(
+	snap: ReturnType<HudsonAppController["getState"]>,
+): ShellWorkbenchHooks<AppRootMessage> {
+	return {
+		inspectorTab: snap.inspectorTab,
+		onSelectInspectorTab: (tab) => wb({ type: "inspector.tab", tab }),
+		splitThread: snap.splitThread,
+		onSplitDropThread: (threadId, side) => wb({ type: "split.drop", threadId, side }),
+		onSelectSplitThread: (threadId) => wb({ type: "split.select", threadId }),
+		onCloseSplitSide: (side) => wb({ type: "split.close", side }),
+		onUnsplit: wb({ type: "split.unsplit" }),
+		onSplitRatioCommit: (ratio) => wb({ type: "split.ratio", ratio }),
+		onSplitDividerKey: (key) => wb({ type: "split.key", key }),
+		onFocusSplitPane: (side) => wb({ type: "split.focus", side }),
+		tabSearch: {
+			...snap.tabSearch,
+			onOpen: (mode) => wb({ type: "tab.open", mode }),
+			onQueryChange: (query) => wb({ type: "tab.query", query }),
+			onSelectItem: (item) => wb({ type: "tab.select", item }),
+			onMoveSelection: (delta) => wb({ type: "tab.move", delta }),
+			onModeChange: (mode) => wb({ type: "tab.mode", mode }),
+			onClose: wb({ type: "tab.close" }),
+		},
+		...(snap.decisionDock.items.length > 0
+			? {
+					decisionDock: {
+						state: snap.decisionDock,
+						callbacks: {
+							onToggleFold: () => wb({ type: "dock.fold" }),
+							onToggleRow: (itemId) => wb({ type: "dock.row", itemId }),
+							onDismiss: (itemId, version) => wb({ type: "dock.dismiss", itemId, version }),
+							onAnswer: (itemId, optionIndex) =>
+								wb({
+									type: "dock.answer",
+									itemId,
+									optionIndex,
+									actionKind: snap.workspace.inbox.cachedDetails?.[itemId]?.action?.kind,
+								}),
+						},
+					},
+				}
+			: {}),
 	};
 }

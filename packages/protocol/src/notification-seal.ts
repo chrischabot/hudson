@@ -21,10 +21,14 @@ interface NotificationContent {
 	readonly notificationId: string;
 	readonly hostId: string;
 	readonly threadId?: string;
+	readonly threadTitle?: string;
 	readonly kind: string;
 	readonly title: string;
 	readonly body: string;
 	readonly link?: string;
+	readonly actionIds?: readonly string[];
+	readonly requestId?: string;
+	readonly expiresAt?: number;
 }
 
 interface NotificationRecipient {

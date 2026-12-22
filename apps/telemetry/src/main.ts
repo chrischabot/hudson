@@ -1,3 +1,4 @@
+import { hexEncode, sha256 } from "@hudson/protocol/crypto";
 import { ReleaseError } from "@hudson/protocol/release";
 import {
 	isChannelTargetVersion,
@@ -8,6 +9,7 @@ import {
 	PRODUCT_MAX_DAILY_BYTES,
 } from "@hudson/telemetry/product-edge";
 import type { TraceMap } from "@jridgewell/trace-mapping";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
@@ -15,6 +17,59 @@ import * as Layer from "effect/Layer";
 import { readUpdateTargets } from "./channel-targets.ts";
 import { ReleaseMaps, type ReleaseMapsPort, resolveCrashFrames } from "./crash-frames.ts";
 import { TELEMETRY_PRUNE_TABLES } from "./schema.ts";
+
+const RATE_WINDOW_MS = 60_000;
+const MAX_RATE_KEYS = 4_096;
+const IP_LIMIT_PER_MINUTE = 120;
+const UNKNOWN_IP_LIMIT_PER_MINUTE = 240;
+const INSTALL_LIMIT_PER_MINUTE = 30;
+const textEncoder = new TextEncoder();
+
+interface RateBucket {
+	windowStartMs: number;
+	count: number;
+}
+
+function createWindowLimiter() {
+	const buckets = new Map<string, RateBucket>();
+	return (key: string, limit: number, nowMs: number): boolean => {
+		const existing = buckets.get(key);
+		if (existing !== undefined && nowMs - existing.windowStartMs < RATE_WINDOW_MS) {
+			if (existing.count >= limit) return false;
+			existing.count += 1;
+			buckets.delete(key);
+			buckets.set(key, existing);
+			return true;
+		}
+		if (buckets.size >= MAX_RATE_KEYS) {
+			for (const [candidate, bucket] of buckets) {
+				if (nowMs - bucket.windowStartMs >= RATE_WINDOW_MS || buckets.size >= MAX_RATE_KEYS) {
+					buckets.delete(candidate);
+				}
+				if (buckets.size < MAX_RATE_KEYS) break;
+			}
+		}
+		buckets.set(key, { windowStartMs: nowMs, count: 1 });
+		return true;
+	};
+}
+
+const checkIpLimit = createWindowLimiter();
+const checkInstallLimit = createWindowLimiter();
+
+function requestIpKey(request: Request): { readonly key: string; readonly hasIp: boolean } {
+	const cfIp = request.headers.get("CF-Connecting-IP")?.trim();
+	if (cfIp) return { key: cfIp, hasIp: true };
+	const forwarded = request.headers.get("X-Forwarded-For")?.split(",")[0]?.trim();
+	if (forwarded) return { key: forwarded, hasIp: true };
+	return { key: "unknown", hasIp: false };
+}
+
+function dailyOpaqueInstallId(installId: string, nowMs: number): string {
+	const utcDay = new Date(nowMs).toISOString().slice(0, 10);
+	const digest = sha256(textEncoder.encode(`hudson-telemetry-install-v1\0${utcDay}\0${installId}`));
+	return hexEncode(digest).slice(0, 32);
+}
 
 export interface TelemetryStatement {
 	bind(...values: readonly string[]): TelemetryStatement;
@@ -124,6 +179,17 @@ function handleTelemetryRequest(
 		if (request.method !== "POST") {
 			return new Response(null, { status: 405, headers: { Allow: "POST, OPTIONS" } });
 		}
+		const nowMs = yield* Clock.currentTimeMillis;
+		const clientIp = requestIpKey(request);
+		if (
+			!checkIpLimit(
+				clientIp.key,
+				clientIp.hasIp ? IP_LIMIT_PER_MINUTE : UNKNOWN_IP_LIMIT_PER_MINUTE,
+				nowMs,
+			)
+		) {
+			return new Response(null, { status: 429, headers: { "Retry-After": "60" } });
+		}
 		if (Number(request.headers.get("Content-Length")) > PRODUCT_MAX_DAILY_BYTES) {
 			return new Response(null, { status: 413 });
 		}
@@ -178,6 +244,10 @@ function handleTelemetryRequest(
 				return new Response(null, { status: 400 });
 			}
 		}
+		if (!checkInstallLimit(batch.installId, INSTALL_LIMIT_PER_MINUTE, nowMs)) {
+			return new Response(null, { status: 429, headers: { "Retry-After": "60" } });
+		}
+		const opaqueInstall = dailyOpaqueInstallId(batch.installId, nowMs);
 
 		const counts = yield* TelemetryCounts;
 		const receive = counts.prepare(
@@ -207,12 +277,12 @@ function handleTelemetryRequest(
 			}
 			const dimensions = sortedDimensionsJson(event.fields);
 			if (event.kind === "update_outcome") {
-				writes.push(update.bind(id, batch.installId, dimensions));
+				writes.push(update.bind(id, opaqueInstall, dimensions));
 				continue;
 			}
 			writes.push(
 				event.kind === "active_install"
-					? active.bind(batch.installId, event.fields.appVersion, dimensions)
+					? active.bind(opaqueInstall, event.fields.appVersion, dimensions)
 					: receive.bind(id, event.kind, dimensions),
 			);
 		}

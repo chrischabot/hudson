@@ -1,24 +1,30 @@
 import {
-	chmodSync,
+	closeSync,
+	fchmodSync,
+	constants as fsConstants,
+	fsyncSync,
 	lstatSync,
 	mkdirSync,
-	readFileSync,
+	openSync,
 	renameSync,
 	rmSync,
 	unlinkSync,
-	writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { hexEncode, randomBytes } from "@hudson/protocol/crypto";
+import { PrivatePathError } from "@hudson/store/errors";
+import { isWithinCanonicalRoot, readConfinedRegularFileSync, writeAllSync } from "@hudson/store/fs";
 import { createTwoFilesPatch } from "diff";
 import * as Effect from "effect/Effect";
+import * as Semaphore from "effect/Semaphore";
 import {
 	type ToolExecutionContext,
 	ToolExecutionError,
 	type ToolExecutionResult,
 } from "../types.ts";
+import { MAX_READ_FILE_BYTES } from "./shared.ts";
 import type { WorkspaceAccessOptions } from "./types.ts";
-import { resolveWorkspacePath } from "./workspace-path.ts";
+import { getCanonicalRoot, resolveWorkspacePath } from "./workspace-path.ts";
 
 export interface V4APatchHunk {
 	readonly anchor?: string;
@@ -39,6 +45,17 @@ export type V4APatchOperation =
 const PATCH_MARKER_RE = /^\*\*\* (Add|Update|Delete) File: (.*)$/u;
 const PATCH_OMISSION_RE =
 	/^\s*(?:(?:\/\/|#|\/\*|<!--|\*)\s*)?(?:(?:\.{3}|…)\s*(?:the\s+)?(?:rest|existing|remaining)\b.*|\(\s*(?:rest\s+)?unchanged\s*\)|(?:rest\s+of\s+(?:the\s+)?(?:file|code)|existing\s+code)\s+(?:is\s+)?unchanged)[\s\S]*$/iu;
+
+const workspaceEditLocks = new Map<string, Semaphore.Semaphore>();
+
+function getWorkspaceEditLock(workspaceRoot: string): Semaphore.Semaphore {
+	let lock = workspaceEditLocks.get(workspaceRoot);
+	if (lock === undefined) {
+		lock = Semaphore.makeUnsafe(1);
+		workspaceEditLocks.set(workspaceRoot, lock);
+	}
+	return lock;
+}
 
 export function parseV4APatch(
 	input: string,
@@ -333,27 +350,125 @@ export function applyV4AHunks(
 	});
 }
 
+function syncDirBestEffort(dirPath: string): void {
+	const dirFlags =
+		fsConstants.O_RDONLY | (fsConstants.O_DIRECTORY ?? 0) | (fsConstants.O_NOFOLLOW ?? 0);
+	let fd: number | undefined;
+	try {
+		fd = openSync(dirPath, dirFlags);
+		fsyncSync(fd);
+	} catch {
+		// workaround(fsync-dir): ignore platforms or virtual filesystems that disallow directory fsync
+	} finally {
+		if (fd !== undefined) {
+			try {
+				closeSync(fd);
+			} catch {}
+		}
+	}
+}
+
+interface DiskSnapshot {
+	readonly content: string;
+	readonly mode: number;
+	readonly nlink: bigint;
+	readonly identity: string;
+}
+
+function readConfinedPatchFileSync(
+	absPath: string,
+	workspaceRoot: string,
+): DiskSnapshot | undefined {
+	const existing = lstatSync(absPath, { bigint: true, throwIfNoEntry: false });
+	if (existing === undefined) return undefined;
+	if (existing.isSymbolicLink()) {
+		throw new ToolExecutionError({
+			code: "denied",
+			toolName: "apply_patch",
+			message: `Refusing to read symbolic link ${absPath}.`,
+		});
+	}
+	if (!existing.isFile()) {
+		throw new ToolExecutionError({
+			code: "failed",
+			toolName: "apply_patch",
+			message: `Refusing to patch non-regular file ${absPath}.`,
+		});
+	}
+	if (existing.nlink !== 1n) {
+		throw new ToolExecutionError({
+			code: "denied",
+			toolName: "apply_patch",
+			message: `Refusing to patch hard-linked file ${absPath}.`,
+		});
+	}
+	const readRoot = isWithinCanonicalRoot(absPath, workspaceRoot) ? workspaceRoot : dirname(absPath);
+	const segs = relative(readRoot, absPath).split(/[\\/]/u).filter(Boolean);
+	try {
+		const res = readConfinedRegularFileSync(readRoot, segs, {
+			maxBytes: MAX_READ_FILE_BYTES,
+			rejectHardLinks: true,
+		});
+		return {
+			content: Buffer.from(res.bytes).toString("utf8"),
+			mode: res.mode,
+			nlink: res.nlink,
+			identity: `${res.dev}:${res.ino}`,
+		};
+	} catch (error) {
+		const code =
+			error instanceof PrivatePathError &&
+			(error.code === "nlink_mismatch" || error.code === "symlink")
+				? "denied"
+				: "failed";
+		throw new ToolExecutionError({
+			code,
+			toolName: "apply_patch",
+			message: error instanceof Error ? error.message : String(error),
+		});
+	}
+}
+
+const textEncoder = new TextEncoder();
+
 function atomicWriteFile(filePath: string, content: string, explicitMode?: number): void {
 	const dir = dirname(filePath);
 	mkdirSync(dir, { recursive: true });
+	const bytes = textEncoder.encode(content);
 	let originalMode = explicitMode;
-	if (originalMode === undefined) {
-		try {
-			const existingStat = lstatSync(filePath);
-			if (existingStat.isFile()) {
-				originalMode = existingStat.mode & 0o7777;
-			}
-		} catch {}
+	const existingStat = lstatSync(filePath, { bigint: true, throwIfNoEntry: false });
+	if (existingStat) {
+		if (existingStat.isSymbolicLink() || !existingStat.isFile()) {
+			throw new Error(`Refusing to overwrite non-regular file ${filePath}`);
+		}
+		if (existingStat.nlink !== 1n) {
+			throw new Error(`Refusing to overwrite hard-linked file ${filePath}`);
+		}
+		if (originalMode === undefined) {
+			originalMode = Number(existingStat.mode & 0o7777n);
+		}
 	}
+
 	const tmpName = `.hudson-patch-${hexEncode(randomBytes(8))}.tmp`;
 	const tmpPath = join(dir, tmpName);
-	writeFileSync(tmpPath, content, "utf8");
+	const createFlags =
+		fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY | (fsConstants.O_NOFOLLOW ?? 0);
+	const fd = openSync(tmpPath, createFlags, originalMode ?? 0o644);
+	let closed = false;
 	try {
-		if (originalMode !== undefined) {
-			chmodSync(tmpPath, originalMode);
-		}
+		writeAllSync(fd, bytes, tmpPath);
+		if (originalMode !== undefined) fchmodSync(fd, originalMode);
+		fsyncSync(fd);
+		closeSync(fd);
+		closed = true;
 		renameSync(tmpPath, filePath);
+		syncDirBestEffort(dir);
 	} catch (error) {
+		if (!closed) {
+			try {
+				closeSync(fd);
+			} catch {}
+		}
 		try {
 			unlinkSync(tmpPath);
 		} catch {}
@@ -366,278 +481,314 @@ export function executeApplyPatchTool(
 	ctx: ToolExecutionContext,
 	access?: WorkspaceAccessOptions,
 ): Effect.Effect<ToolExecutionResult, ToolExecutionError> {
-	return Effect.gen(function* () {
-		const input = typeof args.input === "string" ? args.input : "";
-		if (!input.trim()) {
-			return yield* new ToolExecutionError({
-				code: "invalid_arguments",
-				toolName: "apply_patch",
-				message: "Patch input must be a non-empty string.",
-			});
-		}
+	const lockRoot = getCanonicalRoot(access?.workspaceRoot ?? ctx.cwd);
+	return getWorkspaceEditLock(lockRoot).withPermit(
+		Effect.gen(function* () {
+			const patchFail = (
+				message: string,
+				code: "invalid_arguments" | "denied" | "failed" = "failed",
+			) => new ToolExecutionError({ code, toolName: "apply_patch", message });
+			const input = typeof args.input === "string" ? args.input : "";
+			if (!input.trim())
+				return yield* patchFail("Patch input must be a non-empty string.", "invalid_arguments");
 
-		const operations = yield* parseV4APatch(input);
-		if (
-			access?.writePaths &&
-			operations.some(
-				(op) => op.kind === "delete" || (op.kind === "update" && op.move !== undefined),
-			)
-		)
-			return yield* new ToolExecutionError({
-				code: "denied",
-				toolName: "apply_patch",
-				message:
+			const operations = yield* parseV4APatch(input);
+			if (
+				access?.writePaths &&
+				operations.some(
+					(op) => op.kind === "delete" || (op.kind === "update" && op.move !== undefined),
+				)
+			) {
+				return yield* patchFail(
 					"Deleting or moving an assigned resource requires separate target-specific authorization.",
-			});
-
-		interface PlannedWrite {
-			readonly kind: "add" | "update" | "delete";
-			readonly sourceAbs: string;
-			readonly sourceDisplay: string;
-			readonly targetAbs: string;
-			readonly targetDisplay: string;
-			readonly before: string | undefined;
-			readonly after: string | undefined;
-			readonly mode?: number;
-			readonly diff: string;
-		}
-
-		const planned: PlannedWrite[] = [];
-		const allNotes: string[] = [];
-		const virtualContents = new Map<string, string | undefined>();
-		const virtualModes = new Map<string, number | undefined>();
-
-		const readVirtual = (absPath: string): string | undefined => {
-			if (virtualContents.has(absPath)) return virtualContents.get(absPath);
-			try {
-				const st = lstatSync(absPath);
-				if (!st.isFile()) return undefined;
-				const content = readFileSync(absPath, "utf8");
-				virtualContents.set(absPath, content);
-				virtualModes.set(absPath, st.mode & 0o7777);
-				return content;
-			} catch {
-				virtualContents.set(absPath, undefined);
-				virtualModes.set(absPath, undefined);
-				return undefined;
-			}
-		};
-
-		for (const op of operations) {
-			const src = yield* resolveWorkspacePath("apply_patch", op.path, ctx, access);
-			if (op.kind === "add") {
-				const existing = readVirtual(src.absolutePath);
-				if (existing !== undefined) {
-					return yield* new ToolExecutionError({
-						code: "failed",
-						toolName: "apply_patch",
-						message: `Cannot add ${src.displayPath}: file already exists. Nothing was changed.`,
-					});
-				}
-				const nextContent = `${op.lines.join("\n")}\n`;
-				virtualContents.set(src.absolutePath, nextContent);
-				const unified = createTwoFilesPatch(
-					"/dev/null",
-					`b/${src.displayPath}`,
-					"",
-					nextContent,
-					"",
-					"",
+					"denied",
 				);
-				planned.push({
-					kind: "add",
-					sourceAbs: src.absolutePath,
-					sourceDisplay: src.displayPath,
-					targetAbs: src.absolutePath,
-					targetDisplay: src.displayPath,
-					before: undefined,
-					after: nextContent,
-					diff: unified,
-				});
-				continue;
 			}
 
-			if (op.kind === "delete") {
-				const existing = readVirtual(src.absolutePath);
-				if (existing === undefined) {
-					return yield* new ToolExecutionError({
-						code: "failed",
-						toolName: "apply_patch",
-						message: `Cannot delete ${src.displayPath}: file does not exist. Nothing was changed.`,
-					});
+			interface PlannedWrite {
+				readonly kind: "add" | "update" | "delete";
+				readonly sourceAbs: string;
+				readonly sourceDisplay: string;
+				readonly targetAbs: string;
+				readonly targetDisplay: string;
+				readonly before: string | undefined;
+				readonly after: string | undefined;
+				readonly mode?: number;
+				readonly diff: string;
+			}
+
+			const planned: PlannedWrite[] = [];
+			const allNotes: string[] = [];
+			const pathToIdentity = new Map<string, string>();
+			const virtualByIdentity = new Map<
+				string,
+				{ content: string | undefined; mode: number | undefined }
+			>();
+
+			const readVirtual = (
+				absPath: string,
+			): {
+				readonly id: string;
+				readonly content: string | undefined;
+				readonly mode: number | undefined;
+			} => {
+				const knownId = pathToIdentity.get(absPath);
+				if (knownId !== undefined) {
+					const entry = virtualByIdentity.get(knownId);
+					return { id: knownId, content: entry?.content, mode: entry?.mode };
 				}
-				virtualContents.set(src.absolutePath, undefined);
+				const snap = readConfinedPatchFileSync(absPath, lockRoot);
+				if (snap === undefined) {
+					const id = `missing:${absPath}`;
+					pathToIdentity.set(absPath, id);
+					virtualByIdentity.set(id, { content: undefined, mode: undefined });
+					return { id, content: undefined, mode: undefined };
+				}
+				pathToIdentity.set(absPath, snap.identity);
+				if (!virtualByIdentity.has(snap.identity)) {
+					virtualByIdentity.set(snap.identity, { content: snap.content, mode: snap.mode });
+				}
+				const entry = virtualByIdentity.get(snap.identity);
+				return { id: snap.identity, content: entry?.content, mode: entry?.mode };
+			};
+
+			for (const op of operations) {
+				const src = yield* resolveWorkspacePath("apply_patch", op.path, ctx, access);
+				if (op.kind === "add") {
+					const existing = readVirtual(src.absolutePath);
+					if (existing.content !== undefined)
+						return yield* patchFail(
+							`Cannot add ${src.displayPath}: file already exists. Nothing was changed.`,
+						);
+					const nextContent = `${op.lines.join("\n")}\n`;
+					virtualByIdentity.set(existing.id, { content: nextContent, mode: existing.mode });
+					planned.push({
+						kind: "add",
+						sourceAbs: src.absolutePath,
+						sourceDisplay: src.displayPath,
+						targetAbs: src.absolutePath,
+						targetDisplay: src.displayPath,
+						before: undefined,
+						after: nextContent,
+						diff: createTwoFilesPatch("/dev/null", `b/${src.displayPath}`, "", nextContent, "", ""),
+					});
+					continue;
+				}
+
+				if (op.kind === "delete") {
+					const existing = readVirtual(src.absolutePath);
+					if (existing.content === undefined)
+						return yield* patchFail(
+							`Cannot delete ${src.displayPath}: file does not exist. Nothing was changed.`,
+						);
+					virtualByIdentity.set(existing.id, { content: undefined, mode: undefined });
+					planned.push({
+						kind: "delete",
+						sourceAbs: src.absolutePath,
+						sourceDisplay: src.displayPath,
+						targetAbs: src.absolutePath,
+						targetDisplay: src.displayPath,
+						before: existing.content,
+						after: undefined,
+						diff: createTwoFilesPatch(
+							`a/${src.displayPath}`,
+							"/dev/null",
+							existing.content,
+							"",
+							"",
+							"",
+						),
+					});
+					continue;
+				}
+
+				const existing = readVirtual(src.absolutePath);
+				if (existing.content === undefined)
+					return yield* patchFail(
+						`Cannot update ${src.displayPath}: file does not exist. Nothing was changed.`,
+					);
+
+				const target =
+					op.move !== undefined
+						? yield* resolveWorkspacePath("apply_patch", op.move, ctx, access)
+						: src;
+				let targetState = existing;
+				if (op.move !== undefined && target.absolutePath !== src.absolutePath) {
+					targetState = readVirtual(target.absolutePath);
+					if (targetState.content !== undefined)
+						return yield* patchFail(
+							`Cannot move ${src.displayPath} to ${target.displayPath}: destination already exists. Nothing was changed.`,
+						);
+				}
+
+				const applied = yield* applyV4AHunks(src.displayPath, existing.content, op.hunks);
+				allNotes.push(...applied.notes);
+				const sourceMode = existing.mode;
+
+				if (target.absolutePath !== src.absolutePath) {
+					virtualByIdentity.set(existing.id, { content: undefined, mode: undefined });
+				}
+				virtualByIdentity.set(targetState.id, { content: applied.text, mode: sourceMode });
+
 				const unified = createTwoFilesPatch(
 					`a/${src.displayPath}`,
-					"/dev/null",
-					existing,
-					"",
+					`b/${target.displayPath}`,
+					existing.content,
+					applied.text,
 					"",
 					"",
 				);
 				planned.push({
-					kind: "delete",
+					kind: "update",
 					sourceAbs: src.absolutePath,
 					sourceDisplay: src.displayPath,
-					targetAbs: src.absolutePath,
-					targetDisplay: src.displayPath,
-					before: existing,
-					after: undefined,
+					targetAbs: target.absolutePath,
+					targetDisplay: target.displayPath,
+					before: existing.content,
+					after: applied.text,
+					...(sourceMode !== undefined ? { mode: sourceMode } : {}),
 					diff: unified,
 				});
-				continue;
 			}
 
-			const existing = readVirtual(src.absolutePath);
-			if (existing === undefined) {
-				return yield* new ToolExecutionError({
-					code: "failed",
-					toolName: "apply_patch",
-					message: `Cannot update ${src.displayPath}: file does not exist. Nothing was changed.`,
-				});
+			// invariant(07 §4): snapshot initial file states by path and inode identity before commit so reverse rollback restores prior contents and permissions
+			const rollbackByPath = new Map<string, DiskSnapshot | undefined>();
+			const captureInitial = (absPath: string): void => {
+				if (rollbackByPath.has(absPath)) return;
+				rollbackByPath.set(absPath, readConfinedPatchFileSync(absPath, lockRoot));
+			};
+			for (const step of planned) {
+				captureInitial(step.sourceAbs);
+				captureInitial(step.targetAbs);
 			}
 
-			const target =
-				op.move !== undefined
-					? yield* resolveWorkspacePath("apply_patch", op.move, ctx, access)
-					: src;
-			if (op.move !== undefined && target.absolutePath !== src.absolutePath) {
-				if (readVirtual(target.absolutePath) !== undefined) {
-					return yield* new ToolExecutionError({
-						code: "failed",
-						toolName: "apply_patch",
-						message: `Cannot move ${src.displayPath} to ${target.displayPath}: destination already exists. Nothing was changed.`,
-					});
-				}
+			interface UndoRecord {
+				readonly path: string;
+				readonly restore: DiskSnapshot | undefined;
 			}
 
-			const applied = yield* applyV4AHunks(src.displayPath, existing, op.hunks);
-			allNotes.push(...applied.notes);
-			const sourceMode = virtualModes.get(src.absolutePath);
-
-			if (target.absolutePath !== src.absolutePath) {
-				virtualContents.set(src.absolutePath, undefined);
-				virtualModes.set(src.absolutePath, undefined);
-			}
-			virtualContents.set(target.absolutePath, applied.text);
-			virtualModes.set(target.absolutePath, sourceMode);
-
-			const unified = createTwoFilesPatch(
-				`a/${src.displayPath}`,
-				`b/${target.displayPath}`,
-				existing,
-				applied.text,
-				"",
-				"",
-			);
-			planned.push({
-				kind: "update",
-				sourceAbs: src.absolutePath,
-				sourceDisplay: src.displayPath,
-				targetAbs: target.absolutePath,
-				targetDisplay: target.displayPath,
-				before: existing,
-				after: applied.text,
-				...(sourceMode !== undefined ? { mode: sourceMode } : {}),
-				diff: unified,
-			});
-		}
-
-		// invariant(07 §4): record original images and POSIX modes before applying writes so any mid-patch IO failure restores prior file state and permissions
-		const rollbackSnapshots = new Map<
-			string,
-			{ readonly content: string; readonly mode: number } | undefined
-		>();
-		const captureRollback = (absPath: string): void => {
-			if (rollbackSnapshots.has(absPath)) return;
-			try {
-				const st = lstatSync(absPath);
-				if (!st.isFile()) {
-					rollbackSnapshots.set(absPath, undefined);
-					return;
-				}
-				rollbackSnapshots.set(absPath, {
-					content: readFileSync(absPath, "utf8"),
-					mode: st.mode & 0o7777,
-				});
-			} catch {
-				rollbackSnapshots.set(absPath, undefined);
-			}
-		};
-		for (const step of planned) {
-			captureRollback(step.sourceAbs);
-			captureRollback(step.targetAbs);
-		}
-
-		yield* Effect.try({
-			try: () => {
-				for (const step of planned) {
-					if (step.kind === "delete") {
-						rmSync(step.sourceAbs, { force: true });
-					} else if (step.after !== undefined) {
-						atomicWriteFile(step.targetAbs, step.after, step.mode);
-						if (step.targetAbs !== step.sourceAbs) {
-							rmSync(step.sourceAbs, { force: true });
+			yield* Effect.uninterruptibleMask(() =>
+				Effect.try({
+					try: () => {
+						const undoStack: UndoRecord[] = [];
+						let currentStepIndex = -1;
+						try {
+							for (let i = 0; i < planned.length; i++) {
+								currentStepIndex = i;
+								const step = planned[i] as PlannedWrite;
+								if (step.kind === "delete") {
+									undoStack.push({
+										path: step.sourceAbs,
+										restore: readConfinedPatchFileSync(step.sourceAbs, lockRoot),
+									});
+									rmSync(step.sourceAbs, { force: true });
+								} else if (step.after !== undefined) {
+									undoStack.push({
+										path: step.targetAbs,
+										restore: readConfinedPatchFileSync(step.targetAbs, lockRoot),
+									});
+									atomicWriteFile(step.targetAbs, step.after, step.mode);
+									if (step.targetAbs !== step.sourceAbs) {
+										undoStack.push({
+											path: step.sourceAbs,
+											restore: readConfinedPatchFileSync(step.sourceAbs, lockRoot),
+										});
+										rmSync(step.sourceAbs, { force: true });
+									}
+								}
+							}
+						} catch (error) {
+							const unrestored: string[] = [];
+							const seenRollback = new Set<string>();
+							for (let j = undoStack.length - 1; j >= 0; j--) {
+								const rec = undoStack[j] as UndoRecord;
+								if (seenRollback.has(rec.path)) continue;
+								const initial = rollbackByPath.has(rec.path)
+									? rollbackByPath.get(rec.path)
+									: rec.restore;
+								seenRollback.add(rec.path);
+								try {
+									if (initial === undefined) {
+										rmSync(rec.path, { force: true });
+									} else {
+										atomicWriteFile(rec.path, initial.content, initial.mode);
+									}
+								} catch (rollbackError) {
+									const detail =
+										rollbackError instanceof Error ? rollbackError.message : String(rollbackError);
+									unrestored.push(`${rec.path} (${detail})`);
+								}
+							}
+							const primaryMsg = error instanceof Error ? error.message : String(error);
+							const stepMsg =
+								currentStepIndex >= 0 ? `step ${currentStepIndex + 1}/${planned.length}` : "commit";
+							if (unrestored.length > 0) {
+								throw new ToolExecutionError({
+									code: "failed",
+									toolName: "apply_patch",
+									message: `Patch write failed at ${stepMsg} (${primaryMsg}); rollback failed to restore: ${unrestored.join("; ")}`,
+								});
+							}
+							throw new ToolExecutionError({
+								code: "failed",
+								toolName: "apply_patch",
+								message: `Patch write failed at ${stepMsg} and was rolled back: ${primaryMsg}`,
+							});
 						}
+					},
+					catch: (error) =>
+						error instanceof ToolExecutionError
+							? error
+							: new ToolExecutionError({
+									code: "failed",
+									toolName: "apply_patch",
+									message: `Patch write failed: ${error instanceof Error ? error.message : String(error)}`,
+								}),
+				}),
+			);
+
+			const writtenPaths: string[] = [];
+			const added: string[] = [];
+			const updated: string[] = [];
+			const deleted: string[] = [];
+			const moved: { readonly from: string; readonly to: string }[] = [];
+			const diffs: string[] = [];
+
+			for (const step of planned) {
+				diffs.push(step.diff.trimEnd());
+				if (step.kind === "add") {
+					added.push(step.targetDisplay);
+					writtenPaths.push(step.targetDisplay);
+				} else if (step.kind === "delete") {
+					deleted.push(step.sourceDisplay);
+					writtenPaths.push(step.sourceDisplay);
+				} else {
+					updated.push(step.targetDisplay);
+					writtenPaths.push(step.targetDisplay);
+					if (step.sourceDisplay !== step.targetDisplay) {
+						moved.push({ from: step.sourceDisplay, to: step.targetDisplay });
 					}
 				}
-			},
-			catch: (error) => {
-				for (const [absPath, prior] of rollbackSnapshots) {
-					try {
-						if (prior === undefined) rmSync(absPath, { force: true });
-						else atomicWriteFile(absPath, prior.content, prior.mode);
-					} catch {}
-				}
-				return new ToolExecutionError({
-					code: "failed",
-					toolName: "apply_patch",
-					message: `Patch write failed and was rolled back: ${error instanceof Error ? error.message : String(error)}`,
-				});
-			},
-		});
-
-		const writtenPaths: string[] = [];
-		const added: string[] = [];
-		const updated: string[] = [];
-		const deleted: string[] = [];
-		const moved: { readonly from: string; readonly to: string }[] = [];
-		const diffs: string[] = [];
-
-		for (const step of planned) {
-			diffs.push(step.diff.trimEnd());
-			if (step.kind === "add") {
-				added.push(step.targetDisplay);
-				writtenPaths.push(step.targetDisplay);
-			} else if (step.kind === "delete") {
-				deleted.push(step.sourceDisplay);
-				writtenPaths.push(step.sourceDisplay);
-			} else {
-				updated.push(step.targetDisplay);
-				writtenPaths.push(step.targetDisplay);
-				if (step.sourceDisplay !== step.targetDisplay) {
-					moved.push({ from: step.sourceDisplay, to: step.targetDisplay });
-				}
 			}
-		}
 
-		const summaryHeader = [
-			`Applied patch (${planned.length} file ${planned.length === 1 ? "operation" : "operations"}).`,
-			...allNotes,
-		].join("\n");
+			const summaryHeader = [
+				`Applied patch (${planned.length} file ${planned.length === 1 ? "operation" : "operations"}).`,
+				...allNotes,
+			].join("\n");
 
-		return {
-			content: [{ type: "text", text: `${summaryHeader}\n\n${diffs.join("\n\n")}` }],
-			structured: {
-				applied: true,
-				writtenPaths: [...new Set(writtenPaths)],
-				added,
-				updated,
-				deleted,
-				moved,
-				notes: allNotes,
-				diff: diffs.join("\n\n"),
-			},
-		};
-	});
+			return {
+				content: [{ type: "text", text: `${summaryHeader}\n\n${diffs.join("\n\n")}` }],
+				structured: {
+					applied: true,
+					writtenPaths: [...new Set(writtenPaths)],
+					added,
+					updated,
+					deleted,
+					moved,
+					notes: allNotes,
+					diff: diffs.join("\n\n"),
+				},
+			};
+		}),
+	);
 }

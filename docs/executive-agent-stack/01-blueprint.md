@@ -305,7 +305,7 @@ flowchart LR
 ### 6.3 Host-Dispatched Investigator Dreamer (DAG-Compliant & Cite-Aware)
 
 - **Clean DAG Placement (fixing Opus H8 & M4–M6):**
-  - `@hudson/project` cannot import `@hudson/inference` or `@hudson/runner` (`scripts/check.ts:151`). Therefore, the **Investigator Dreamer runs as a host-dispatched runner job** (`deep` / `browser`), reading authorized session logs via thread owners or `IsolatedReader` (ADR-E07) and submitting versioned CAS proposals (`expectedRevision` + `source_spans` + `audience`) to the Project/Account Home.
+  - `@hudson/project` cannot import `@hudson/inference` or `@hudson/runner` (`scripts/check-rules.ts:19`). Therefore, the **Investigator Dreamer runs as a host-dispatched runner job** (`deep` / `browser`), reading authorized session logs via thread owners or `IsolatedReader` (ADR-E07) and submitting versioned CAS proposals (`expectedRevision` + `source_spans` + `audience`) to the Project/Account Home.
 - **Active Hygiene Rules:**
   1. **Verify & Double-Check:** Cross-check fuzzy or contested memories against authorized session logs before proposing edits.
   2. **Coalesce & Resolve Contradictions:** Merge overlapping entity facts (`[[ocean-blue]]`); supersede an `owner` decision **only** when backed by a verified newer owner correction (`doc 04:152`); preserve conflicting claims across different projects as scoped facts until resolved (fixing `detectCrossProjectPreferences`'s "first text wins" bug in `memory-dream.ts:139`).

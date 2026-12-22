@@ -47,6 +47,13 @@ export const HistoryReply = Schema.Array(
 	}),
 ).check(Schema.isMaxLength(12));
 
+function buildHistoryFtsPreFilter(query: string): string | undefined {
+	const tokens = query.match(/[\p{L}\p{N}]+/gu);
+	if (!tokens || tokens.length === 0) return undefined;
+	const unique = [...new Set(tokens.map((t) => t.toLowerCase()))].slice(0, 16);
+	return unique.map((t) => `"${t.replaceAll('"', '""')}"*`).join(" AND ");
+}
+
 export function scopedHistory(
 	db: Database,
 	scope: typeof HistoryScope.Type,
@@ -83,28 +90,39 @@ export function scopedHistory(
 		entryBindings.push(scope.untilMs);
 	}
 	const entryFilter = entryConditions.length > 0 ? ` AND ${entryConditions.join(" AND ")}` : "";
+	const ftsExpr = scope.entryId === undefined ? buildHistoryFtsPreFilter(scope.query) : undefined;
+	const useFts =
+		ftsExpr !== undefined &&
+		db.query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='thread_fts'").get() !== null;
+	const ftsClause = useFts
+		? " AND e.id IN (SELECT rowid FROM thread_fts WHERE thread_fts MATCH ?)"
+		: "";
 	const ownerRoomClause =
 		scope.roomRequest !== undefined
 			? "json_extract(s.payload_json,'$.data.roomRequest')=? AND "
 			: "";
-	const ownerSql = `SELECT 'owner' AS evidence_class,e.id AS id,e.created_ms AS written_ms,e.search_text AS text,s.payload_json AS body,json_extract(s.payload_json,'$.data.historyAudience') AS aud,json_extract(s.payload_json,'$.data.objective') AS objective FROM thread_entries e JOIN thread_submissions s ON s.placed_entry_id=e.id AND s.conversation_id=e.conversation_id WHERE ${ownerRoomClause}e.kind='user' AND s.status IN ('placed','settled') AND json_extract(s.payload_json,'$.sender.humanVerified')=1 AND json_extract(s.payload_json,'$.sender.kind') IN ('owner_device','channel') AND json_extract(s.payload_json,'$.text')=e.search_text AND json_extract(e.payload_json,'$.requestId')=s.request_id${entryFilter}`;
+	const ownerSql = `SELECT 'owner' AS evidence_class,e.id AS id,e.created_ms AS written_ms,e.search_text AS text,s.payload_json AS body,json_extract(s.payload_json,'$.data.historyAudience') AS aud,json_extract(s.payload_json,'$.data.objective') AS objective FROM thread_entries e JOIN thread_submissions s ON s.placed_entry_id=e.id AND s.conversation_id=e.conversation_id WHERE ${ownerRoomClause}e.kind='user' AND s.status IN ('placed','settled') AND json_extract(s.payload_json,'$.sender.humanVerified')=1 AND json_extract(s.payload_json,'$.sender.kind') IN ('owner_device','channel') AND json_extract(s.payload_json,'$.text')=e.search_text AND json_extract(e.payload_json,'$.requestId')=s.request_id${entryFilter}${ftsClause}`;
 	const bindings: (string | number)[] = [];
 	let sql: string;
 	if (scope.roomRequest !== undefined) {
 		sql = `${ownerSql} ORDER BY id DESC`;
-		bindings.push(scope.roomRequest, ...entryBindings);
+		bindings.push(scope.roomRequest, ...entryBindings, ...(useFts && ftsExpr ? [ftsExpr] : []));
 	} else {
 		const branches = [ownerSql];
-		bindings.push(...entryBindings);
+		bindings.push(...entryBindings, ...(useFts && ftsExpr ? [ftsExpr] : []));
 		branches.push(
 			`SELECT 'connector',e.id,e.created_ms,json_extract(e.payload_json,'$.result.structured.historyReceipt.text'),'{}',json_extract(e.payload_json,'$.result.structured.historyReceipt.audience'),NULL FROM thread_entries e WHERE e.kind='tool_result' AND json_extract(e.payload_json,'$.toolName')='connector_read' AND json_extract(e.payload_json,'$.isError')=0 AND json_type(e.payload_json,'$.result.structured.historyReceipt.text')='text' AND json_type(e.payload_json,'$.result.structured.historyReceipt.audience')='array'${entryFilter}`,
 		);
 		bindings.push(...entryBindings);
 		if (scope.specialistAudience !== undefined) {
 			branches.push(
-				`SELECT 'specialist',e.id,e.created_ms,e.search_text,'{}',?,NULL FROM thread_entries e WHERE e.kind='assistant' AND length(e.search_text)>0${entryFilter}`,
+				`SELECT 'specialist',e.id,e.created_ms,e.search_text,'{}',?,NULL FROM thread_entries e WHERE e.kind='assistant' AND length(e.search_text)>0${entryFilter}${ftsClause}`,
 			);
-			bindings.push(JSON.stringify(scope.specialistAudience), ...entryBindings);
+			bindings.push(
+				JSON.stringify(scope.specialistAudience),
+				...entryBindings,
+				...(useFts && ftsExpr ? [ftsExpr] : []),
+			);
 		}
 		sql = `${branches.join(" UNION ALL ")} ORDER BY id DESC`;
 	}

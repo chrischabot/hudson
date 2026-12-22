@@ -1451,14 +1451,67 @@ describe("Group 2: Real separate-PID IsolatedReader, cross-process flock, dirty-
 			reader.memoryHealth({ databasePath: dbPath, immutable: true }),
 		);
 		expect(memHealth.integrity).toBe("ok");
-		expect(memHealth.hasMemory).toBe(true);
+		expect(memHealth.hasMemory).toBe(false);
 		expect(memHealth.ftsOk).toBe(true);
 		expect(memHealth.stuckForgets).toBe(0);
 
 		const memHealthAuto = await runEffect(reader.memoryHealth({ databasePath: dbPath }));
 		expect(memHealthAuto.integrity).toBe("ok");
-		expect(memHealthAuto.hasMemory).toBe(true);
+		expect(memHealthAuto.hasMemory).toBe(false);
 		expect(memHealthAuto.ftsOk).toBe(true);
+
+		const legacyThreadDir = join(root, "thr-reader-legacy");
+		const legacyDbPath = join(legacyThreadDir, "thread.sqlite");
+		await runScoped(
+			Effect.gen(function* () {
+				const journal = yield* openThreadJournal({
+					directory: legacyThreadDir,
+					runner: makeRunner(),
+					init: makeInitMeta("thr-reader-legacy"),
+				});
+				yield* journal.finish;
+			}),
+		);
+		const legacyRaw = new Database(legacyDbPath);
+		try {
+			legacyRaw.exec(`
+				CREATE TABLE mem_meta (scope TEXT PRIMARY KEY, version INTEGER NOT NULL DEFAULT 1, standing_bytes INTEGER NOT NULL DEFAULT 0, last_consolidated_at INTEGER, consolidation_state TEXT, consolidation_note TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL) STRICT, WITHOUT ROWID;
+				CREATE TABLE mem_entry (id TEXT PRIMARY KEY, scope TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1, category TEXT NOT NULL, subject TEXT NOT NULL, slug TEXT, text TEXT NOT NULL, why TEXT, how_to_apply TEXT, applies_when TEXT, avoid TEXT, area TEXT, tags_json TEXT NOT NULL DEFAULT '[]', valid_from INTEGER, valid_until INTEGER, status TEXT NOT NULL, retired_reason TEXT, pinned INTEGER NOT NULL DEFAULT 0, privacy TEXT NOT NULL, authority TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1, derived_from TEXT, page_id TEXT, conflict_note TEXT, history_json TEXT, use_count INTEGER NOT NULL DEFAULT 0, last_used_at INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL) STRICT, WITHOUT ROWID;
+				CREATE TABLE mem_source (id INTEGER PRIMARY KEY, version INTEGER NOT NULL DEFAULT 1, entry_id TEXT NOT NULL, revision INTEGER NOT NULL, kind TEXT NOT NULL, ref TEXT NOT NULL, surface TEXT, quote TEXT, at INTEGER NOT NULL, authority TEXT NOT NULL, origin TEXT NOT NULL, writer_origin TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL) STRICT;
+				CREATE TABLE mem_op (seq INTEGER PRIMARY KEY AUTOINCREMENT, op_id TEXT NOT NULL UNIQUE, scope TEXT NOT NULL, kind TEXT NOT NULL, entry_id TEXT, writer TEXT NOT NULL, reason TEXT NOT NULL, preimage TEXT, postimage TEXT, at INTEGER NOT NULL) STRICT;
+				CREATE TABLE mem_exclusion (id INTEGER PRIMARY KEY, version INTEGER NOT NULL DEFAULT 1, scope TEXT NOT NULL, source_ref TEXT NOT NULL, subject TEXT, reason TEXT NOT NULL, at INTEGER NOT NULL, job_id TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL) STRICT;
+				CREATE TABLE mem_forget (job_id TEXT PRIMARY KEY, entry_id TEXT NOT NULL, scope TEXT NOT NULL, subject_hash TEXT NOT NULL, source_hashes TEXT NOT NULL, state TEXT NOT NULL, at INTEGER NOT NULL, completed_at INTEGER, retry_at INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0) STRICT, WITHOUT ROWID;
+				CREATE TABLE mem_forget_target (job_id TEXT NOT NULL, target TEXT NOT NULL, PRIMARY KEY (job_id, target)) STRICT, WITHOUT ROWID;
+				CREATE TABLE mem_forget_ack (job_id TEXT NOT NULL, target TEXT NOT NULL, acked_at INTEGER NOT NULL, PRIMARY KEY (job_id, target)) STRICT, WITHOUT ROWID;
+				CREATE TABLE mem_salience (id TEXT PRIMARY KEY, scope TEXT NOT NULL, thread_id TEXT NOT NULL, span_ref TEXT NOT NULL, score REAL NOT NULL, intent TEXT NOT NULL, target_scope TEXT NOT NULL, privacy TEXT NOT NULL, memory_type TEXT NOT NULL, may_contradict INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL, excerpt TEXT NOT NULL DEFAULT '', owner_verified INTEGER NOT NULL DEFAULT 0, owner_input_text TEXT NOT NULL DEFAULT '', harness TEXT, created_at INTEGER NOT NULL) STRICT, WITHOUT ROWID;
+				CREATE TABLE mem_page (id TEXT PRIMARY KEY, version INTEGER NOT NULL DEFAULT 1, scope TEXT NOT NULL, slug TEXT, title TEXT NOT NULL, kind TEXT NOT NULL, summary TEXT NOT NULL DEFAULT '', compiled TEXT NOT NULL, tags_json TEXT NOT NULL DEFAULT '[]', privacy TEXT NOT NULL DEFAULT 'normal', conflict_note TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL) STRICT, WITHOUT ROWID;
+				CREATE TABLE mem_page_line (id INTEGER PRIMARY KEY, version INTEGER NOT NULL DEFAULT 1, page_id TEXT NOT NULL, at INTEGER NOT NULL, text TEXT NOT NULL, source TEXT NOT NULL, line_key TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL) STRICT;
+				CREATE TABLE mem_page_link (scope TEXT NOT NULL, from_page_id TEXT NOT NULL, to_slug TEXT NOT NULL, PRIMARY KEY (scope, from_page_id, to_slug)) STRICT, WITHOUT ROWID;
+				CREATE TABLE mem_dream_briefing (id TEXT PRIMARY KEY, scope TEXT NOT NULL, pass_id TEXT NOT NULL, kind TEXT NOT NULL, subject TEXT NOT NULL, summary TEXT NOT NULL, privacy TEXT NOT NULL DEFAULT 'normal', undo_after_sequence INTEGER, created_at INTEGER NOT NULL, delivered_at INTEGER) STRICT, WITHOUT ROWID;
+				CREATE TABLE mem_mirror_state (scope TEXT PRIMARY KEY, root_path TEXT NOT NULL, synced_version INTEGER NOT NULL, synced_at INTEGER NOT NULL, file_digests TEXT NOT NULL) STRICT, WITHOUT ROWID;
+				CREATE TABLE mem_private_read (request_id TEXT NOT NULL, entry_id TEXT NOT NULL, scope TEXT NOT NULL, reader TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (request_id, entry_id)) STRICT, WITHOUT ROWID;
+				CREATE TABLE mem_watermark (scope TEXT NOT NULL, subject TEXT NOT NULL, at INTEGER NOT NULL, authority TEXT NOT NULL, PRIMARY KEY (scope, subject)) STRICT, WITHOUT ROWID;
+				CREATE TABLE mem_coverage (scope TEXT NOT NULL, stream TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1, through TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (scope, stream)) STRICT, WITHOUT ROWID;
+				CREATE TABLE mem_activity (scope TEXT NOT NULL, entry_id TEXT NOT NULL, kind TEXT NOT NULL, cause TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (scope, entry_id, kind, cause)) STRICT, WITHOUT ROWID;
+				CREATE VIRTUAL TABLE mem_fts USING fts5(entry_id UNINDEXED, scope UNINDEXED, subject, text, why, extra, tokenize='porter unicode61');
+				CREATE VIRTUAL TABLE mem_page_fts USING fts5(page_id UNINDEXED, scope UNINDEXED, slug, title, summary, compiled, tags, lines, tokenize='porter unicode61');
+			`);
+		} finally {
+			legacyRaw.close(false);
+		}
+		const legacyMemHealth = await runEffect(
+			reader.memoryHealth({ databasePath: legacyDbPath, immutable: true }),
+		);
+		expect(legacyMemHealth.integrity).toBe("ok");
+		expect(legacyMemHealth.hasMemory).toBe(true);
+		expect(legacyMemHealth.ftsOk).toBe(true);
+		expect(legacyMemHealth.stuckForgets).toBe(0);
+		const legacyMemHealthAuto = await runEffect(
+			reader.memoryHealth({ databasePath: legacyDbPath }),
+		);
+		expect(legacyMemHealthAuto.integrity).toBe("ok");
+		expect(legacyMemHealthAuto.hasMemory).toBe(true);
+		expect(legacyMemHealthAuto.ftsOk).toBe(true);
 
 		const stagedPath = join(stagingDir, "snap.sqlite");
 		const snap = await runEffect(

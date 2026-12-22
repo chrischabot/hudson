@@ -24,6 +24,7 @@ import type { SspMethodContract } from "./primitives.ts";
 
 const MailSendContract = {
 	mutation: true,
+	replay: "unsafe_no_retry",
 	params: args({
 		name: TrimmedName,
 		to: Schema.Array(EmailString),
@@ -33,7 +34,7 @@ const MailSendContract = {
 		text: Schema.String,
 	}),
 	result: stored({ state: Schema.Literals(["submitted", "unknown"]), messageId: Schema.String }),
-};
+} satisfies SspMethodContract;
 
 const MailConnection = stored({
 	name: TrimmedName,
@@ -45,11 +46,13 @@ const MailConnection = stored({
 export const personalContracts = {
 	"personal.mail.google.setup": {
 		mutation: false,
+		replay: "safe",
 		params: args({}),
 		result: stored({ steps: Schema.Array(Schema.String) }),
 	},
 	"personal.mail.google.connect": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			name: TrimmedName,
 			mailbox: EmailString,
@@ -67,6 +70,7 @@ export const personalContracts = {
 	},
 	"personal.mail.google.read": {
 		mutation: false,
+		replay: "safe",
 		params: args({
 			name: TrimmedName,
 			collection: Schema.Literals(["mail", "calendar", "contacts"]),
@@ -82,6 +86,7 @@ export const personalContracts = {
 	"personal.mail.google.send": MailSendContract,
 	"personal.mail.imap.register": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			name: TrimmedName,
 			mailbox: EmailString,
@@ -95,6 +100,7 @@ export const personalContracts = {
 	},
 	"personal.mail.imap.read": {
 		mutation: false,
+		replay: "safe",
 		params: args({
 			name: TrimmedName,
 			folder: Schema.optionalKey(NonEmptyText),
@@ -118,6 +124,7 @@ export const personalContracts = {
 	"personal.mail.smtp.send": MailSendContract,
 	"personal.mail.connect": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			name: TrimmedName,
 			provider: Schema.Literal("microsoft"),
@@ -129,16 +136,19 @@ export const personalContracts = {
 	},
 	"personal.mail.list": {
 		mutation: false,
+		replay: "safe",
 		params: args({}),
 		result: stored({ connections: Schema.Array(MailConnection) }),
 	},
 	"personal.mail.sync": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ name: TrimmedName, collection: PersonalCollection }),
 		result: stored({ received: NonNegInt, removed: NonNegInt }),
 	},
 	"personal.mail.read": {
 		mutation: false,
+		replay: "safe",
 		params: args({
 			name: TrimmedName,
 			collection: PersonalCollection,
@@ -153,6 +163,7 @@ export const personalContracts = {
 	"personal.mail.microsoft.send": MailSendContract,
 	"apple.status": {
 		mutation: false,
+		replay: "safe",
 		params: args({}),
 		result: stored({
 			available: Schema.Boolean,
@@ -163,6 +174,7 @@ export const personalContracts = {
 	},
 	"apple.calendar.list": {
 		mutation: false,
+		replay: "safe",
 		params: args({
 			fromIso: Schema.optionalKey(IsoDateTime),
 			toIso: Schema.optionalKey(IsoDateTime),
@@ -189,6 +201,7 @@ export const personalContracts = {
 	},
 	"apple.calendar.create": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			title: TrimmedLabel,
 			startIso: IsoDateTime,
@@ -216,6 +229,7 @@ export const personalContracts = {
 	},
 	"apple.reminders.list": {
 		mutation: false,
+		replay: "safe",
 		params: args({
 			list: Schema.optionalKey(TrimmedTitle),
 			includeCompleted: Schema.optionalKey(Schema.Boolean),
@@ -240,6 +254,7 @@ export const personalContracts = {
 	},
 	"apple.reminders.write": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			action: Schema.Literals(["create", "complete"]),
 			title: Schema.optionalKey(TrimmedLabel),
@@ -274,6 +289,7 @@ export const personalContracts = {
 	},
 	"apple.contacts.search": {
 		mutation: false,
+		replay: "safe",
 		params: args({ query: TrimmedTitle, limit: OptionalLimit50 }),
 		result: stored({
 			unavailable: Schema.optionalKey(Schema.Boolean),
@@ -292,6 +308,7 @@ export const personalContracts = {
 	},
 	"apple.notes.search": {
 		mutation: false,
+		replay: "safe",
 		params: args({
 			query: TrimmedTitle,
 			folder: Schema.optionalKey(TrimmedTitle),

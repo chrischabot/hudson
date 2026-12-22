@@ -93,6 +93,7 @@ interface KeybindingRule {
 	readonly command: string;
 	readonly when?: string;
 	readonly surface?: CommandSurface;
+	readonly yields?: boolean;
 }
 
 type KeystrokeSpec = string | readonly string[];
@@ -104,6 +105,7 @@ interface DefaultKeybindingEntry {
 	readonly desktop: KeystrokeSpec;
 	readonly web?: KeystrokeSpec | false;
 	readonly when?: string;
+	readonly yields?: boolean;
 }
 
 interface UnboundCommandDescriptor {
@@ -117,289 +119,146 @@ const WHEN_THREAD = "threadOpen && !overlayOpen";
 const WHEN_COMPOSER = "composerFocus && !overlayOpen";
 const WHEN_DOCK = "dockFocus && !overlayOpen";
 
+const k = (
+	id: string,
+	label: string,
+	category: CommandCategory,
+	desktop: KeystrokeSpec,
+	extra?: {
+		readonly web?: KeystrokeSpec | false;
+		readonly when?: string;
+		readonly yields?: boolean;
+	},
+): DefaultKeybindingEntry => ({ id, label, category, desktop, ...extra });
+
 export const DEFAULT_KEYBINDINGS: readonly DefaultKeybindingEntry[] = [
-	{ id: "app.palette", label: "Search Hudson", category: "App", desktop: ["Mod+K", "Mod+Shift+P"] },
-	{ id: "app.keyboard-shortcuts", label: "Keyboard shortcuts", category: "App", desktop: "Mod+/" },
-	{ id: "app.settings", label: "Settings", category: "App", desktop: "Mod+,", web: false },
-	{
-		id: "thread.new",
-		label: "New thread",
-		category: "Thread",
-		desktop: "Mod+N",
-		web: "Mod+Shift+O",
-	},
-	{
-		id: "thread.choose-location",
-		label: "New thread in another location",
-		category: "Thread",
-		desktop: "Mod+Shift+O",
+	k("app.palette", "Search Hudson", "App", ["Mod+K", "Mod+Shift+P"]),
+	k("app.keyboard-shortcuts", "Keyboard shortcuts", "App", "Mod+/"),
+	k("app.settings", "Settings", "App", "Mod+,", { web: false }),
+	k("thread.new", "New thread", "Thread", "Mod+N", { web: "Mod+Shift+O" }),
+	k("thread.choose-location", "New thread in another location", "Thread", "Mod+Shift+O", {
 		web: "Alt+Shift+O",
-	},
-	{
-		id: "app.new-window",
-		label: "New window",
-		category: "App",
-		desktop: "Mod+Shift+N",
-		web: false,
-	},
-	{ id: "chief.open", label: "Open chief", category: "Navigation", desktop: "Mod+." },
-	{ id: "chief.capture", label: "Capture to chief", category: "Project", desktop: "Mod+Shift+." },
-	{
-		id: "attention.open",
-		label: "Open Needs you",
-		category: "Navigation",
-		desktop: "Mod+Shift+Y",
-		web: "Alt+Shift+Y",
-	},
-	{ id: "project.new", label: "New project", category: "Project", desktop: "Mod+Alt+N" },
-	{
-		id: "list.undo",
-		label: "Undo last list action",
-		category: "List",
-		desktop: "Mod+Z",
-		when: "!inputFocus && !overlayOpen",
-	},
-	{ id: "app.zoom-in", label: "Zoom in", category: "App", desktop: "Mod+=", web: false },
-	{ id: "app.zoom-out", label: "Zoom out", category: "App", desktop: "Mod+-", web: false },
-	{ id: "app.zoom-reset", label: "Actual size", category: "App", desktop: "Mod+0", web: false },
-	{
-		id: "sidebar.toggle",
-		label: "Toggle sidebar",
-		category: "Navigation",
-		desktop: "Mod+B",
-		when: "!inputFocus",
-	},
-	{
-		id: "list.toggle-order",
-		label: "Toggle sidebar order",
-		category: "List",
-		desktop: "Mod+Alt+U",
-	},
-	{
-		id: "app.search",
-		label: "Search threads and messages",
-		category: "Navigation",
-		desktop: "Mod+Shift+F",
-	},
-	{
-		id: "thread.previous",
-		label: "Previous thread",
-		category: "Navigation",
-		desktop: "Mod+Shift+[",
-		web: "Alt+Up",
-	},
-	{
-		id: "thread.next",
-		label: "Next thread",
-		category: "Navigation",
-		desktop: "Mod+Shift+]",
-		web: "Alt+Down",
-	},
-	...Array.from(
-		{ length: 9 },
-		(_, i): DefaultKeybindingEntry => ({
-			id: `thread.jump.${i + 1}`,
-			label: `Jump to thread ${i + 1}`,
-			category: "Navigation",
-			desktop: `Mod+${i + 1}`,
+	}),
+	k("app.new-window", "New window", "App", "Mod+Shift+N", { web: false }),
+	k("chief.open", "Open chief", "Navigation", "Mod+."),
+	k("chief.capture", "Capture to chief", "Project", "Mod+Shift+."),
+	k("attention.open", "Open Needs you", "Navigation", "Mod+Shift+Y", { web: "Alt+Shift+Y" }),
+	k("project.new", "New project", "Project", "Mod+Alt+N"),
+	k("list.undo", "Undo last list action", "List", "Mod+Z", { when: "!inputFocus && !overlayOpen" }),
+	k("app.zoom-in", "Zoom in", "App", "Mod+=", { web: false }),
+	k("app.zoom-out", "Zoom out", "App", "Mod+-", { web: false }),
+	k("app.zoom-reset", "Actual size", "App", "Mod+0", { web: false }),
+	k("sidebar.toggle", "Toggle sidebar", "Navigation", "Mod+B", { when: "!inputFocus" }),
+	k("list.toggle-order", "Toggle sidebar order", "List", "Mod+Alt+U"),
+	k("app.search", "Search threads and messages", "Navigation", "Mod+Shift+F"),
+	k("thread.previous", "Previous thread", "Navigation", "Mod+Shift+[", { web: "Alt+Up" }),
+	k("thread.next", "Next thread", "Navigation", "Mod+Shift+]", { web: "Alt+Down" }),
+	...Array.from({ length: 9 }, (_, i) =>
+		k(`thread.jump.${i + 1}`, `Jump to thread ${i + 1}`, "Navigation", `Mod+${i + 1}`, {
 			web: `Ctrl+Alt+${i + 1}`,
 		}),
 	),
-	{
-		id: "attention.next",
-		label: "Next thread needing attention",
-		category: "Navigation",
-		desktop: "Mod+Alt+A",
+	k("attention.next", "Next thread needing attention", "Navigation", "Mod+Alt+A", {
 		when: "!dockFocus",
-	},
-	{ id: "app.back", label: "Back", category: "Navigation", desktop: "Mod+[", web: false },
-	{ id: "app.forward", label: "Forward", category: "Navigation", desktop: "Mod+]", web: false },
-	{ id: "focus.next", label: "Focus next region", category: "Navigation", desktop: "F6" },
-	{
-		id: "focus.previous",
-		label: "Focus previous region",
-		category: "Navigation",
-		desktop: "Shift+F6",
-	},
-	{
-		id: "composer.focus",
-		label: "Focus composer",
-		category: "Composer",
-		desktop: "Mod+L",
-		web: "Shift+Escape",
-	},
-	{
-		id: "thread.pin",
-		label: "Pin or unpin thread",
-		category: "Thread",
-		desktop: "Mod+Alt+P",
-		when: WHEN_THREAD,
-	},
-	{
-		id: "thread.archive",
-		label: "Archive thread",
-		category: "Thread",
-		desktop: "Mod+Shift+A",
+	}),
+	k("app.back", "Back", "Navigation", "Mod+[", { web: false }),
+	k("app.forward", "Forward", "Navigation", "Mod+]", { web: false }),
+	k("focus.next", "Focus next region", "Navigation", "F6"),
+	k("focus.previous", "Focus previous region", "Navigation", "Shift+F6"),
+	k("composer.focus", "Focus composer", "Composer", "Mod+L", { web: "Shift+Escape" }),
+	k("thread.pin", "Pin or unpin thread", "Thread", "Mod+Alt+P", { when: WHEN_THREAD }),
+	k("thread.archive", "Archive thread", "Thread", "Mod+Shift+A", {
 		web: "Alt+Shift+A",
 		when: WHEN_THREAD,
-	},
-	{
-		id: "thread.copy-link",
-		label: "Copy thread link",
-		category: "Thread",
-		desktop: "Mod+Alt+L",
-		when: WHEN_THREAD,
-	},
-	{
-		id: "thread.fork",
-		label: "Fork thread",
-		category: "Thread",
-		desktop: "Mod+Alt+O",
-		when: WHEN_THREAD,
-	},
-	{
-		id: "thread.find",
-		label: "Find in thread",
-		category: "Thread",
-		desktop: "Mod+F",
-		when: WHEN_THREAD,
-	},
-	{
-		id: "thread.previous-prompt",
-		label: "Previous prompt",
-		category: "Thread",
-		desktop: "Mod+Alt+Up",
-		when: WHEN_THREAD,
-	},
-	{
-		id: "thread.next-prompt",
-		label: "Next prompt",
-		category: "Thread",
-		desktop: "Mod+Alt+Down",
-		when: WHEN_THREAD,
-	},
-	{
-		id: "composer.send",
-		label: "Send message",
-		category: "Composer",
-		desktop: "Enter",
-		when: WHEN_COMPOSER,
-	},
-	{
-		id: "composer.newline",
-		label: "Insert newline",
-		category: "Composer",
-		desktop: "Shift+Enter",
-		when: WHEN_COMPOSER,
-	},
-	{
-		id: "composer.stop",
-		label: "Stop run",
-		category: "Composer",
-		desktop: "Escape",
+	}),
+	k("thread.copy-link", "Copy thread link", "Thread", "Mod+Alt+L", { when: WHEN_THREAD }),
+	k("thread.fork", "Fork thread", "Thread", "Mod+Alt+O", { when: WHEN_THREAD }),
+	k("thread.find", "Find in thread", "Thread", "Mod+F", { when: WHEN_THREAD }),
+	k("thread.previous-prompt", "Previous prompt", "Thread", "Mod+Alt+Up", { when: WHEN_THREAD }),
+	k("thread.next-prompt", "Next prompt", "Thread", "Mod+Alt+Down", { when: WHEN_THREAD }),
+	k("composer.send", "Send message", "Composer", "Enter", { when: WHEN_COMPOSER }),
+	k("composer.newline", "Insert newline", "Composer", "Shift+Enter", { when: WHEN_COMPOSER }),
+	k("composer.stop", "Stop run", "Composer", "Escape", {
 		when: `${WHEN_COMPOSER} && threadRunning`,
-	},
-	{
-		id: "composer.rewind",
-		label: "Rewind conversation",
-		category: "Composer",
-		desktop: "Escape Escape",
+	}),
+	k("composer.rewind", "Rewind conversation", "Composer", "Escape Escape", {
 		when: `${WHEN_COMPOSER} && threadOpen && !threadRunning`,
-	},
-	{
-		id: "composer.edit-last",
-		label: "Edit last message",
-		category: "Composer",
-		desktop: "Up",
+	}),
+	k("composer.edit-last", "Edit last message", "Composer", "Up", {
 		when: `${WHEN_COMPOSER} && composerEmpty`,
-	},
-	{
-		id: "composer.attach",
-		label: "Attach file",
-		category: "Composer",
-		desktop: "Mod+U",
-		when: WHEN_COMPOSER,
-	},
-	{
-		id: "composer.mention",
-		label: "Insert mention",
-		category: "Composer",
-		desktop: "@",
-		when: WHEN_COMPOSER,
-	},
-	{
-		id: "composer.slash",
-		label: "Insert slash command",
-		category: "Composer",
-		desktop: "/",
-		when: WHEN_COMPOSER,
-	},
-	{
-		id: "request.focus",
-		label: "Focus pending request",
-		category: "Requests",
-		desktop: "Mod+Alt+A",
-		when: WHEN_THREAD,
-	},
-	...Array.from(
-		{ length: 9 },
-		(_, i): DefaultKeybindingEntry => ({
-			id: `request.choose.${i + 1}`,
-			label: `Choose request option ${i + 1}`,
-			category: "Requests",
-			desktop: `${i + 1}`,
+	}),
+	k("composer.attach", "Attach file", "Composer", "Mod+U", { when: WHEN_COMPOSER }),
+	k("composer.mention", "Insert mention", "Composer", "@", { when: WHEN_COMPOSER }),
+	k("composer.slash", "Insert slash command", "Composer", "/", { when: WHEN_COMPOSER }),
+	k("request.focus", "Focus pending request", "Requests", "Mod+Alt+A", { when: WHEN_THREAD }),
+	...Array.from({ length: 9 }, (_, i) =>
+		k(`request.choose.${i + 1}`, `Choose request option ${i + 1}`, "Requests", `${i + 1}`, {
 			when: WHEN_DOCK,
 		}),
 	),
-	{
-		id: "request.submit",
-		label: "Submit request response",
-		category: "Requests",
-		desktop: "Enter",
-		when: WHEN_DOCK,
-	},
-	{
-		id: "request.skip",
-		label: "Skip request",
-		category: "Requests",
-		desktop: "Mod+Backspace",
-		when: WHEN_DOCK,
-	},
-	{
-		id: "request.deny",
-		label: "Deny request",
-		category: "Requests",
-		desktop: "Escape",
-		when: WHEN_DOCK,
-	},
-	{
-		id: "panel.toggle",
-		label: "Toggle inspector panel",
-		category: "Panels",
-		desktop: "Mod+Alt+B",
-		web: "Alt+Shift+R",
-	},
-	{
-		id: "panel.bottom.toggle",
-		label: "Toggle bottom panel",
-		category: "Panels",
-		desktop: "Mod+J",
-		web: "Alt+Shift+J",
-	},
-	{ id: "panel.terminal.toggle", label: "Toggle terminal", category: "Panels", desktop: "Ctrl+`" },
-	{
-		id: "panel.terminal.new",
-		label: "New terminal",
-		category: "Panels",
-		desktop: "Ctrl+Shift+`",
-	},
+	k("request.submit", "Submit request response", "Requests", "Enter", { when: WHEN_DOCK }),
+	k("request.skip", "Skip request", "Requests", "Mod+Backspace", { when: WHEN_DOCK }),
+	k("request.deny", "Deny request", "Requests", "Escape", { when: WHEN_DOCK }),
+	k("panel.toggle", "Toggle inspector panel", "Panels", "Mod+Alt+B", { web: "Alt+Shift+R" }),
+	k("panel.bottom.toggle", "Toggle bottom panel", "Panels", "Mod+J", { web: "Alt+Shift+J" }),
+	k("panel.terminal.toggle", "Toggle terminal", "Panels", "Ctrl+`"),
+	k("panel.terminal.new", "New terminal", "Panels", "Ctrl+Shift+`"),
 ];
+
+export const DEBUG_THREAD_COMMAND_ID = "thread.debug" as const;
+
+export const DEBUG_THREAD_KEYBINDING: DefaultKeybindingEntry = {
+	id: DEBUG_THREAD_COMMAND_ID,
+	label: "New local debug thread",
+	category: "Thread",
+	desktop: "Mod+Shift+D",
+	web: "Alt+Shift+D",
+	yields: true,
+};
+
+interface ProvisionalDebugThreadSpec {
+	readonly threadId: string;
+	readonly title: string;
+	readonly hostId: "";
+	readonly cwd: string;
+	readonly warp: null;
+	readonly setup: undefined;
+	readonly provisional: true;
+	readonly opensAtOnce: true;
+}
+
+export function createProvisionalDebugThreadSpec(
+	nowMs: number,
+	defaultWorkspace?: string,
+): ProvisionalDebugThreadSpec {
+	const d = new Date(nowMs);
+	const hh = String(d.getHours()).padStart(2, "0");
+	const mm = String(d.getMinutes()).padStart(2, "0");
+	const cwd =
+		defaultWorkspace && defaultWorkspace.trim().length > 0 ? defaultWorkspace.trim() : "~";
+	return {
+		threadId: `debug-${nowMs}`,
+		title: `Debug ${hh}:${mm}`,
+		hostId: "",
+		cwd,
+		warp: null,
+		setup: undefined,
+		provisional: true,
+		opensAtOnce: true,
+	};
+}
 
 export const UNBOUND_AND_NATIVE_COMMANDS: readonly UnboundCommandDescriptor[] = [
 	{ id: "app.hold-everything", label: "Hold everything", category: "App", nativeMenu: false },
 	{ id: "app.quit", label: "Quit Hudson", category: "App", nativeMenu: true },
 	{ id: "app.about", label: "About Hudson", category: "App", nativeMenu: true },
 	{ id: "thread.regenerate", label: "Regenerate response", category: "Thread", nativeMenu: false },
+	{
+		id: DEBUG_THREAD_COMMAND_ID,
+		label: "New local debug thread",
+		category: "Thread",
+		nativeMenu: true,
+	},
 ];
 
 const MODIFIER_ORDER = ["ctrl", "meta", "alt", "shift"] as const;
@@ -563,6 +422,7 @@ export function defaultKeybindings(platform: KeyPlatform): readonly KeybindingRu
 		command: string,
 		surface: CommandSurface | undefined,
 		when: string | undefined,
+		yields?: boolean,
 	) => {
 		const list = typeof spec === "string" ? [spec] : spec;
 		for (const key of list) {
@@ -572,11 +432,11 @@ export function defaultKeybindings(platform: KeyPlatform): readonly KeybindingRu
 				command,
 				...(surface !== undefined ? { surface } : {}),
 				...(when !== undefined ? { when } : {}),
+				...(yields ? { yields: true } : {}),
 			});
 		}
 	};
-
-	for (const entry of DEFAULT_KEYBINDINGS) {
+	for (const entry of [...DEFAULT_KEYBINDINGS, DEBUG_THREAD_KEYBINDING]) {
 		if (entry.id === "thread.cycle-detail") {
 			pushRule(
 				platform === "mac" ? "Ctrl+O" : "Ctrl+Alt+O",
@@ -586,10 +446,14 @@ export function defaultKeybindings(platform: KeyPlatform): readonly KeybindingRu
 			);
 			continue;
 		}
-		pushRule(entry.desktop, entry.id, entry.web === undefined ? undefined : "desktop", entry.when);
-		if (entry.web) {
-			pushRule(entry.web, entry.id, "web", entry.when);
-		}
+		pushRule(
+			entry.desktop,
+			entry.id,
+			entry.web === undefined ? undefined : "desktop",
+			entry.when,
+			entry.yields,
+		);
+		if (entry.web) pushRule(entry.web, entry.id, "web", entry.when, entry.yields);
 	}
 	return rules;
 }
@@ -879,10 +743,14 @@ export class CommandRegistry {
 		const removals = this.#owner.filter(
 			(entry) => entry.rule.command.startsWith("-") && active(entry),
 		);
+		const ownerActive = this.#owner.filter(
+			(entry) => !entry.rule.command.startsWith("-") && active(entry),
+		);
 		return [
 			...this.#defaults.filter(
 				(item) =>
 					active(item) &&
+					!(item.rule.yields === true && ownerActive.some((r) => r.key === item.key)) &&
 					!removals.some(
 						(r) =>
 							r.key === item.key &&
@@ -890,7 +758,7 @@ export class CommandRegistry {
 							(!showInactive || !r.rule.when || r.rule.when === item.rule.when),
 					),
 			),
-			...this.#owner.filter((entry) => !entry.rule.command.startsWith("-") && active(entry)),
+			...ownerActive,
 		];
 	}
 

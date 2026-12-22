@@ -1,7 +1,11 @@
 import type { InferenceProviderService } from "@hudson/inference/types";
-import { canonicalJson } from "@hudson/protocol/canonical";
+import { DELIVERABLE_KINDS, STAGE_KINDS, type StageKind } from "@hudson/protocol/agents";
+import { canonicalJson, sha256Hex } from "@hudson/protocol/canonical";
 import { SourceSpan } from "@hudson/protocol/executive";
+import { SetupProposalV2, validateSetupProposalV2Constraints } from "@hudson/protocol/frontstage";
+import { HARNESS_KINDS, THINKING_LEVELS } from "@hudson/protocol/harness-models";
 import { mintUuidv7 } from "@hudson/shared/identity";
+import { buildTeamProposalCardSpec } from "@hudson/shared/ui-catalog";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { historyNames } from "./executive-mounts.ts";
@@ -23,6 +27,7 @@ const deferredNames = new Set([
 	"connector_read",
 	"plan_page",
 	"review_artifact",
+	"team_propose",
 	"work_find",
 	"work_message",
 ]);
@@ -44,24 +49,25 @@ const Label = Schema.NonEmptyString.check(
 	Schema.isPattern(/^[\p{L}\p{N}][\p{L}\p{N} .,’'/&():_-]*$/u),
 );
 const Claim = Schema.Struct({ entity: Label, predicate: Label, value: Label });
+const TOPIC_LITERALS = Schema.Literals([
+	"order",
+	"delivery",
+	"schedule",
+	"incident",
+	"finance",
+	"code",
+	"security",
+	"policy",
+	"research",
+	"contract",
+	"message",
+	"other",
+]);
 const Verdict = Schema.Struct({
 	index: Schema.Int,
 	claim: Schema.optionalKey(Claim),
 	status: Schema.Literals(["relevant", "unrelated", "uncertain"]),
-	topic: Schema.Literals([
-		"order",
-		"delivery",
-		"schedule",
-		"incident",
-		"finance",
-		"code",
-		"security",
-		"policy",
-		"research",
-		"contract",
-		"message",
-		"other",
-	]),
+	topic: TOPIC_LITERALS,
 	reference: Schema.NullOr(
 		Schema.String.check(Schema.isPattern(/^[A-Z0-9#][A-Z0-9._#:/-]{1,31}$/iu)),
 	),
@@ -288,18 +294,12 @@ const bool = { type: "boolean" };
 const list = (items: object) => ({ type: "array", items });
 const strs = list(str);
 const choice = (...values: string[]) => ({ type: "string", enum: values });
-const closed = (properties: Properties, required = Object.keys(properties)) => ({
+const closed = (properties: Properties, required: readonly string[] = Object.keys(properties)) => ({
 	type: "object",
 	additionalProperties: false,
 	properties,
 	required,
 });
-const tool = (
-	name: string,
-	description: string,
-	properties: Properties = {},
-	required = Object.keys(properties),
-) => ({ name, description, parameters: closed(properties, required) });
 const sourceSpan = closed({
 	sourceHome: str,
 	threadId: str,
@@ -394,28 +394,140 @@ const inspectionDescriptions = {
 	inspect_backstage: "Read missions. Page with after.",
 } as const satisfies Readonly<Record<(typeof inspectionNames)[number], string>>;
 
+const DEFAULT_DELIVERABLES: Readonly<Record<string, string>> = {
+	review: "decision",
+	verify: "verification",
+	design: "design_spec",
+	research: "report",
+	analyze: "report",
+	write: "brief",
+};
+
+function executeTeamPropose(
+	args: Record<string, unknown>,
+): Effect.Effect<ToolExecutionResult, ToolExecutionError> {
+	const fail = (message: string) =>
+		Effect.fail(
+			new ToolExecutionError({ code: "invalid_arguments", toolName: "team_propose", message }),
+		);
+	const counts = new Map<StageKind, number>();
+	for (const r of Array.isArray(args.roles) ? args.roles : []) {
+		const st = r && typeof r === "object" ? (r as { stage?: StageKind }).stage : undefined;
+		if (st) counts.set(st, (counts.get(st) ?? 0) + 1);
+	}
+	const stages =
+		Array.isArray(args.stages) && args.stages.length > 0
+			? args.stages
+			: [...counts.entries()].map(([stage, count]) => ({
+					stage,
+					count,
+					dependsOn:
+						stage === "review" && counts.has("build")
+							? ["build"]
+							: stage === "verify" && counts.has("review")
+								? ["review"]
+								: [],
+					deliverableKind: DEFAULT_DELIVERABLES[stage] ?? "code_diff",
+				}));
+	const decoded = Schema.decodeUnknownOption(SetupProposalV2)(
+		{ ...args, version: 2, stages },
+		{ onExcessProperty: "error" },
+	);
+	if (decoded._tag === "None")
+		return fail("team_propose requires valid SetupProposal v2 fields (name, goal, roles, stages).");
+	const proposal = decoded.value;
+	const constraintErr = validateSetupProposalV2Constraints(proposal);
+	if (constraintErr) return fail(constraintErr);
+	const proposalId = `prop_${sha256Hex(canonicalJson(proposal)).slice(0, 25).toUpperCase()}`;
+	const structured = {
+		presentation: "team_proposal",
+		title: proposal.name,
+		proposalId,
+		proposal,
+		card: buildTeamProposalCardSpec(proposal, proposalId),
+	};
+	return Effect.succeed({
+		content: [{ type: "text", text: canonicalJson(structured) }],
+		structured,
+	});
+}
+
+type ToolDef = readonly [
+	name: string,
+	description: string,
+	properties?: Properties,
+	required?: readonly string[],
+];
+
 export function executiveReadTools(dispatch: Dispatch): readonly RegisteredTool[] {
-	return [
-		...planningNames.map((name) =>
-			tool(name, planningDescriptions[name], { text: str, expectedVersion: num }),
+	const stageEnum = choice(...STAGE_KINDS);
+	const missionRev = { missionId: str, generation: num, revision: num };
+	const teamProposeTool: RegisteredTool = {
+		name: "team_propose",
+		description: "Propose an editable SetupProposal v2 team card for 1-click launch.",
+		parameters: closed(
+			{
+				name: str,
+				goal: str,
+				baseBranch: str,
+				autoCaptain: bool,
+				showFirst: bool,
+				roles: list(
+					closed(
+						{
+							id: str,
+							roleId: str,
+							title: str,
+							stage: stageEnum,
+							harness: choice(...HARNESS_KINDS),
+							model: str,
+							effort: choice(...THINKING_LEVELS),
+							ownedPaths: strs,
+							readOnly: bool,
+							rationale: str,
+						},
+						["id", "roleId", "stage"],
+					),
+				),
+				stages: list(
+					closed(
+						{
+							stage: stageEnum,
+							count: num,
+							dependsOn: list(stageEnum),
+							deliverableKind: choice(...DELIVERABLE_KINDS),
+						},
+						["stage", "count", "dependsOn", "deliverableKind"],
+					),
+				),
+			},
+			["name", "goal", "roles"],
 		),
-		tool(
+		policy: { namespace: "executive", deferred: true, readOnly: true, replay: "read" },
+		execute: (args) => executeTeamPropose(args),
+	};
+	const workItemRev = { workItemId: str, workRevision: num };
+	const specs: readonly ToolDef[] = [
+		...planningNames.map(
+			(n): ToolDef => [n, planningDescriptions[n], { text: str, expectedVersion: num }],
+		),
+		[
 			"staff_hire",
 			"Hire specialist by role or custom:<slug>. Unique st_ seatId.",
 			{ seatId: str, roleId: str, title: str },
 			["seatId", "roleId"],
-		),
-		tool("staff_charter_update", "Update a versioned seat charter.", {
-			seatId: str,
-			text: str,
-			expectedVersion: num,
-		}),
-		tool("schedule_set", "Set Investigator next run and interval.", {
-			id: str,
-			firstMs: num,
-			intervalMs: num,
-		}),
-		tool(
+		],
+		[
+			"staff_charter_update",
+			"Update a versioned seat charter.",
+			{ seatId: str, text: str, expectedVersion: num },
+		],
+		[
+			"schedule_set",
+			"Set Investigator next run and interval.",
+			{ id: str, firstMs: num, intervalMs: num },
+		],
+		[
 			"work_create",
 			"Open work item (reviewPolicy: independent|self_verified).",
 			{
@@ -425,47 +537,43 @@ export function executiveReadTools(dispatch: Dispatch): readonly RegisteredTool[
 				reviewPolicy: choice("independent", "self_verified"),
 			},
 			["workItemId", "title", "brief"],
-		),
-		tool("work_assign", "Assign work item to specialist.", {
-			workItemId: str,
-			runId: str,
-			seatId: str,
-			expectedVersion: num,
-		}),
-		tool(
+		],
+		[
+			"work_assign",
+			"Assign work item to specialist.",
+			{ workItemId: str, runId: str, seatId: str, expectedVersion: num },
+		],
+		[
 			"work_review_assign",
 			"Assign non-author reviewer to evidence. slot: 2 and up adds a reviewer; every slot must approve.",
+			{ ...workItemRev, reviewerSeatId: str, evidenceId: str, digest: str, slot: num },
+			["workItemId", "workRevision", "reviewerSeatId", "evidenceId", "digest"],
+		],
+		[
+			"work_close",
+			"Close work item (independent review unless self_verified).",
+			{ workItemId: str, expectedVersion: num },
+		],
+		[
+			"work_evidence",
+			"Submit artifact bytes for run/revision.",
 			{
-				workItemId: str,
-				workRevision: num,
-				reviewerSeatId: str,
+				...workItemRev,
+				runId: str,
 				evidenceId: str,
 				digest: str,
-				slot: num,
+				artifactBytes: str,
+				locator: str,
 			},
-			["workItemId", "workRevision", "reviewerSeatId", "evidenceId", "digest"],
-		),
-		tool("work_close", "Close work item (independent review unless self_verified).", {
-			workItemId: str,
-			expectedVersion: num,
-		}),
-		tool("work_evidence", "Submit artifact bytes for run/revision.", {
-			workItemId: str,
-			workRevision: num,
-			runId: str,
-			evidenceId: str,
-			digest: str,
-			artifactBytes: str,
-			locator: str,
-		}),
-		tool(
+		],
+		[
 			"mission_artifact_read",
 			"Read published artifact by SHA-256 (base64). path saves it there instead.",
 			{ digest: str, path: str },
 			["digest"],
-		),
-		tool("mission_artifact_publish", "Publish file <=1 MiB; returns SHA-256.", { path: str }),
-		tool(
+		],
+		["mission_artifact_publish", "Publish file <=1 MiB; returns SHA-256.", { path: str }],
+		[
 			"mission_settle",
 			"Stage final briefing (results, decisions, artifact digests); end turn to send.",
 			{
@@ -479,44 +587,45 @@ export function executiveReadTools(dispatch: Dispatch): readonly RegisteredTool[
 				),
 			},
 			Object.keys(settlementFields),
-		),
-		tool("strategic_candidate", "Nominate external fact with history span.", {
-			source: sourceSpan,
-		}),
-		tool("candidate_inbox", "Read strategic fact queue."),
-		tool("candidate_filter", "Forward fact to review or discard noise.", {
-			candidate: str,
-			expectedRevision: num,
-			forward: bool,
-		}),
-		tool("candidate_promote", "Gate candidate on impact, externality, novelty.", {
-			candidate: str,
-			expectedRevision: num,
-			projectImpact: bool,
-			externalFact: bool,
-			novel: bool,
-			subject: str,
-		}),
-		tool(
+		],
+		["strategic_candidate", "Nominate external fact with history span.", { source: sourceSpan }],
+		["candidate_inbox", "Read strategic fact queue."],
+		[
+			"candidate_filter",
+			"Forward fact to review or discard noise.",
+			{ candidate: str, expectedRevision: num, forward: bool },
+		],
+		[
+			"candidate_promote",
+			"Gate candidate on impact, externality, novelty.",
+			{
+				candidate: str,
+				expectedRevision: num,
+				projectImpact: bool,
+				externalFact: bool,
+				novel: bool,
+				subject: str,
+			},
+		],
+		[
 			"connector_read",
 			"Read bounded evidence from domain connector.",
 			{ domain: str, query: str, limit: num, after: str },
 			["domain"],
-		),
-		tool(
+		],
+		[
 			"connector_prepare",
 			"Prepare exact terms/quote/recipients; pass effectKey for handoff.",
 			{ effectKey: str, domain: str, target: str, operation: str, body: str, recipients: strs },
 			["domain", "target", "operation", "recipients", "body"],
-		),
-		tool("connector_reconcile", "Fetch destination receipt by effectKey.", {
-			domain: str,
-			effectKey: str,
-		}),
-		tool("review_artifact", "Read artifact assigned for review.", {
-			assignmentId: str,
-		}),
-		tool(
+		],
+		[
+			"connector_reconcile",
+			"Fetch destination receipt by effectKey.",
+			{ domain: str, effectKey: str },
+		],
+		["review_artifact", "Read artifact assigned for review.", { assignmentId: str }],
+		[
 			"work_review",
 			"Submit review verdict for revision/digest.",
 			{
@@ -535,20 +644,15 @@ export function executiveReadTools(dispatch: Dispatch): readonly RegisteredTool[
 				caveats: list(closed({ id: str, summary: str, resolved: bool })),
 			},
 			["digest", "disposition", "findings", "caveats"],
-		),
-		...inspectionNames.map((name) => tool(name, inspectionDescriptions[name], { after: str }, [])),
-		tool("mission_steer", "Replace mission brief and cancel stale children.", {
-			missionId: str,
-			generation: num,
-			revision: num,
-			brief: str,
-		}),
-		tool("mission_cancel", "Cancel mission and abort children.", {
-			missionId: str,
-			generation: num,
-			revision: num,
-		}),
-		tool(
+		],
+		...inspectionNames.map((n): ToolDef => [n, inspectionDescriptions[n], { after: str }, []]),
+		[
+			"mission_steer",
+			"Replace mission brief and cancel stale children.",
+			{ ...missionRev, brief: str },
+		],
+		["mission_cancel", "Cancel mission and abort children.", missionRev],
+		[
 			"mission_dispatch",
 			'Dispatch owner-approved objective. owner_submission_ref: a history_search hit. team, only as the owner named it: "4 build: Gemini 2.5 Pro", "2 review: Opus on Work", "show first". when "<missionId>: question": start on its yes.',
 			{
@@ -566,37 +670,38 @@ export function executiveReadTools(dispatch: Dispatch): readonly RegisteredTool[
 					["brief", "audience"],
 				),
 			},
-		),
-		tool(
+		],
+		[
 			"work_find",
 			"Find missions here and in the owner's other projects. No query lists the latest. work_message asks one.",
 			{ query: str },
 			[],
-		),
-		tool(
+		],
+		[
 			"work_message",
 			"Ask another mission (missionId), or answer a question you received (askId). Answers arrive as messages. holds: whether the condition is true. withdraw: drop your own question.",
 			{ missionId: str, askId: str, text: str, holds: bool, withdraw: bool },
 			["text"],
-		),
-		tool(
+		],
+		[
 			"brief_update",
 			'Tell the owner how the work is taking shape: progress, what the team learned, someone\'s idea, an outside change. Asks nothing. detail: JSON; "?" shows it.',
 			{ place: str, detail: str },
 			["detail"],
-		),
-		tool(
+		],
+		[
 			"plan_page",
 			'Read the saved plan. With passageId: suggest edits to the passage the owner sent, or show a version to try. They decide. detail: JSON; "?" shows it.',
 			{ passageId: str, detail: str },
 			[],
-		),
-		tool("requested_briefing", "Answer the owner's /briefing.", {
-			...briefing,
-			owner_submission_ref: submissionRef,
-		}),
-		tool("owner_status_update", "Publish brief status update.", briefing),
-		tool(
+		],
+		[
+			"requested_briefing",
+			"Answer the owner's /briefing.",
+			{ ...briefing, owner_submission_ref: submissionRef },
+		],
+		["owner_status_update", "Publish brief status update.", briefing],
+		[
 			"decision_propose",
 			'Ask owner or approve heldEffectKey. Same decisionId corrects it. sources: refs. detail: JSON (title, gaps, outcomes, view); "?" shows both.',
 			{
@@ -609,25 +714,27 @@ export function executiveReadTools(dispatch: Dispatch): readonly RegisteredTool[
 				detail: str,
 			},
 			[],
-		),
-		tool("fast_path", "Run one direct-run step with stable effectKey.", effectProperties, [
-			"run",
-			"effectKey",
-			"action",
-		]),
-		tool(
+		],
+		[
+			"fast_path",
+			"Run one direct-run step with stable effectKey.",
+			effectProperties,
+			["run", "effectKey", "action"],
+		],
+		[
 			"mission_effect",
 			"Run ledgered effect (replays receipt if key exists).",
 			effectProperties,
 			["effectKey", "action"],
-		),
-		tool("prepare_commit", "Stage/scan direct-run commit for owner approval.", {
-			run: str,
-			message: str,
-		}),
-		tool("fast_path_finish", "Finish settled direct run.", { run: str }),
-		tool("effect_receipts", "List direct-run effect receipts.", { run: str, after: num }, []),
-		tool(
+		],
+		[
+			"prepare_commit",
+			"Stage/scan direct-run commit for owner approval.",
+			{ run: str, message: str },
+		],
+		["fast_path_finish", "Finish settled direct run.", { run: str }],
+		["effect_receipts", "List direct-run effect receipts.", { run: str, after: num }, []],
+		[
 			"history_search",
 			"Search dated sources in [sinceMs, untilMs) Unix ms. Empty query lists. PM/Chief: events=true for receipts on your own thread.",
 			{
@@ -640,18 +747,15 @@ export function executiveReadTools(dispatch: Dispatch): readonly RegisteredTool[
 				limit: num,
 			},
 			["threadId", "query"],
-		),
-		tool("history_read", "Read entry via quarantined reader.", {
-			threadId: str,
-			entryId: num,
-		}),
-		tool(
+		],
+		["history_read", "Read entry via quarantined reader.", { threadId: str, entryId: num }],
+		[
 			"memory_read",
 			"Read strategic facts by query or entryId.",
 			{ query: str, entryId: str, revision: num, offset: num, spanOffset: num, limit: num },
 			[],
-		),
-		tool(
+		],
+		[
 			"memory_write",
 			"Write strategic memory with verified source_spans.",
 			{
@@ -666,17 +770,22 @@ export function executiveReadTools(dispatch: Dispatch): readonly RegisteredTool[
 				text: str,
 			},
 			["action", "entryId", "expectedRevision", "source_spans"],
-		),
-	].map(({ name, description, parameters }) => ({
-		name,
-		description,
-		parameters,
-		policy: {
-			namespace: "executive",
-			deferred: deferredNames.has(name),
-			readOnly: readNames.has(name),
-			replay: readNames.has(name) ? "read" : "keyed",
-		},
-		execute: (args, ctx) => dispatch(name, args, ctx),
-	}));
+		],
+	];
+	return [
+		teamProposeTool,
+		...specs.map(([name, description, properties = {}, required = Object.keys(properties)]) => ({
+			name,
+			description,
+			parameters: closed(properties, required),
+			policy: {
+				namespace: "executive" as const,
+				deferred: deferredNames.has(name),
+				readOnly: readNames.has(name),
+				replay: (readNames.has(name) ? "read" : "keyed") as "read" | "keyed",
+			},
+			execute: (args: Record<string, unknown>, ctx: ToolExecutionContext) =>
+				dispatch(name, args, ctx),
+		})),
+	];
 }

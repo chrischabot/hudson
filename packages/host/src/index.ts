@@ -7,6 +7,7 @@ export * from "./errors.ts";
 export * from "./identity.ts";
 export * from "./layout.ts";
 export * from "./placement-arbiter.ts";
+export { PowerInhibitor, PowerInhibitorLive } from "./power-inhibitor.ts";
 export * from "./recovery.ts";
 export * from "./removal.ts";
 export * from "./runner-idle.ts";

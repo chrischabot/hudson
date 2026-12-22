@@ -18,6 +18,7 @@ const OptionalKeyModifiers = Schema.optionalKey(
 export const browserContracts = {
 	"browser.pair.begin": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			hostId: Schema.optionalKey(HostIdString),
 			open: Schema.optionalKey(Schema.Boolean),
@@ -36,6 +37,7 @@ export const browserContracts = {
 	},
 	"browser.pair.list": {
 		mutation: false,
+		replay: "safe",
 		params: args({ hostId: Schema.optionalKey(HostIdString) }),
 		result: stored({
 			relay: Schema.String,
@@ -66,11 +68,13 @@ export const browserContracts = {
 	},
 	"browser.pair.revoke": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ hostId: Schema.optionalKey(HostIdString), key: NonEmptyText }),
 		result: stored({ revoked: Schema.Boolean, dropped: Schema.Boolean }),
 	},
 	"browser.hosts.list": {
 		mutation: false,
+		replay: "safe",
 		params: args({ hostId: Schema.optionalKey(HostIdString) }),
 		result: stored({
 			hosts: Schema.Array(
@@ -99,6 +103,7 @@ export const browserContracts = {
 	},
 	"browser.preferences.set": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			hostId: Schema.optionalKey(HostIdString),
 			preferredOwnerHost: Schema.optionalKey(
@@ -123,6 +128,7 @@ export const browserContracts = {
 	},
 	"browser.input": {
 		mutation: true,
+		replay: "unsafe_no_retry",
 		params: args({
 			tabId: Schema.Union([
 				Schema.String.pipe(

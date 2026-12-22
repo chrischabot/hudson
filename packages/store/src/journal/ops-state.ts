@@ -243,37 +243,79 @@ export function applyUpdateContext(
 		op.compactions !== undefined
 			? op.compactions
 			: (existing?.compactions ?? 0) + (op.incrementCompactions ? 1 : 0);
+	const hasCompactedHeadColumn = tx
+		.all<{ readonly name: string }>("PRAGMA table_info(thread_context)")
+		.some((col) => col.name === "last_compacted_head_tokens");
 
-	tx.run(
-		`INSERT INTO thread_context(
-			conversation_id, prefix_epoch, last_request_ms, last_input_tokens, last_cached_tokens,
-			est_ratio, compactions, last_compaction_ms, last_compaction_method
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(conversation_id) DO UPDATE SET
-			prefix_epoch = excluded.prefix_epoch,
-			last_request_ms = excluded.last_request_ms,
-			last_input_tokens = excluded.last_input_tokens,
-			last_cached_tokens = excluded.last_cached_tokens,
-			est_ratio = excluded.est_ratio,
-			compactions = excluded.compactions,
-			last_compaction_ms = excluded.last_compaction_ms,
-			last_compaction_method = excluded.last_compaction_method`,
-		op.conversationId,
-		nextPrefix,
-		op.lastRequestMs === undefined ? (existing?.last_request_ms ?? null) : op.lastRequestMs,
-		op.lastInputTokens === undefined ? (existing?.last_input_tokens ?? null) : op.lastInputTokens,
-		op.lastCachedTokens === undefined
-			? (existing?.last_cached_tokens ?? null)
-			: op.lastCachedTokens,
-		op.estRatio === undefined ? (existing?.est_ratio ?? null) : op.estRatio,
-		nextCompactions,
-		op.lastCompactionMs === undefined
-			? (existing?.last_compaction_ms ?? null)
-			: op.lastCompactionMs,
-		op.lastCompactionMethod === undefined
-			? (existing?.last_compaction_method ?? null)
-			: op.lastCompactionMethod,
-	);
+	if (hasCompactedHeadColumn) {
+		const nextCompactedHead =
+			op.lastCompactedHeadTokens === undefined
+				? (existing?.last_compacted_head_tokens ?? 0)
+				: (op.lastCompactedHeadTokens ?? 0);
+		tx.run(
+			`INSERT INTO thread_context(
+				conversation_id, prefix_epoch, last_request_ms, last_input_tokens, last_cached_tokens,
+				est_ratio, compactions, last_compaction_ms, last_compaction_method, last_compacted_head_tokens
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(conversation_id) DO UPDATE SET
+				prefix_epoch = excluded.prefix_epoch,
+				last_request_ms = excluded.last_request_ms,
+				last_input_tokens = excluded.last_input_tokens,
+				last_cached_tokens = excluded.last_cached_tokens,
+				est_ratio = excluded.est_ratio,
+				compactions = excluded.compactions,
+				last_compaction_ms = excluded.last_compaction_ms,
+				last_compaction_method = excluded.last_compaction_method,
+				last_compacted_head_tokens = excluded.last_compacted_head_tokens`,
+			op.conversationId,
+			nextPrefix,
+			op.lastRequestMs === undefined ? (existing?.last_request_ms ?? null) : op.lastRequestMs,
+			op.lastInputTokens === undefined ? (existing?.last_input_tokens ?? null) : op.lastInputTokens,
+			op.lastCachedTokens === undefined
+				? (existing?.last_cached_tokens ?? null)
+				: op.lastCachedTokens,
+			op.estRatio === undefined ? (existing?.est_ratio ?? null) : op.estRatio,
+			nextCompactions,
+			op.lastCompactionMs === undefined
+				? (existing?.last_compaction_ms ?? null)
+				: op.lastCompactionMs,
+			op.lastCompactionMethod === undefined
+				? (existing?.last_compaction_method ?? null)
+				: op.lastCompactionMethod,
+			nextCompactedHead,
+		);
+	} else {
+		tx.run(
+			`INSERT INTO thread_context(
+				conversation_id, prefix_epoch, last_request_ms, last_input_tokens, last_cached_tokens,
+				est_ratio, compactions, last_compaction_ms, last_compaction_method
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(conversation_id) DO UPDATE SET
+				prefix_epoch = excluded.prefix_epoch,
+				last_request_ms = excluded.last_request_ms,
+				last_input_tokens = excluded.last_input_tokens,
+				last_cached_tokens = excluded.last_cached_tokens,
+				est_ratio = excluded.est_ratio,
+				compactions = excluded.compactions,
+				last_compaction_ms = excluded.last_compaction_ms,
+				last_compaction_method = excluded.last_compaction_method`,
+			op.conversationId,
+			nextPrefix,
+			op.lastRequestMs === undefined ? (existing?.last_request_ms ?? null) : op.lastRequestMs,
+			op.lastInputTokens === undefined ? (existing?.last_input_tokens ?? null) : op.lastInputTokens,
+			op.lastCachedTokens === undefined
+				? (existing?.last_cached_tokens ?? null)
+				: op.lastCachedTokens,
+			op.estRatio === undefined ? (existing?.est_ratio ?? null) : op.estRatio,
+			nextCompactions,
+			op.lastCompactionMs === undefined
+				? (existing?.last_compaction_ms ?? null)
+				: op.lastCompactionMs,
+			op.lastCompactionMethod === undefined
+				? (existing?.last_compaction_method ?? null)
+				: op.lastCompactionMethod,
+		);
+	}
 	state.touchedConversations.add(op.conversationId);
 	return { _tag: "UpdateContext", conversationId: op.conversationId, prefixEpoch: nextPrefix };
 }

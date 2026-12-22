@@ -1,10 +1,31 @@
 import { expect, test } from "bun:test";
-import { existsSync, readFileSync, readlinkSync } from "node:fs";
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	readFileSync,
+	readlinkSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { parseSshProbeMarkers } from "@hudson/host/environments-ssh";
 import { verifyHostPayload } from "@hudson/host/identity";
-import { SSH_INSTALLER_RECEIPT_DOMAIN } from "@hudson/host/ssh-install";
+import {
+	type ConnectedPeerProtocol,
+	type DetachedSwapStatus,
+	evaluateSwapProtocolGuard,
+	type ProtocolVersions,
+	parseDetachedSwapStatus,
+	parseProtocolVersionsOutput,
+	SSH_INSTALLER_RECEIPT_DOMAIN,
+	type SwapGuardVerdict,
+	sshDetachedSwapCommand,
+	sshDetachedSwapStatusCommand,
+	sshSwapGuardCommand,
+} from "@hudson/host/ssh-install";
 import { sha256Hex } from "@hudson/protocol/canonical";
 import { base64UrlDecode } from "@hudson/protocol/crypto";
 import type { ReleaseTarget } from "@hudson/protocol/release";
@@ -16,6 +37,7 @@ import {
 import * as Effect from "effect/Effect";
 import { resolveCliVersion } from "../../apps/cli/src/arguments.ts";
 import { handleUpdateRequest, makeUpdateEnvLayer } from "../../apps/update/src/main.ts";
+import { waitFor } from "../edge/cli.ts";
 import { installDoubles } from "./doubles.ts";
 import { refusal, startParent, stopTarget } from "./ssh-parent.ts";
 
@@ -296,3 +318,129 @@ test("UJ-03: a tampered archive or a manifest signed by an untrusted key is refu
 	const commands = readFileSync(join(doubles.dir, "ssh.log"), "utf8");
 	expect(commands).not.toContain("hudson-install");
 }, 180_000);
+
+test("ssh-install --protocol-versions swap guard blocks incompatible peers and executes SIGHUP-immune detached swap", async () => {
+	await using clean = new AsyncDisposableStack();
+	const home = await target(clean);
+	mkdirSync(join(home, "releases", "1.0.0"), { recursive: true });
+	mkdirSync(join(home, "releases", "1.1.0"), { recursive: true });
+	mkdirSync(join(home, "bin"), { recursive: true });
+
+	const makeMockBinary = (path: string, ver: string, minMinor: number, maxMinor: number) => {
+		const script = [
+			"#!/bin/sh",
+			'if [ "$1" = "--protocol-versions" ]; then',
+			`  printf '{"ssp":{"major":1,"min":${minMinor},"max":${maxMinor}},"rp":"1.0","bp":"1.0"}\\n'`,
+			"  exit 0",
+			"fi",
+			'if [ "$1" = "--version" ]; then',
+			`  printf 'Hudson ${ver} (test)\\n'`,
+			"  exit 0",
+			"fi",
+			"exit 0",
+		].join("\n");
+		writeFileSync(path, `${script}\n`);
+		chmodSync(path, 0o755);
+	};
+
+	const oldBin = join(home, "releases", "1.0.0", "hudson");
+	const newBin = join(home, "releases", "1.1.0", "hudson");
+	makeMockBinary(oldBin, "1.0.0", 0, 1);
+	makeMockBinary(newBin, "1.1.0", 1, 2);
+	symlinkSync(join("..", "releases", "1.0.0", "hudson"), join(home, "bin", "hudson"));
+
+	const runSh = async (command: string) => {
+		const proc = Bun.spawn(["sh", "-c", command], {
+			env: { ...process.env, HUDSON_HOME: home },
+			stdin: "ignore",
+			stdout: "pipe",
+			stderr: "pipe",
+		});
+		const [stdout, stderr, code] = await Promise.all([
+			new Response(proc.stdout).text(),
+			new Response(proc.stderr).text(),
+			proc.exited,
+		]);
+		return { stdout, stderr, code };
+	};
+
+	const guardOk = await runSh(
+		sshSwapGuardCommand("GUARD_OK", newBin, { requiredSspMajor: 1, requiredSspMinor: 2 }),
+	);
+	expect(guardOk.code).toBe(0);
+	const guardMarkers = parseSshProbeMarkers(guardOk.stdout, "GUARD_OK");
+	const parsedProto: ProtocolVersions | undefined = parseProtocolVersionsOutput(
+		guardMarkers.PROTOCOL_VERSIONS ?? "",
+	);
+	expect(parsedProto).toEqual({
+		ssp: { major: 1, min: 1, max: 2 },
+		rp: "1.0",
+		bp: "1.0",
+	});
+	if (!parsedProto) throw new Error("Expected parsed protocol versions");
+
+	const okPeer: ConnectedPeerProtocol = {
+		name: "desktop-1",
+		sspMajor: 1,
+		sspMinor: 2,
+		rp: "1.0",
+	};
+	const okVerdict: SwapGuardVerdict = evaluateSwapProtocolGuard(parsedProto, [okPeer]);
+	expect(okVerdict).toEqual({ compatible: true });
+	expect(
+		evaluateSwapProtocolGuard(parsedProto, [
+			{ name: "desktop-legacy", sspMajor: 1, sspMinor: 0 },
+			{ name: "mobile-ok", sspMajor: 1, sspMinor: 1 },
+		]),
+	).toEqual({
+		compatible: false,
+		reason: "protocol_incompatible",
+		heldBy: ["desktop-legacy"],
+	});
+
+	const guardFail = await runSh(
+		sshSwapGuardCommand("GUARD_FAIL", newBin, { requiredSspMajor: 1, requiredSspMinor: 0 }),
+	);
+	expect(guardFail.code).not.toBe(0);
+	expect(parseSshProbeMarkers(guardFail.stdout, "GUARD_FAIL").ERR).toBe("protocol_guard");
+
+	const blockedSwap = await runSh(
+		sshDetachedSwapCommand({
+			marker: "SWAP_BLK",
+			opId: "op-blocked-1",
+			version: "1.1.0",
+			delaySeconds: 0,
+			stopDaemon: false,
+			startDaemon: false,
+			requiredSspMajor: 1,
+			requiredSspMinor: 0,
+		}),
+	);
+	expect(blockedSwap.code).not.toBe(0);
+	expect(parseSshProbeMarkers(blockedSwap.stdout, "SWAP_BLK").ERR).toBe("protocol_guard");
+	expect(readlinkSync(join(home, "bin", "hudson"))).toBe(join("..", "releases", "1.0.0", "hudson"));
+
+	const opId = "op-sighup-1";
+	const swapCmd = sshDetachedSwapCommand({
+		marker: "SWAP_GO",
+		opId,
+		version: "1.1.0",
+		delaySeconds: 0,
+		stopDaemon: false,
+		startDaemon: false,
+		requiredSspMajor: 1,
+		requiredSspMinor: 2,
+	});
+	const launched = await runSh(`${swapCmd}; kill -HUP $$ 2>/dev/null || true`);
+	expect(launched.code).toBe(0);
+	expect(parseSshProbeMarkers(launched.stdout, "SWAP_GO").DETACHED).toBe(opId);
+
+	const statusResult: DetachedSwapStatus = await waitFor(async () => {
+		const polled = await runSh(sshDetachedSwapStatusCommand("SWAP_POLL", opId));
+		const markers = parseSshProbeMarkers(polled.stdout, "SWAP_POLL");
+		const parsed = parseDetachedSwapStatus(markers);
+		return parsed !== undefined && parsed !== "pending" ? parsed : undefined;
+	}, 10_000);
+	expect(statusResult).toEqual({ opId, ok: true, version: "1.1.0" });
+	expect(readlinkSync(join(home, "bin", "hudson"))).toBe(join("..", "releases", "1.1.0", "hudson"));
+});

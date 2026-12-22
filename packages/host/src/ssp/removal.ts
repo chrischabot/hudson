@@ -4,6 +4,7 @@ import { mintUuidv7 } from "@hudson/shared/identity";
 import { ensurePrivateDirectorySync } from "@hudson/store/fs";
 import * as Effect from "effect/Effect";
 import { asRecord, mapStoreErr } from "../call-support.ts";
+import { sanitizeSspBoundary } from "../error-router.ts";
 import { HostCallError } from "../errors.ts";
 import { readThreadArchiveHeaderSync, THREAD_ARCHIVE_FILE } from "../removal.ts";
 import { ownerOnly, type SspDeps, type SspHandlers } from "./context.ts";
@@ -103,75 +104,92 @@ export const makeRemovalHandlers = (deps: SspDeps): SspHandlers => {
 			entriesJsonl: () => transcriptJsonl(threadId),
 		});
 	return {
-		"thread.export": ownerOnly(({ params }) =>
-			exportThread(String(params.threadId ?? ""), String(params.stage ?? ""), params.format).pipe(
-				Effect.map((receipt) => ({ directory: receipt.directory, receipt })),
+		"thread.export": ownerOnly((call) =>
+			sanitizeSspBoundary(
+				exportThread(
+					String(call.params.threadId ?? ""),
+					String(call.params.stage ?? ""),
+					call.params.format,
+				).pipe(Effect.map((receipt) => ({ directory: receipt.directory, receipt }))),
+				"thread.export",
 			),
 		),
 		"thread.export.file": ownerOnly(({ params }) =>
-			Effect.gen(function* () {
-				const threadId = String(params.threadId ?? "");
-				const receipt = yield* exportThread(threadId, yield* mintUuidv7, params.format);
-				const jsonl = receipt.format === "jsonl";
-				const mediaType = jsonl ? JSONL_MEDIA_TYPE : ARCHIVE_MEDIA_TYPE;
-				const blob = yield* blobs
-					.publish(new Uint8Array(readFileSync(receipt.path)), mediaType)
-					.pipe(Effect.mapError(mapStoreErr));
-				return {
-					hash: blob.sha256,
-					bytes: blob.bytes,
-					name: `${threadId}.${jsonl ? "jsonl" : "hudson-archive"}`,
-					mediaType,
-					receipt,
-				};
-			}),
+			sanitizeSspBoundary(
+				Effect.gen(function* () {
+					const threadId = String(params.threadId ?? "");
+					const receipt = yield* exportThread(threadId, yield* mintUuidv7, params.format);
+					const jsonl = receipt.format === "jsonl";
+					const mediaType = jsonl ? JSONL_MEDIA_TYPE : ARCHIVE_MEDIA_TYPE;
+					const blob = yield* blobs
+						.publish(new Uint8Array(readFileSync(receipt.path)), mediaType)
+						.pipe(Effect.mapError(mapStoreErr));
+					return {
+						hash: blob.sha256,
+						bytes: blob.bytes,
+						name: `${threadId}.${jsonl ? "jsonl" : "hudson-archive"}`,
+						mediaType,
+						receipt,
+					};
+				}),
+				"thread.export.file",
+			),
 		),
 		"thread.import": ownerOnly(({ params, nowMs, reqId }) =>
-			Effect.gen(function* () {
-				const receipt =
-					typeof params.blob === "string"
-						? yield* importUploadedArchive(params.blob, reqId, String(params.title ?? ""))
-						: yield* removal.importThread({
-								stage: String(params.stage ?? ""),
-								directory: String(params.directory ?? ""),
-								manifestSha256: String(params.manifestSha256 ?? ""),
-								title: String(params.title ?? ""),
-							});
-				if (!receipt.replayed)
-					publisher.publish(
-						"host:threads",
-						{
-							kind: "thread.forked",
-							sourceThreadId: receipt.sourceThreadId,
-							threadId: receipt.thread,
-						},
-						{ nowMs },
-					);
-				return receipt;
-			}),
+			sanitizeSspBoundary(
+				Effect.gen(function* () {
+					const receipt =
+						typeof params.blob === "string"
+							? yield* importUploadedArchive(params.blob, reqId, String(params.title ?? ""))
+							: yield* removal.importThread({
+									stage: String(params.stage ?? ""),
+									directory: String(params.directory ?? ""),
+									manifestSha256: String(params.manifestSha256 ?? ""),
+									title: String(params.title ?? ""),
+								});
+					if (!receipt.replayed)
+						publisher.publish(
+							"host:threads",
+							{
+								kind: "thread.forked",
+								sourceThreadId: receipt.sourceThreadId,
+								threadId: receipt.thread,
+							},
+							{ nowMs },
+						);
+					return receipt;
+				}),
+				"thread.import",
+			),
 		),
 		"account.erase": ownerOnly(({ params, nowMs, reqId }) =>
-			Effect.gen(function* () {
-				if (params.confirm !== true)
-					return yield* new HostCallError({
-						code: "invalid",
-						message: "Erasing an account needs explicit confirmation.",
+			sanitizeSspBoundary(
+				Effect.gen(function* () {
+					if (params.confirm !== true)
+						return yield* new HostCallError({
+							code: "invalid",
+							message: "Erasing an account needs explicit confirmation.",
+						});
+					const accountId = String(params.accountId ?? "");
+					return yield* removal.eraseAccount({
+						accountId,
+						requestId: reqId,
+						deleteThread: (threadId, epoch) =>
+							ownerThreadDeleter(deps, nowMs, `${reqId}:${threadId}`)(threadId, epoch),
 					});
-				const accountId = String(params.accountId ?? "");
-				return yield* removal.eraseAccount({
-					accountId,
-					requestId: reqId,
-					deleteThread: (threadId, epoch) =>
-						ownerThreadDeleter(deps, nowMs, `${reqId}:${threadId}`)(threadId, epoch),
-				});
-			}),
+				}),
+				"account.erase",
+			),
 		),
 		"host.trash.purge": ownerOnly(() =>
-			Effect.gen(function* () {
-				const purged = yield* removal.purgeExpiredTrash();
-				const pending = yield* removal.listTrash();
-				return { purged, pending };
-			}),
+			sanitizeSspBoundary(
+				Effect.gen(function* () {
+					const purged = yield* removal.purgeExpiredTrash();
+					const pending = yield* removal.listTrash();
+					return { purged, pending };
+				}),
+				"host.trash.purge",
+			),
 		),
 	};
 };

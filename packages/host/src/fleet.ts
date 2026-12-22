@@ -28,6 +28,11 @@ import {
 	sshProbeScript,
 	validateSshTarget,
 } from "./environments.ts";
+import {
+	encodeSshBootstrapCommand,
+	runSshFenced,
+	sshTransportOptions,
+} from "./environments-ssh.ts";
 import { HOST_CALL_ERROR_CODES, HostCallError, type HostStoreError, SshProblem } from "./errors.ts";
 import { guestName, makeGuestParent } from "./guests.ts";
 import type { HostIdentityRecord } from "./identity.ts";
@@ -419,14 +424,7 @@ const makeFleet = (deps: {
 					}),
 			});
 			const options = [
-				"-o",
-				"ConnectTimeout=15",
-				"-o",
-				"ControlMaster=auto",
-				"-o",
-				`ControlPath=${controlPath}`,
-				"-o",
-				"ControlPersist=300",
+				...sshTransportOptions(controlPath, target.strictHostKeyChecking ?? "ask"),
 				...targetArgs,
 			];
 			const askpass = yield* prompts
@@ -456,7 +454,10 @@ const makeFleet = (deps: {
 				);
 			const marker = `HUDSON_PROBE_${(yield* mintUuidv7).replaceAll("-", "")}`;
 			const startedMs = yield* Clock.currentTimeMillis;
-			const markers = parseSshProbeMarkers(yield* remote("probe", sshProbeScript(marker)), marker);
+			const markers = parseSshProbeMarkers(
+				yield* remote("probe", encodeSshBootstrapCommand(sshProbeScript(marker))),
+				marker,
+			);
 			if (markers.OS === undefined)
 				return yield* new HostCallError({
 					code: "incompatible",
@@ -511,11 +512,21 @@ const makeFleet = (deps: {
 				});
 				const installMarker = `HUDSON_INSTALL_${(yield* mintUuidv7).replaceAll("-", "")}`;
 				const installed = parseSshProbeMarkers(
-					yield* remote(
-						"install",
-						sshInstallCommand(installMarker, release, installer),
-						bytes,
+					yield* runSshFenced(
+						["-T", ...options, sshInstallCommand(installMarker, release, installer)],
+						{
+							env: askpass,
+							marker: installMarker,
+							stdinPayload: bytes,
+							timeoutMs: SSH_PROMPT_LIFETIME_MS + 60_000,
+						},
 					).pipe(
+						Effect.flatMap((out) =>
+							out.exitCode === 0
+								? Effect.succeed(out.stdout)
+								: Effect.fail(sshFailure("install", out.stderr, out.exitCode)),
+						),
+						Effect.mapError(sshError),
 						Effect.catchTag("HostCallError", (error) =>
 							Effect.fail(
 								new HostCallError({
@@ -543,9 +554,12 @@ const makeFleet = (deps: {
 					return false;
 				}
 			};
-			const status = `${hudson} daemon status --json || true`;
+			const status = encodeSshBootstrapCommand(`${hudson} daemon status --json || true`);
 			if (!running(yield* remote("enrol", status))) {
-				yield* remote("enrol", `nohup ${hudson} daemon run >/dev/null 2>&1 </dev/null &`);
+				yield* remote(
+					"enrol",
+					encodeSshBootstrapCommand(`nohup ${hudson} daemon run >/dev/null 2>&1 </dev/null &`),
+				);
 				yield* remote("enrol", status).pipe(
 					Effect.flatMap((out) =>
 						running(out)
@@ -560,10 +574,18 @@ const makeFleet = (deps: {
 					Effect.retry({ times: 40, schedule: Schedule.spaced(500) }),
 				);
 			}
+			const nonInteractiveOptions = [...sshTransportOptions(controlPath, "yes"), ...targetArgs];
 			yield* upsert({
 				name: target.alias,
 				mode: "ssh",
-				route: ["ssh", "-T", "-o", "BatchMode=yes", ...options, `${hudson} proxy`],
+				route: [
+					"ssh",
+					"-T",
+					"-o",
+					"BatchMode=yes",
+					...nonInteractiveOptions,
+					encodeSshBootstrapCommand(`${hudson} proxy`),
+				],
 				facts: {
 					os: markers.OS,
 					arch: markers.ARCH ?? null,

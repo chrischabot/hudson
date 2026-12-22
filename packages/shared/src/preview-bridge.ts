@@ -50,12 +50,16 @@ export const PreviewNews = Schema.Union([
 export type PreviewNews = typeof PreviewNews.Type;
 
 // invariant(mission-control-04): this function is sent as text into the isolated page, so it may use nothing from its module. It speaks only over the private port the host hands it before any page script runs, and everything it reports is treated as untrusted page content.
-function previewBridge(): void {
+function previewBridge(expectedOrigin?: string): void {
 	const doc = document;
 	const own = window;
 	for (const name of ["RTCPeerConnection", "webkitRTCPeerConnection", "WebTransport"])
 		Object.defineProperty(own, name, { value: undefined });
 	const host = own.parent;
+	const Channel = own.MessageChannel;
+	const portPost = own.MessagePort.prototype.postMessage;
+	const hostPost = host?.postMessage;
+	if (!host || host === own || !Channel || !portPost || !hostPost) return;
 	const clean = (text: string | null | undefined, limit: number) =>
 		(text ?? "").replace(/\s+/gu, " ").trim().slice(0, limit);
 	const HEADINGS = "h1,h2,h3,h4,h5,h6,[role=heading],legend,figcaption,caption";
@@ -236,14 +240,14 @@ function previewBridge(): void {
 		return [...seen].slice(0, 40).map(([route, label]) => ({ label, route }));
 	};
 	const open = (port: MessagePort) => {
-		const tell = (news: unknown) => port.postMessage({ news });
+		const tell = (news: unknown) => portPost.call(port, { news });
 		port.onmessage = ({ data }) => {
 			const run = ops[String(data?.op)];
 			let reply: unknown = null;
 			try {
 				reply = run ? run(data.args ?? {}) : null;
 			} catch {}
-			port.postMessage({ id: data?.id, reply });
+			portPost.call(port, { id: data?.id, reply });
 		};
 		let due = false;
 		const moved = () => {
@@ -332,13 +336,14 @@ function previewBridge(): void {
 			doc.addEventListener("DOMContentLoaded", ready, { once: true });
 		else ready();
 	};
-	own.addEventListener("message", function greet(event) {
-		const [port] = event.ports;
-		if (event.source !== host || event.data !== "hudson:preview" || !port) return;
-		event.stopImmediatePropagation();
-		own.removeEventListener("message", greet);
-		open(port);
-	});
+	const channel = new Channel();
+	open(channel.port1);
+	Reflect.apply(hostPost, host, [
+		{ hudsonPreviewConnect: true },
+		expectedOrigin && expectedOrigin.length > 0 ? expectedOrigin : "*",
+		[channel.port2],
+	]);
 }
 
-export const previewBridgeSource = (): string => `(${previewBridge.toString()})()`;
+export const previewBridgeSource = (parentOrigin?: string): string =>
+	`(${previewBridge.toString()})(${parentOrigin ? JSON.stringify(parentOrigin).replace(/</gu, "\\u003c") : ""})`;

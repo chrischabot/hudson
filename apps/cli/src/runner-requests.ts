@@ -1,4 +1,13 @@
-import { cpSync, existsSync, symlinkSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import {
+	copyFileSync,
+	existsSync,
+	lstatSync,
+	mkdirSync,
+	readdirSync,
+	rmSync,
+	symlinkSync,
+} from "node:fs";
 import { join } from "node:path";
 import { sha256Hex } from "@hudson/protocol/canonical";
 import { ThinkingLevelSchema } from "@hudson/protocol/harness-models";
@@ -7,6 +16,10 @@ import type { CommandJournalServiceContract } from "@hudson/runner/commands";
 import { makeRewindForkService, type RewindMode } from "@hudson/runner/rewind";
 import type { RpFaultError, RpReply } from "@hudson/runner/rp";
 import type { ThreadEngineService } from "@hudson/runner/types";
+import {
+	createTwoStepWorktreeSync,
+	inspectAndNeutralizeGitEnvSync,
+} from "@hudson/shared/git-safety";
 import type { BlobStoreService, RegisteredBlob } from "@hudson/store/blobs";
 import { makeCopyService } from "@hudson/store/copy";
 import type { ThreadJournalService } from "@hudson/store/journal";
@@ -73,11 +86,68 @@ const RewindParams = Schema.Struct({
 	requestId: RequestId,
 });
 
+const copyPlainWorkspaceNoSymlinks = (srcDir: string, dstDir: string): void => {
+	mkdirSync(dstDir, { recursive: true, mode: 0o700 });
+	try {
+		for (const entry of readdirSync(srcDir, { withFileTypes: true })) {
+			if (entry.name === ".git") continue;
+			const src = join(srcDir, entry.name);
+			const dst = join(dstDir, entry.name);
+			const st = lstatSync(src);
+			if (st.isSymbolicLink()) continue;
+			if (st.isDirectory()) copyPlainWorkspaceNoSymlinks(src, dst);
+			else if (st.isFile()) copyFileSync(src, dst);
+		}
+	} catch (error) {
+		try {
+			rmSync(dstDir, { recursive: true, force: true });
+		} catch {}
+		throw error;
+	}
+};
+
+const createForkWorktree = (
+	sourceWorkspace: string,
+	targetWorkspace: string,
+	targetThreadId: string,
+	baseBranch?: string,
+): void => {
+	if (
+		baseBranch !== undefined &&
+		(!baseBranch || baseBranch.startsWith("-") || /[\0\r\n]/u.test(baseBranch))
+	) {
+		throw new Error("Invalid baseBranch");
+	}
+	const base = inspectAndNeutralizeGitEnvSync(sourceWorkspace);
+	const topRes = spawnSync(
+		"git",
+		[...base.argsPrefix, "-C", sourceWorkspace, "rev-parse", "--show-toplevel"],
+		{
+			env: base.env,
+			maxBuffer: 1024 * 1024,
+			timeout: 5_000,
+		},
+	);
+	const repoTop = topRes.status === 0 ? topRes.stdout.toString("utf8").trim() : "";
+	if (!repoTop) {
+		if (baseBranch !== undefined) throw new Error("baseBranch requires a git workspace");
+		copyPlainWorkspaceNoSymlinks(sourceWorkspace, targetWorkspace);
+		return;
+	}
+	createTwoStepWorktreeSync({
+		repoTop,
+		worktreeDest: targetWorkspace,
+		targetRef: baseBranch ?? "HEAD",
+		branchName: `fork-${targetThreadId.replace(/[^A-Za-z0-9_-]/gu, "-")}`,
+	});
+};
+
 const ForkParams = Schema.Struct({
 	atEntryId: NonNegative,
 	targetThreadId: Schema.String,
 	targetDirectory: Schema.String,
 	workspace: Schema.Literals(["shared", "worktree"]),
+	baseBranch: Schema.optionalKey(Schema.String),
 	requestId: RequestId,
 });
 
@@ -355,7 +425,12 @@ export const makeRunnerRequests = (ctx: RunnerRequestContext) =>
 							if (request.workspace === "shared")
 								symlinkSync(ctx.workspace, targetWorkspace, "dir");
 							else
-								cpSync(ctx.workspace, targetWorkspace, { recursive: true, verbatimSymlinks: true });
+								createForkWorktree(
+									ctx.workspace,
+									targetWorkspace,
+									request.targetThreadId,
+									request.baseBranch,
+								);
 						},
 						catch: ctx.toRpFault,
 					});

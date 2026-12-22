@@ -198,11 +198,15 @@ export function makeThreadReadTx(tx: SqliteReadSyncTx): ThreadReadTx {
 		};
 	};
 
-	const getContext = (conversationId: number): ThreadContextRow | undefined =>
-		tx.get<ThreadContextRow>(
+	const getContext = (conversationId: number): ThreadContextRow | undefined => {
+		const row = tx.get<ThreadContextRow>(
 			"SELECT * FROM thread_context WHERE conversation_id = ?",
 			conversationId,
 		);
+		return row
+			? { ...row, last_compacted_head_tokens: row.last_compacted_head_tokens ?? 0 }
+			: undefined;
+	};
 
 	const getRequest = (requestId: string): ThreadRequestRow | undefined =>
 		tx.get<ThreadRequestRow>("SELECT * FROM thread_requests WHERE request_id = ?", requestId);

@@ -8,6 +8,7 @@ import type { MissionDelivery } from "@hudson/project/mission-routing";
 import {
 	type AskedWork,
 	type AskRow,
+	acknowledge,
 	askId,
 	closeAsk,
 	dueAsks,
@@ -94,6 +95,10 @@ const AnswerArgs = Schema.Struct({
 	text: Field,
 	holds: Schema.optionalKey(Schema.Boolean),
 	withdraw: Schema.optionalKey(Schema.Boolean),
+});
+const DeliveryAckArgs = Schema.Struct({
+	deliveryId: Field,
+	seatId: Schema.optionalKey(Field),
 });
 
 export interface Elsewhere {
@@ -644,6 +649,24 @@ export function makeWorkAsks(ctx: MissionHomeContext) {
 			Effect.gen(function* () {
 				yield* ctx.homeRead(db, grant, op, () => true);
 				if (op === "work_find") return yield* find(grant, args);
+				if (Schema.is(DeliveryAckArgs)(args)) {
+					const now = yield* Effect.clockWith((clock) => clock.currentTimeMillis);
+					const result = yield* writeTx(
+						db,
+						(tx) => {
+							admitPrincipal(tx, grant, op);
+							return acknowledge(tx, {
+								deliveryId: args.deliveryId,
+								...(args.seatId !== undefined ? { seatId: args.seatId } : {}),
+								acknowledgedBy: grant.threadId,
+								nowMs: now,
+							});
+						},
+						(error) => refuse(error.message),
+					);
+					changed(grant.projectId);
+					return result;
+				}
 				return yield* Schema.is(Schema.Struct({ askId: Schema.String }))(args)
 					? answer(db, grant, args)
 					: ask(db, grant, args, id);

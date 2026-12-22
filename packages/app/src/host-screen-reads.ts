@@ -69,6 +69,11 @@ export const reads = (target: HostScreenTarget, hostId: string): Readonly<Record
 						guardStats: ["guard.stats", {}],
 						projects: ["project.list", {}],
 					};
+				case "privacy":
+					return {
+						settings: ["host.settings.get", {}],
+						overview: ["account.read", { view: "overview" }],
+					};
 				case "projects":
 					return { projects: ["project.list", {}] };
 				case "storage":

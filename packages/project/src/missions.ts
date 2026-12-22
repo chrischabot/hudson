@@ -9,7 +9,7 @@ import {
 import type { SqliteReadSyncTx, SqliteSyncTx } from "@hudson/store/sqlite";
 import * as Schema from "effect/Schema";
 import { artifactPart, receiveArtifact } from "./artifact-parts.ts";
-import { admitPrincipal, provisionPrincipal } from "./executive-grants.ts";
+import * as grants from "./executive-grants.ts";
 import type { ApplyRequest } from "./home.ts";
 import { abandonLaunch, holdLaunch, retryHeldLaunches } from "./mission-holds.ts";
 import { missionMemberOutcomes } from "./mission-outcomes.ts";
@@ -20,7 +20,8 @@ import { askBeforeRelease } from "./mission-release.ts";
 import { recordReview, requireTeamFinished, reviewOf } from "./mission-reviews.ts";
 import { RefusalSignal } from "./refusals.ts";
 import { changeBase, requireChangeResults } from "./reviews.ts";
-import { closeHeldStart, holdStart } from "./work-asks.ts";
+import { closeHeldStart, holdStart, mintStandingDelivery } from "./work-asks.ts";
+import { autoRetireReviewerOnVerdict } from "./work-reviews.ts";
 
 export interface MissionRow {
 	id: string;
@@ -61,17 +62,16 @@ interface MemberRow {
 	terminal_state: string | null;
 	receipt_digest: string | null;
 }
-const invalid = (detail: string): never => {
-	throw new RefusalSignal("invalid_args", { detail });
+const fail = (
+	kind: "invalid_args" | "invalid_grant" | "idempotency_conflict",
+	detail: string,
+): never => {
+	throw new RefusalSignal(kind, { detail });
 };
-function denied(): never {
-	throw new RefusalSignal("invalid_grant", {
-		detail: "No current mission assignment permits this operation.",
-	});
-}
-function conflict(detail: string): never {
-	throw new RefusalSignal("idempotency_conflict", { detail });
-}
+const invalid = (detail: string): never => fail("invalid_args", detail);
+const denied = (): never =>
+	fail("invalid_grant", "No current mission assignment permits this operation.");
+const conflict = (detail: string): never => fail("idempotency_conflict", detail);
 const digest = (value: unknown) => hexEncode(sha256(canonicalBytes(value)));
 export function requireActorPlacement(
 	tx: SqliteReadSyncTx,
@@ -79,7 +79,8 @@ export function requireActorPlacement(
 	op: string,
 ) {
 	if (grant.seat === "system") return;
-	if (["ops", "mission", "manager", "chief"].includes(grant.seat)) admitPrincipal(tx, grant, op);
+	if (["ops", "mission", "manager", "chief"].includes(grant.seat))
+		grants.admitPrincipal(tx, grant, op);
 	const fence = grant.actorPlacement;
 	if (!fence) return denied();
 	const placed = tx.get<{ host_id: string; epoch: number }>(
@@ -93,28 +94,15 @@ export function requireActorPlacement(
 	)
 		denied();
 }
-export function closeMissionEscalations(
-	tx: SqliteSyncTx,
-	mission: string,
-	generation: number,
-	now: number,
-) {
+export function closeMissionEscalations(tx: SqliteSyncTx, m: string, gen: number, now: number) {
 	tx.run(
 		"UPDATE decisions SET state='withdrawn',updated_at=?,version=version+1 WHERE state='open' AND id IN(SELECT id FROM executive_escalations WHERE mission=? AND generation=?)",
 		now,
-		mission,
-		generation,
+		m,
+		gen,
 	);
-	tx.run(
-		"UPDATE executive_escalations SET published=2 WHERE mission=? AND generation=?",
-		mission,
-		generation,
-	);
-	tx.run(
-		"DELETE FROM executive_mission_holds WHERE mission_id=? AND generation=?",
-		mission,
-		generation,
-	);
+	tx.run("UPDATE executive_escalations SET published=2 WHERE mission=? AND generation=?", m, gen);
+	tx.run("DELETE FROM executive_mission_holds WHERE mission_id=? AND generation=?", m, gen);
 }
 
 export function applyMissionCommand(
@@ -135,6 +123,12 @@ export function applyMissionCommand(
 	);
 	if (decoded._tag === "None") return invalid("Invalid mission command.");
 	const cmd = decoded.value;
+	grants.assertGrantAllowsOperation(tx, {
+		scope: grant.projectId,
+		threadId: grant.threadId,
+		op: cmd.op,
+		nowMs: now,
+	});
 	const generation = cmd.op === "mission_dispatch" ? 1 : cmd.generation;
 	const getMission = () =>
 		tx.get<MissionRow>(
@@ -192,14 +186,7 @@ export function applyMissionCommand(
 		outcomeKind: "ok" as const,
 		noOp: result.disposition === "duplicate" || result.disposition === "obsolete",
 		result,
-		changes: [
-			{
-				op: cmd.op,
-				missionId: cmd.missionId,
-				generation,
-				...(packet ? { packet } : {}),
-			},
-		],
+		changes: [{ op: cmd.op, missionId: cmd.missionId, generation, ...(packet ? { packet } : {}) }],
 		audience,
 	});
 	if (cmd.op === "mission_dispatch") {
@@ -259,7 +246,7 @@ export function applyMissionCommand(
 			now,
 			now,
 		);
-		provisionPrincipal(
+		grants.provisionPrincipal(
 			tx,
 			grant.projectId,
 			"mission",
@@ -340,13 +327,13 @@ export function applyMissionCommand(
 	const audience = Schema.decodeUnknownSync(Schema.Array(Schema.String))(
 		JSON.parse(mission.audience),
 	);
+	const mArgs = [cmd.missionId, generation] as const;
 	const touch = (state: string) =>
 		tx.run(
 			"UPDATE missions SET state=?,revision=revision+1,updated_ms=? WHERE id=? AND generation=?",
 			state,
 			now,
-			cmd.missionId,
-			generation,
+			...mArgs,
 		);
 	const members = (barrierId: string) =>
 		tx.all<MemberRow>(
@@ -357,53 +344,43 @@ export function applyMissionCommand(
 		tx.get<BarrierRow>(
 			"SELECT * FROM barriers WHERE id=? AND mission_id=? AND generation=?",
 			id,
-			cmd.missionId,
-			generation,
+			...mArgs,
 		);
 	const receipt = (state: string, rev = mission.revision + 1) =>
 		reply({ disposition: state, missionId: cmd.missionId, generation, revision: rev, requestId });
 	const openMembers = () =>
 		tx.all<MemberRow>(
 			"SELECT m.* FROM barrier_members m JOIN barriers b ON b.id=m.barrier_id WHERE b.mission_id=? AND b.generation=? AND m.terminal_state IS NULL",
-			cmd.missionId,
-			generation,
+			...mArgs,
 		);
 	const cancelBarriers = () =>
 		tx.run(
 			"UPDATE barriers SET state='cancelled',revision=revision+1 WHERE mission_id=? AND generation=? AND state IN ('waiting','building')",
-			cmd.missionId,
-			generation,
+			...mArgs,
 		);
 	const waitingMembers = (id: string) =>
 		tx.all<MemberRow>(
 			"SELECT * FROM barrier_members WHERE wait_id=? ORDER BY child_thread_id,child_run_id",
 			id,
 		);
-	const finishMember = (member: MemberRow, outcome: string, hash: string, summary: string) => {
+	const finishMember = (m: MemberRow, outcome: string, hash: string, summary: string) => {
 		const artifacts = tx.all<{ digest: string; name: string }>(
 			"SELECT digest,name FROM mission_artifacts WHERE mission=? AND generation=? AND run=? ORDER BY digest",
-			mission.id,
-			generation,
-			member.child_run_id,
+			...mArgs,
+			m.child_run_id,
 		);
-		const review = reviewOf(tx, mission.id, generation, member.child_run_id);
+		const review = reviewOf(tx, ...mArgs, m.child_run_id);
+		const bArgs = [m.barrier_id, m.child_thread_id, m.child_run_id] as const;
 		tx.run(
 			"UPDATE barrier_members SET terminal_state=?,receipt_digest=?,result_json=? WHERE barrier_id=? AND child_thread_id=? AND child_run_id=? AND terminal_state IS NULL",
 			outcome,
 			hash,
 			canonicalJson({ summary, audience, artifact_refs: artifacts, ...(review ? { review } : {}) }),
-			member.barrier_id,
-			member.child_thread_id,
-			member.child_run_id,
+			...bArgs,
 		);
-		abandonLaunch(tx, member.child_thread_id);
-		tx.run(
-			"INSERT OR IGNORE INTO executive_member_terminals VALUES(?,?,?,?)",
-			member.barrier_id,
-			member.child_thread_id,
-			member.child_run_id,
-			now,
-		);
+		abandonLaunch(tx, m.child_thread_id);
+		grants.revokeMissionGrants(tx, grant.projectId, mission.id, now, m.child_thread_id);
+		tx.run("INSERT OR IGNORE INTO executive_member_terminals VALUES(?,?,?,?)", ...bArgs, now);
 	};
 	const describeMember = (m: MemberRow) => ({
 		childRunId: m.child_run_id,
@@ -439,8 +416,9 @@ export function applyMissionCommand(
 	if (cmd.op === "mission_steer" || cmd.op === "mission_cancel") {
 		if (!opsSeat && grant.seat !== "system") denied();
 		if (mission.revision !== cmd.revision) return conflict("Mission revision changed.");
-		closeMissionEscalations(tx, mission.id, generation, now);
+		closeMissionEscalations(tx, ...mArgs, now);
 		if (cmd.op === "mission_cancel") closeHeldStart(tx, mission.id);
+		grants.revokeMissionGrants(tx, grant.projectId, mission.id, now);
 		tx.run(
 			"UPDATE missions SET current=0,state='superseded',revision=revision+1,updated_ms=? WHERE id=? AND generation=?",
 			now,
@@ -450,15 +428,16 @@ export function applyMissionCommand(
 		const brief = JSON.parse(mission.brief_json) as Record<string, unknown>;
 		if (cmd.op === "mission_steer") brief.brief = cmd.brief;
 		const next = generation + 1;
+		const isCancel = cmd.op === "mission_cancel";
 		tx.run(
 			"UPDATE executive_principals SET generation=?,active=? WHERE scope=? AND seat_id=? AND generation=?",
 			next,
-			cmd.op === "mission_cancel" ? 0 : 1,
+			isCancel ? 0 : 1,
 			grant.projectId,
 			`mission:${mission.id}`,
 			generation,
 		);
-		const state = cmd.op === "mission_cancel" ? "cancelled" : "reserved";
+		const state = isCancel ? "cancelled" : "reserved";
 		tx.run(
 			"INSERT INTO missions(id,generation,current,ops_thread_id,mission_thread_id,cause_key,request_digest,principal_binding,brief_json,audience,state,created_ms,updated_ms) VALUES(?,?,1,?,?,?,?,?,?,?,?,?,?)",
 			mission.id,
@@ -508,7 +487,7 @@ export function applyMissionCommand(
 			);
 		}
 		enqueue(
-			cmd.op === "mission_cancel" ? "abort" : "dispatch",
+			isCancel ? "abort" : "dispatch",
 			requestId,
 			mission.mission_thread_id,
 			{
@@ -532,12 +511,14 @@ export function applyMissionCommand(
 	const contractOf = (member: MemberRow) =>
 		Schema.decodeUnknownSync(WorkerContract)(JSON.parse(member.contract_json));
 	if (cmd.op === "mission_review") {
-		const member = working(cmd.actorRunId);
-		recordReview(
+		const m = working(cmd.actorRunId);
+		recordReview(tx, mission, { contract: contractOf(m), runId: m.child_run_id }, cmd.review, now);
+		autoRetireReviewerOnVerdict(
 			tx,
-			mission,
-			{ contract: contractOf(member), runId: member.child_run_id },
-			cmd.review,
+			m.child_thread_id,
+			mission.mission_thread_id,
+			mission.id,
+			generation,
 			now,
 		);
 		return receipt("accepted", mission.revision);
@@ -631,22 +612,17 @@ export function applyMissionCommand(
 		}
 		tx.run(
 			"UPDATE barriers SET state='satisfied',revision=revision+1 WHERE mission_id=? AND generation=? AND state IN ('waiting','building') AND mode!='sleep' AND NOT EXISTS(SELECT 1 FROM barrier_members m WHERE m.barrier_id=barriers.id AND m.terminal_state IS NULL)",
-			mission.id,
-			generation,
+			...mArgs,
 		);
 		if (
 			tx.get(
 				"SELECT 1 FROM barriers WHERE mission_id=? AND generation=? AND state IN ('waiting','building')",
-				mission.id,
-				generation,
+				...mArgs,
 			) ||
 			openMembers().length
 		)
 			conflict("Open assignments require disposition before settlement.");
-		const packet = {
-			...cmd.packet,
-			member_outcomes: missionMemberOutcomes(tx, mission.id, generation),
-		};
+		const packet = { ...cmd.packet, member_outcomes: missionMemberOutcomes(tx, ...mArgs) };
 		if (canonicalBytes(packet).length > MISSION_SETTLEMENT_MAX_BYTES)
 			packet.member_outcomes = packet.member_outcomes.map((member) => ({
 				...member,
@@ -803,12 +779,10 @@ export function applyMissionCommand(
 				conflict("Child is already assigned or the barrier is full.");
 			const paths = pathsFor(c.write_paths);
 			if (callerMember && !missionSeat) {
-				const parent = Schema.decodeUnknownSync(
-					Schema.Struct({
-						read_domains: Schema.optionalKey(Schema.Array(Schema.String)),
-						write_paths: Schema.Array(Schema.String),
-					}),
-				)(JSON.parse(callerMember.contract_json));
+				const parent = JSON.parse(callerMember.contract_json) as {
+					read_domains?: readonly string[];
+					write_paths: readonly string[];
+				};
 				if (c.read_domains?.some((d) => !parent.read_domains?.includes(d))) denied();
 				if (
 					paths.some(
@@ -827,9 +801,7 @@ export function applyMissionCommand(
 				callerMember?.child_run_id ?? null,
 			);
 			for (const other of active) {
-				const prior = Schema.decodeUnknownSync(
-					Schema.Struct({ write_paths: Schema.Array(Schema.String) }),
-				)(JSON.parse(other.contract_json));
+				const prior = JSON.parse(other.contract_json) as { write_paths: readonly string[] };
 				if (
 					paths.some((p) =>
 						prior.write_paths.some(
@@ -842,6 +814,17 @@ export function applyMissionCommand(
 			const contract = { ...c, write_paths: paths };
 			if (!c.standingSeat && c.epoch !== 1)
 				invalid("A new child reservation starts at placement epoch 1.");
+			grants.enforceDelegatedSpawnGrant(tx, {
+				scope: grant.projectId,
+				missionId: mission.id,
+				childThreadId: c.childThreadId,
+				parentThreadId: callerMember?.child_thread_id,
+				role: c.role,
+				writePaths: c.role === "reviewer" || c.stage === "review" ? [] : paths,
+				nowMs: now,
+				stage: c.stage,
+				baseBranch: (JSON.parse(mission.brief_json) as { baseBranch?: string }).baseBranch,
+			});
 			bindPlacement(c.childThreadId, c.targetHostId, c.epoch);
 			tx.run(
 				"INSERT INTO barrier_members(barrier_id,child_thread_id,child_run_id,expected_epoch,parent_thread_id,target_host_id,remaining_depth,contract_json,reservation_key,contract_digest,wait_id,deadline_ms) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -994,9 +977,8 @@ export function applyMissionCommand(
 			});
 		}
 		if (cmd.childRunId) {
-			const [firstExpired] = expired;
-			if (!firstExpired) return obsolete();
-			const waiter = barrier(firstExpired.wait_id);
+			if (!expired[0]) return obsolete();
+			const waiter = barrier(expired[0].wait_id);
 			touch(waiter && reconcile(waiter) ? "running" : mission.state);
 			return receipt("accepted");
 		}
@@ -1081,6 +1063,18 @@ export function applyMissionCommand(
 			? "Parent closed this assignment."
 			: (cmd.summary ?? cmd.refusal ?? cmd.outcome),
 	);
+	if (cmd.op === "mission_member_result" && outcome === "succeeded") {
+		const seat = contractOf(member).standingSeat;
+		if (seat)
+			mintStandingDelivery(
+				tx,
+				seat.id,
+				member.child_thread_id,
+				cmd.evidenceDigest,
+				cmd.summary,
+				now,
+			);
+	}
 	if (cmd.op === "close_agent") enqueue("abort", cmd.childRunId, cmd.childThreadId, cmd);
 	retryHeldLaunches(tx, now);
 	const ready = reconcile(barrier(member.wait_id) ?? b);

@@ -1,11 +1,19 @@
+import type { StageKind } from "@hudson/protocol/agents";
 import { canonicalJson, sha256Hex } from "@hudson/protocol/canonical";
 import type { RoomSeat } from "@hudson/protocol/decisions-executive";
-import { SetupCard, SetupLectureConsent, SetupProposal } from "@hudson/protocol/frontstage";
+import {
+	SetupCard,
+	SetupLectureConsent,
+	SetupProposal,
+	SetupProposalV2,
+	type SetupProposalV2Stage,
+} from "@hudson/protocol/frontstage";
 import type { SqliteReadSyncTx, SqliteSyncTx } from "@hudson/store/sqlite";
 import * as Schema from "effect/Schema";
 import { type MemoryEntryRecord, memoryScopeRevoked } from "./memory.ts";
 import { latestMemoryUndo } from "./memory-dream.ts";
 import { RefusalSignal } from "./refusals.ts";
+import { AUTHORED_ROLE_PROFILES, resolveRoleProfile } from "./roles.ts";
 import { verifyEvidenceBytes } from "./work.ts";
 
 export const ownerVisible = (column: string) =>
@@ -194,6 +202,161 @@ export function readProjectSetup(
 	const digest = sha256Hex(row.card);
 	return { directory, setup: { card, createdMs: row.created_ms, digest, state: row.state } };
 }
+function topologicalStageOrder(
+	stages: readonly Pick<SetupProposalV2Stage, "stage" | "dependsOn">[],
+): readonly StageKind[] {
+	const stageSet = new Set(stages.map((s) => s.stage));
+	if (stageSet.size !== stages.length)
+		throw new RefusalSignal("invalid_args", { detail: "Duplicate stage in proposal DAG." });
+	const inDegree = new Map<StageKind, number>(stages.map((s) => [s.stage, 0]));
+	const dependents = new Map<StageKind, StageKind[]>(stages.map((s) => [s.stage, []]));
+	for (const s of stages) {
+		for (const dep of s.dependsOn) {
+			if (!stageSet.has(dep) || dep === s.stage)
+				throw new RefusalSignal("invalid_args", {
+					detail: `Invalid dependency '${dep}' on stage '${s.stage}'.`,
+				});
+			dependents.get(dep)?.push(s.stage);
+			inDegree.set(s.stage, (inDegree.get(s.stage) ?? 0) + 1);
+		}
+	}
+	const queue = stages.filter((s) => (inDegree.get(s.stage) ?? 0) === 0).map((s) => s.stage);
+	const ordered: StageKind[] = [];
+	for (const current of queue) {
+		ordered.push(current);
+		for (const next of dependents.get(current) ?? []) {
+			const remaining = (inDegree.get(next) ?? 0) - 1;
+			inDegree.set(next, remaining);
+			if (remaining === 0) queue.push(next);
+		}
+	}
+	if (ordered.length !== stages.length)
+		throw new RefusalSignal("invalid_args", { detail: "Stage dependsOn graph contains a cycle." });
+	return ordered;
+}
+
+export function validateStageDag(
+	stages: readonly Pick<SetupProposalV2Stage, "stage" | "dependsOn">[],
+): void {
+	topologicalStageOrder(stages);
+}
+
+function ownedPathsOverlap(a: readonly string[], b: readonly string[]): boolean {
+	return a.some((p) =>
+		b.some(
+			(q) => p === "" || q === "" || p === q || p.startsWith(`${q}/`) || q.startsWith(`${p}/`),
+		),
+	);
+}
+
+export function validateSetupProposalV2(raw: unknown): SetupProposalV2 {
+	const decoded = Schema.decodeUnknownOption(SetupProposalV2)(raw, { onExcessProperty: "error" });
+	if (decoded._tag === "None") {
+		throw new RefusalSignal("invalid_args", { detail: "Invalid SetupProposal v2 payload." });
+	}
+	const proposal = decoded.value;
+	validateStageDag(proposal.stages);
+	const stageKinds = new Set(proposal.stages.map((s) => s.stage));
+	const seenRoleIds = new Set<string>();
+	const writerOwnership: { readonly id: string; readonly paths: readonly string[] }[] = [];
+	for (const role of proposal.roles) {
+		if (seenRoleIds.has(role.id)) {
+			throw new RefusalSignal("invalid_args", {
+				detail: `Duplicate proposal role id '${role.id}'.`,
+			});
+		}
+		seenRoleIds.add(role.id);
+		if (
+			role.roleId !== "manager" &&
+			role.roleId !== "ops" &&
+			!resolveRoleProfile(role.roleId, role.title !== undefined ? { title: role.title } : undefined)
+		) {
+			throw new RefusalSignal("invalid_role", { detail: `Unknown role '${role.roleId}'.` });
+		}
+		if (!stageKinds.has(role.stage)) {
+			throw new RefusalSignal("invalid_args", {
+				detail: `Role '${role.id}' references stage '${role.stage}' absent from stages.`,
+			});
+		}
+		const paths = role.ownedPaths ?? [];
+		const isReviewer = role.roleId === "reviewer" || role.stage === "review";
+		if ((isReviewer || role.readOnly === true) && paths.length > 0) {
+			throw new RefusalSignal("invalid_grant", {
+				detail: `Read-only role '${role.id}' cannot claim ownedPaths.`,
+			});
+		}
+		if (!isReviewer && role.readOnly !== true && paths.length > 0) {
+			for (const peer of writerOwnership) {
+				if (ownedPathsOverlap(paths, peer.paths)) {
+					throw new RefusalSignal("area_conflict", {
+						detail: `Role '${role.id}' ownedPaths overlap with '${peer.id}'.`,
+					});
+				}
+			}
+			writerOwnership.push({ id: role.id, paths });
+		}
+	}
+	return proposal;
+}
+
+const ROLE_INSPECTION_MAP: Readonly<Record<string, SetupCard["inspections"][number]>> = {
+	"support-lead": "support_queue",
+	reviewer: "review_evidence",
+	researcher: "research_sources",
+	accountant: "account_reconciliation",
+};
+
+const ROLE_STAGE_DEFAULT: Readonly<Record<string, StageKind>> = {
+	researcher: "research",
+	"product-manager": "plan",
+	designer: "design",
+	"backend-engineer": "build",
+	"frontend-engineer": "build",
+	"full-stack-engineer": "build",
+	"content-writer": "write",
+	"marketing-lead": "write",
+	"social-media-manager": "write",
+	accountant: "analyze",
+	"business-operations": "ops",
+	"support-lead": "ops",
+	"e-commerce-manager": "ops",
+	"website-manager": "ops",
+	"project-manager": "plan",
+	"chief-of-staff": "plan",
+	reviewer: "review",
+};
+
+function matchRequestedAuthoredRoles(
+	positive: readonly string[],
+	prohibited: readonly string[],
+): string[] {
+	const allowed = (pattern: RegExp) => !prohibited.some((part) => pattern.test(part));
+	const positiveText = positive.join("\n");
+	const matched: Array<{ readonly id: string; readonly index: number }> = [];
+	for (const profile of AUTHORED_ROLE_PROFILES) {
+		if (profile.kind === "chief" || profile.kind === "manager") continue;
+		const terms = [profile.id.replaceAll("-", " "), profile.title, ...profile.synonyms];
+		if (profile.id === "support-lead") terms.push("support", "customer service");
+		if (profile.id === "reviewer") terms.push("verify", "backup", "audit");
+		if (profile.id === "researcher") terms.push("investigate", "survey");
+		if (profile.id === "accountant")
+			terms.push("accounting", "reconcile", "expenses", "bookkeeping");
+		if (profile.id === "backend-engineer") terms.push("implement", "backend", "software");
+		if (profile.id === "designer") terms.push("prototype", "mockup");
+		if (profile.id === "content-writer") terms.push("copy", "docs", "documentation");
+		const escaped = terms.map((t) => t.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"));
+		const re = new RegExp(`\\b(?:${escaped.join("|")})\\b`, "iu");
+		const hit = allowed(re)
+			? positive.map((part) => re.exec(part)).find((m): m is RegExpExecArray => m !== null)
+			: undefined;
+		if (hit) {
+			const idx = re.exec(positiveText)?.index ?? 0;
+			matched.push({ id: profile.id, index: idx });
+		}
+	}
+	return matched.sort((a, b) => a.index - b.index).map((m) => m.id);
+}
+
 function setupName(goal: string) {
 	const sentence = Array.from((goal.split(/[.!?\n]/u)[0] || goal).trim());
 	if (sentence.length <= 80) return sentence.join("");
@@ -217,11 +380,12 @@ export function projectSetup(
 				?.account_id;
 	if (!accountId) throw new RefusalSignal("invalid_grant");
 	if (op === "room_setup_preview") {
-		const { goal, models, profile, lectureConsent } = Schema.decodeUnknownSync(
+		const { goal, models, profile, lectureConsent, baseBranch } = Schema.decodeUnknownSync(
 			Schema.Struct({
 				lectureConsent: Schema.optionalKey(SetupLectureConsent),
-				goal: Schema.NonEmptyString.check(Schema.isMaxLength(2048)),
+				goal: Schema.NonEmptyString.check(Schema.isMaxLength(4096)),
 				profile: SetupCard.fields.profile,
+				baseBranch: Schema.optionalKey(Schema.NonEmptyString.check(Schema.isMaxLength(160))),
 				models: Schema.Struct({
 					manager: Schema.NonEmptyString,
 					ops: Schema.NonEmptyString,
@@ -230,7 +394,7 @@ export function projectSetup(
 			}),
 		)(args);
 		const text = goal.trim();
-		if (!text || /\n\s*\n/u.test(text)) throw new RefusalSignal("invalid_args");
+		if (!text) throw new RefusalSignal("invalid_args");
 		const key = sha256Hex(
 			canonicalJson([
 				accountId,
@@ -238,6 +402,7 @@ export function projectSetup(
 				text,
 				models,
 				profile,
+				...(baseBranch ? [baseBranch] : []),
 				...(lectureConsent ? [lectureConsent] : []),
 			]),
 		);
@@ -246,27 +411,21 @@ export function projectSetup(
 			sha256Hex(canonicalJson([key, role]))
 				.slice(0, 25)
 				.toUpperCase();
-		const duties = [
-			["support-lead", /\b(?:support|customer service)\b/iu, "support_queue"],
-			["reviewer", /\b(?:review|verify|backup|audit)\b/iu, "review_evidence"],
-			["researcher", /\b(?:research|investigate|survey)\b/iu, "research_sources"],
-			[
-				"accountant",
-				/\b(?:accounting|reconcile|expenses|bookkeeping)\b/iu,
-				"account_reconciliation",
-			],
-			["designer", /\b(?:design|prototype)\b/iu, "review_evidence"],
-			["backend-engineer", /\b(?:implement|backend|software|engineer)\b/iu, "review_evidence"],
-		] as const;
+		const proposalV2 = Schema.decodeUnknownOption(SetupProposalV2)(args.proposal);
+		const proposalV1 =
+			proposalV2._tag === "None"
+				? Schema.decodeUnknownOption(SetupProposal)(args.proposal)
+				: ({ _tag: "None" } as const);
 		const segments = text.split(/[.!?;\n]+|\s+but\s+|,\s*(?=(?:never|do not|don't)\b)/iu);
 		const prohibited = segments.filter((part) =>
 			/\b(?:do not|don't|never|without|no)\b/iu.test(part),
 		);
 		const positive = segments.filter((part) => !prohibited.includes(part));
 		const allowed = (pattern: RegExp) => !prohibited.some((part) => pattern.test(part));
-		const requested = duties.filter(
-			([, pattern]) => allowed(pattern) && positive.some((part) => pattern.test(part)),
-		);
+		const requestedIds =
+			proposalV2._tag === "Some"
+				? validateSetupProposalV2(proposalV2.value).roles.map((r) => r.roleId)
+				: matchRequestedAuthoredRoles(positive, prohibited);
 		const clarifications = new Set<string>();
 		const omittedAuthority = positive.flatMap((sentence) =>
 			/\b(?:auto[- ]?rsvp|authorize|preauthorize|purchase|spend|budget|pay|reserve)\b|[$£€]\d/iu.test(
@@ -275,7 +434,6 @@ export function projectSetup(
 				? [sentence.trim()]
 				: [],
 		);
-		const proposal = Schema.decodeUnknownOption(SetupProposal)(args.proposal);
 		const words: Record<string, number> = {
 			one: 1,
 			two: 2,
@@ -373,8 +531,8 @@ export function projectSetup(
 					throw new RefusalSignal("invalid_args");
 				for (const [domain, pattern] of topics) {
 					const cited =
-						proposal._tag === "Some" &&
-						proposal.value.watches.find(
+						proposalV1._tag === "Some" &&
+						proposalV1.value.watches.find(
 							(w) => w.domain === domain && clause.includes(w.source) && w.source.trim().length > 0,
 						);
 					const grounded =
@@ -439,11 +597,11 @@ export function projectSetup(
 			}
 		}
 		const validatedProposal =
-			proposal._tag === "Some" &&
-			text.includes(proposal.value.name) &&
-			proposal.value.watches.length === watches.length &&
+			proposalV1._tag === "Some" &&
+			text.includes(proposalV1.value.name) &&
+			proposalV1.value.watches.length === watches.length &&
 			watches.every((w) =>
-				proposal.value.watches.some(
+				proposalV1.value.watches.some(
 					(candidate) =>
 						candidate.domain === w.domain &&
 						candidate.intervalMinutes === w.intervalMinutes &&
@@ -452,7 +610,7 @@ export function projectSetup(
 							topics.some(([domain, re]) => domain === w.domain && re.test(candidate.source))),
 				),
 			)
-				? proposal.value
+				? proposalV1.value
 				: undefined;
 		if (
 			lectureConsent &&
@@ -461,37 +619,82 @@ export function projectSetup(
 				prohibited.some((part) => /rsvp|reserve|register|book/iu.test(part)))
 		)
 			throw new RefusalSignal("invalid_grant");
+		const v2 = proposalV2._tag === "Some" ? validateSetupProposalV2(proposalV2.value) : undefined;
+		const effectiveRoles = v2
+			? [
+					...(v2.roles.some((r) => r.roleId === "manager" || r.roleId === "project-manager")
+						? []
+						: [
+								{
+									role: "manager" as const,
+									idSeed: "manager",
+									stage: "plan" as const,
+									readOnly: false,
+									ownedPaths: [] as string[],
+								},
+							]),
+					{
+						role: "ops" as const,
+						idSeed: "ops",
+						stage: "ops" as const,
+						readOnly: false,
+						ownedPaths: [] as string[],
+					},
+					...v2.roles.map((r) => ({
+						role: r.roleId,
+						idSeed: r.id,
+						stage: r.stage,
+						readOnly: r.readOnly ?? (r.roleId === "reviewer" || r.stage === "review"),
+						ownedPaths: r.ownedPaths ?? [],
+						model: r.model,
+						harness: r.harness,
+					})),
+				]
+			: (["manager", "ops", ...requestedIds] as const).map((role) => ({
+					role,
+					idSeed: role,
+					stage: (ROLE_STAGE_DEFAULT[role] ?? "build") as StageKind,
+					readOnly: role === "reviewer",
+					ownedPaths: [] as string[],
+				}));
+		const effectiveBaseBranch = v2?.baseBranch ?? baseBranch;
 		const preview = Schema.decodeUnknownSync(SetupCard)({
 			...(lectureConsent ? { lectureConsent } : {}),
 			...(clarifications.size ? { clarifications: [...clarifications] } : {}),
 			...(omittedAuthority.length ? { omittedAuthority } : {}),
+			...(effectiveBaseBranch ? { baseBranch: effectiveBaseBranch } : {}),
+			...(v2 ? { stages: v2.stages } : {}),
 			watches: validatedProposal
-				? validatedProposal.watches.map((candidate) =>
-						watches.find((w) => w.domain === candidate.domain),
-					)
+				? validatedProposal.watches.map((c) => watches.find((w) => w.domain === c.domain))
 				: watches,
 			id: key,
 			projectId: Schema.decodeUnknownSync(SetupCard.fields.projectId)(`proj_${id("project")}`),
-			name: validatedProposal?.name ?? setupName(text),
+			name: v2?.name ?? validatedProposal?.name ?? setupName(text),
 			accountId,
 			issuerScope: scope,
 			goal: text,
 			inspections: [
 				...new Set([
 					"mission_progress",
-					...requested.map((r) => r[2]),
+					...requestedIds.map((r) => ROLE_INSPECTION_MAP[r] ?? "review_evidence"),
 					...(watches.some((w) => w.domain === "backup_proof") ? ["backup_proof"] : []),
 				]),
 			],
 			host: seat.host,
 			profile,
-			roles: (["manager", "ops", ...requested.map(([role]) => role)] as const).map((role) => ({
-				role,
-				thread: `thr_${id(role)}`,
+			roles: effectiveRoles.map((entry) => ({
+				role: entry.role,
+				thread: `thr_${id(entry.idSeed)}`,
 				family:
-					role === "manager" || role === "ops"
-						? models[role]
-						: (models.specialist ?? models.manager),
+					("model" in entry && entry.model) ||
+					(entry.role === "manager" || entry.role === "ops"
+						? models[entry.role]
+						: (models.specialist ?? models.manager)),
+				stage: entry.stage,
+				...("harness" in entry && entry.harness ? { harness: entry.harness } : {}),
+				...(entry.ownedPaths.length > 0 ? { ownedPaths: entry.ownedPaths } : {}),
+				...(entry.readOnly ? { readOnly: true } : {}),
+				...(effectiveBaseBranch ? { baseBranch: effectiveBaseBranch } : {}),
 			})),
 			sweepMinutes: 5,
 			idleMinutes: 45,

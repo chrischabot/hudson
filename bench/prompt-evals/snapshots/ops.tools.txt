@@ -484,10 +484,7 @@ Run one direct-run step with stable effectKey.
           "type": "string"
         },
         "parent": {
-          "type": [
-            "string",
-            "null"
-          ]
+          "type": "string"
         },
         "branch": {
           "type": "string"

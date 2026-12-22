@@ -1,8 +1,10 @@
+import { MAX_ADAPTIVE_WAKE_INTERVAL_MS } from "@hudson/events/wake";
 import { canonicalJson, sha256Hex } from "@hudson/protocol/canonical";
 import { HostId, NonNegativeInt, PositiveInt, ThreadId } from "@hudson/protocol/ids";
 import type { SqliteSyncTx } from "@hudson/store/sqlite";
 import * as Schema from "effect/Schema";
 import { RefusalSignal } from "./refusals.ts";
+import { driveTargetWakeMachineSync, readWakeTargetStateSync } from "./wake-pace.ts";
 
 const Key = Schema.NonEmptyString.check(Schema.isMaxLength(128));
 const Family = Schema.Literals(["pro", "vision"]);
@@ -188,9 +190,11 @@ export function claimInvestigator(
 				pass,
 			);
 		}
+		const wakeState = readWakeTargetStateSync(tx, `investigator:${s.id}`, spec.intervalMs);
+		const stepMs = Math.max(spec.intervalMs, wakeState.currentIntervalMs);
 		tx.run(
 			"UPDATE investigator_schedules SET next_ms=? WHERE id=?",
-			s.next_ms + (Math.floor((now - s.next_ms) / spec.intervalMs) + 1) * spec.intervalMs,
+			s.next_ms + (Math.floor(Math.max(0, now - s.next_ms) / stepMs) + 1) * stepMs,
 			s.id,
 		);
 	}
@@ -219,8 +223,10 @@ export function settleInvestigator(
 		sources: string;
 		source_retries: string;
 		failed_cursor: number | null;
+		schedule: string;
+		maintenance: string;
 	}>(
-		"SELECT j.cursor,j.state,j.sources,j.source_retries,j.failed_cursor FROM investigator_passes j JOIN mission_placements p ON j.thread=p.thread_id JOIN executive_principals s ON s.thread_id=j.thread AND s.generation=j.generation WHERE j.id=? AND j.generation=? AND j.thread=? AND p.host_id=? AND p.epoch=? AND s.active=1 AND s.scope=? AND s.role='dream'",
+		"SELECT j.cursor,j.state,j.sources,j.source_retries,j.failed_cursor,j.schedule,j.maintenance FROM investigator_passes j JOIN mission_placements p ON j.thread=p.thread_id JOIN executive_principals s ON s.thread_id=j.thread AND s.generation=j.generation WHERE j.id=? AND j.generation=? AND j.thread=? AND p.host_id=? AND p.epoch=? AND s.active=1 AND s.scope=? AND s.role='dream'",
 		q.pass,
 		q.generation,
 		q.thread,
@@ -268,6 +274,35 @@ export function settleInvestigator(
 			next ? Math.max(now, next.due) : now,
 			q.pass,
 		);
+		if (!pending.length) {
+			const sched = tx.get<{ spec: string; next_ms: number }>(
+				"SELECT spec, next_ms FROM investigator_schedules WHERE id=?",
+				row.schedule,
+			);
+			if (sched) {
+				const spec = Schema.decodeUnknownSync(InvestigatorSchedule)(JSON.parse(sched.spec));
+				const wakeState = driveTargetWakeMachineSync(tx, {
+					targetId: `investigator:${row.schedule}`,
+					account: false,
+					baseIntervalMs: Math.min(86_400_000, spec.intervalMs),
+					maxIntervalMs:
+						spec.intervalMs > MAX_ADAPTIVE_WAKE_INTERVAL_MS
+							? Math.min(86_400_000, spec.intervalMs)
+							: MAX_ADAPTIVE_WAKE_INTERVAL_MS,
+					nowMs: now,
+					outcome: {
+						kind: "idle_tick",
+						acted: !q.completed || row.maintenance !== "[]",
+					},
+				});
+				const nextStepMs =
+					spec.intervalMs > 86_400_000
+						? spec.intervalMs
+						: Math.max(spec.intervalMs, wakeState.currentIntervalMs);
+				const nextDue = Math.max(sched.next_ms, now + nextStepMs);
+				tx.run("UPDATE investigator_schedules SET next_ms=? WHERE id=?", nextDue, row.schedule);
+			}
+		}
 	}
 	return { accepted: true };
 }

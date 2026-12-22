@@ -2,50 +2,8 @@ import * as Html from "@effect/ui/html/Html";
 import * as Mount from "@effect/ui/Mount";
 import * as UiSchema from "@effect/ui/UiSchema";
 import type * as View from "@effect/ui/View";
-import {
-	DEFAULT_UI_TABLE_PAGE_SIZE,
-	type HudsonUiActionName,
-	type HudsonUiElement,
-	type HudsonUiSpec,
-	hudsonUiActionSchemas,
-	isSafeStatePath,
-	MAX_UI_ACTION_CHAIN_LENGTH,
-	MAX_UI_RENDERED_NODES,
-	MAX_UI_REPEAT_ITEMS,
-	MAX_UI_SPEC_DEPTH,
-} from "@hudson/shared/ui-catalog";
-import {
-	Accordion,
-	Badge,
-	Banner,
-	Button,
-	Card,
-	Input,
-	Progress,
-	RadioGroup,
-	Select,
-	Separator,
-	Switch,
-	Table,
-	Tabs,
-	Textarea,
-	UiChart,
-	UiCheckGrid,
-	UiCodeBlock,
-	UiComparisonCard,
-	UiEmailPreview,
-	UiGauge,
-	UiGrid,
-	UiHeading,
-	UiKeyValueList,
-	UiMetric,
-	UiProvenanceFooter,
-	UiSplitBar,
-	UiStack,
-	UiStageTrack,
-	UiText,
-	UiTimeSpanBar,
-} from "@hudson/ui";
+import * as Catalog from "@hudson/shared/ui-catalog";
+import * as Ui from "@hudson/ui";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -65,24 +23,23 @@ import { ArtifactViewer } from "./viewers.ts";
 type Content<Msg> = View.Content<Msg, never>;
 
 interface UiSpecActionRequest {
-	readonly action: HudsonUiActionName;
+	readonly action: Catalog.HudsonUiActionName;
 	readonly params: Json;
 }
 
 function safeAction(request: UiSpecActionRequest): UiSpecActionRequest | undefined {
-	const schema = hudsonUiActionSchemas[request.action];
+	const schema = Catalog.hudsonUiActionSchemas[request.action];
 	if (schema === undefined) return undefined;
 	const decoded = Schema.decodeUnknownOption(schema as Schema.Codec<unknown>)(request.params);
 	if (Option.isNone(decoded)) return undefined;
 	if (request.action === "openUrl") {
 		try {
-			const protocol = new URL(String(request.params.url)).protocol;
-			if (protocol !== "https:" && protocol !== "http:") return undefined;
+			if (!/^https?:$/u.test(new URL(String(request.params.url)).protocol)) return undefined;
 		} catch {
 			return undefined;
 		}
 	}
-	if (request.action === "setState" && !isSafeStatePath(String(request.params.statePath)))
+	if (request.action === "setState" && !Catalog.isSafeStatePath(String(request.params.statePath)))
 		return undefined;
 	return request;
 }
@@ -94,38 +51,46 @@ const str = (value: unknown, fallback = ""): string =>
 			? String(value)
 			: fallback;
 const optStr = (value: unknown): string | undefined =>
-	value === undefined || value === null ? undefined : str(value) || undefined;
+	value == null ? undefined : str(value) || undefined;
 const num = (value: unknown, fallback: number): number =>
 	typeof value === "number" && Number.isFinite(value) ? value : fallback;
 const optNum = (value: unknown): number | undefined =>
 	typeof value === "number" && Number.isFinite(value) ? value : undefined;
 function pick<T extends string | number>(value: unknown, allowed: readonly T[]): T | undefined;
 function pick<T extends string | number>(value: unknown, allowed: readonly T[], fallback: T): T;
-function pick<T extends string | number>(
-	value: unknown,
-	allowed: readonly T[],
-	fallback?: T,
-): T | undefined {
+function pick<T extends string | number>(value: unknown, allowed: readonly T[], fallback?: T) {
 	return allowed.includes(value as T) ? (value as T) : fallback;
 }
 const records = (value: unknown): readonly Record<string, unknown>[] =>
 	Array.isArray(value) ? value.filter(isRecord) : [];
 const strings = (value: unknown): readonly string[] =>
 	Array.isArray(value) ? value.map((v) => str(v)).filter((v) => v.length > 0) : [];
-
 const SPACING = ["none", "xs", "sm", "md", "lg"] as const;
 const TONES = ["default", "muted", "brass", "baize", "destructive"] as const;
 
-function toCsv(columns: readonly { key: string; label: string }[], rows: readonly Json[]): string {
-	const cell = (value: unknown) => {
-		const text = value === undefined || value === null ? "" : String(value);
-		return /[",\n\r]/u.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
-	};
-	return [
-		columns.map((c) => cell(c.label)).join(","),
-		...rows.map((row) => columns.map((c) => cell(row[c.key])).join(",")),
+const csvCell = (v: unknown) => {
+	const t = v == null ? "" : String(v);
+	return /[",\n\r]/u.test(t) ? `"${t.replaceAll('"', '""')}"` : t;
+};
+const toCsv = (cols: readonly { key: string; label: string }[], rows: readonly Json[]) =>
+	[
+		cols.map((c) => csvCell(c.label)).join(","),
+		...rows.map((r) => cols.map((c) => csvCell(r[c.key])).join(",")),
 	].join("\n");
-}
+const tableCellValue = (v: unknown): string | number | boolean | null | undefined =>
+	typeof v === "string" || typeof v === "number" || typeof v === "boolean" || v == null
+		? v
+		: String(v);
+const sortTableRows = (rows: readonly Record<string, unknown>[], sort: Json | undefined) => {
+	if (!sort) return rows;
+	const k = str(sort.key);
+	return [...rows].sort((a, b) => {
+		const [ka, kb] = [a[k], b[k]];
+		const ord =
+			typeof ka === "number" && typeof kb === "number" ? ka - kb : str(ka).localeCompare(str(kb));
+		return sort.dir === "desc" ? -ord : ord;
+	});
+};
 
 const UiSpecMessage = UiSchema.TaggedEnum({
 	SetState: { path: Schema.String, value: Schema.Unknown },
@@ -140,27 +105,28 @@ export const UiSpecEvents = UiSchema.TaggedEnum({
 
 interface Renderer {
 	readonly h: Html.H<UiSpecMessage>;
-	readonly spec: HudsonUiSpec;
+	readonly spec: Catalog.HudsonUiSpec;
 	readonly ui: Json;
 	budget: number;
 	truncated: boolean;
 }
 
 function bindingsFor(
-	el: HudsonUiElement,
+	el: Catalog.HudsonUiElement,
 	event: string,
 	ctx: RenderContext,
 ): readonly UiSpecActionRequest[] {
 	const raw = el.on?.[event];
 	const list = raw === undefined ? [] : Array.isArray(raw) ? raw : [raw];
-	return list.slice(0, MAX_UI_ACTION_CHAIN_LENGTH).map((binding) => ({
+	return list.slice(0, Catalog.MAX_UI_ACTION_CHAIN_LENGTH).map((binding) => ({
 		action: binding.action,
 		params: resolveParams(binding.params, ctx),
 	}));
 }
 
 function bindTarget(props: Json, ctx: RenderContext, valueKey: string): string | undefined {
-	if (typeof props.bindPath === "string" && isSafeStatePath(props.bindPath)) return props.bindPath;
+	if (typeof props.bindPath === "string" && Catalog.isSafeStatePath(props.bindPath))
+		return props.bindPath;
 	const bound = props[valueKey];
 	if (isRecord(bound)) {
 		if (typeof bound.$bindState === "string") return bound.$bindState;
@@ -171,7 +137,7 @@ function bindTarget(props: Json, ctx: RenderContext, valueKey: string): string |
 }
 
 function controlUpdate(
-	el: HudsonUiElement,
+	el: Catalog.HudsonUiElement,
 	props: Json,
 	ctx: RenderContext,
 	valueKey: string,
@@ -188,7 +154,7 @@ function controlUpdate(
 	return UiSpecMessage.Run({ actions });
 }
 
-function children(r: Renderer, el: HudsonUiElement, ctx: RenderContext, depth: number) {
+function children(r: Renderer, el: Catalog.HudsonUiElement, ctx: RenderContext, depth: number) {
 	const keys = [...(el.children ?? []), ...(el.slots?.default ?? [])];
 	const render = (c: RenderContext) =>
 		keys.flatMap((key) => {
@@ -198,24 +164,16 @@ function children(r: Renderer, el: HudsonUiElement, ctx: RenderContext, depth: n
 	if (el.repeat === undefined) return render(ctx);
 	const items = readPointer(ctx.state, el.repeat.statePath);
 	if (!Array.isArray(items)) return [];
-	const out: Content<UiSpecMessage>[] = [];
-	items.slice(0, MAX_UI_REPEAT_ITEMS).forEach((item, index) => {
-		const itemCtx: RenderContext = {
-			state: ctx.state,
-			item,
-			index,
-			itemPath: `${el.repeat?.statePath}/${index}`,
-		};
+	return items.slice(0, Catalog.MAX_UI_REPEAT_ITEMS).map((item, index) => {
 		const id =
 			el.repeat?.key !== undefined && isRecord(item) ? str(item[el.repeat.key], "") : String(index);
-		out.push(
-			r.h.div
-				.key(`${id || index}`)
-				.attrs({ "data-slot": "ui-spec-repeat-item", "data-repeat-index": String(index) })
-				.children(render(itemCtx)),
-		);
+		return r.h.div
+			.key(`${id || index}`)
+			.attrs({ "data-slot": "ui-spec-repeat-item", "data-repeat-index": String(index) })
+			.children(
+				render({ state: ctx.state, item, index, itemPath: `${el.repeat?.statePath}/${index}` }),
+			);
 	});
-	return out;
 }
 
 function renderElement(
@@ -225,7 +183,7 @@ function renderElement(
 	depth: number,
 ): Content<UiSpecMessage> | null {
 	const el = r.spec.elements[key];
-	if (el === undefined || depth > MAX_UI_SPEC_DEPTH) return null;
+	if (el === undefined || depth > Catalog.MAX_UI_SPEC_DEPTH) return null;
 	if (r.budget <= 0) {
 		r.truncated = true;
 		return null;
@@ -233,8 +191,6 @@ function renderElement(
 	if (el.visible !== undefined && !conditionHolds(el.visible, ctx)) return null;
 	r.budget -= 1;
 	const props = (resolve(el.props ?? {}, ctx) as Json | undefined) ?? {};
-	const rawProps = el.props ?? {};
-	const body = renderComponent(r, key, el, props, rawProps, ctx, depth);
 	return r.h.div
 		.attrs({
 			"data-slot": "ui-spec-element",
@@ -242,13 +198,13 @@ function renderElement(
 			"data-element-id": key,
 			...(ctx.index !== undefined ? { "data-repeat-index": String(ctx.index) } : {}),
 		})
-		.children(body);
+		.children(renderComponent(r, key, el, props, el.props ?? {}, ctx, depth));
 }
 
 function renderComponent(
 	r: Renderer,
 	key: string,
-	el: HudsonUiElement,
+	el: Catalog.HudsonUiElement,
 	p: Json,
 	raw: Json,
 	ctx: RenderContext,
@@ -260,27 +216,45 @@ function renderComponent(
 	const setUi = (suffix: string, value: unknown) =>
 		UiSpecMessage.SetUi({ key: `${uiKey}:${suffix}`, value });
 	const bound = (valueKey: string) =>
-		(typeof p.bindPath === "string" && isSafeStatePath(p.bindPath)
+		(typeof p.bindPath === "string" && Catalog.isSafeStatePath(p.bindPath)
 			? readPointer(ctx.state, p.bindPath)
 			: undefined) ?? p[valueKey];
-	const field = (label: string, description: unknown, control: Content<UiSpecMessage>) =>
+	const field = (label: string, desc: unknown, control: Content<UiSpecMessage>) =>
 		h.label
 			.attr("data-slot", "ui-spec-field")
 			.children(
 				h.span.attr("data-slot", "ui-spec-field-label").children(label),
 				control,
-				optStr(description) !== undefined
-					? h.small.attr("data-slot", "ui-spec-field-description").children(str(description))
+				optStr(desc) !== undefined
+					? h.small.attr("data-slot", "ui-spec-field-description").children(str(desc))
 					: null,
 			);
 	const panel = (content: unknown, elementKey: unknown) =>
 		typeof elementKey === "string"
 			? (renderElement(r, elementKey, ctx, depth + 1) ?? h.div)
-			: UiText(h, { text: str(content) });
+			: Ui.UiText(h, { text: str(content) });
+	const ctl = (fieldKey: string) => (v: unknown) => controlUpdate(el, raw, ctx, fieldKey, v);
+	const pagerBtn = (children: string, disabled: boolean, next: number) =>
+		Ui.Button(h, {
+			variant: "ghost",
+			size: "sm",
+			disabled,
+			onPress: setUi("page", next),
+			children,
+		});
+	const optDesc = optStr(p.description) !== undefined ? h.small.children(str(p.description)) : null;
+	const copyPress = (text: string, label: string) =>
+		UiSpecMessage.Run({ actions: [{ action: "copyText", params: { text, label } }] });
+	const textProps = {
+		value: str(bound("value")),
+		placeholder: optStr(p.placeholder),
+		ariaLabel: str(p.label),
+		onUpdate: ctl("value"),
+	};
 
 	switch (el.type) {
 		case "Stack":
-			return UiStack(h, {
+			return Ui.UiStack(h, {
 				direction: pick(p.direction, ["vertical", "horizontal"] as const),
 				gap: pick(p.gap, SPACING),
 				align: pick(p.align, ["start", "center", "end", "stretch"] as const),
@@ -289,13 +263,13 @@ function renderComponent(
 				children: children(r, el, ctx, depth),
 			});
 		case "Grid":
-			return UiGrid(h, {
+			return Ui.UiGrid(h, {
 				columns: pick(p.columns, [1, 2, 3, 4] as const),
 				gap: pick(p.gap, SPACING),
 				children: children(r, el, ctx, depth),
 			});
 		case "Card":
-			return Card(h, {
+			return Ui.Card(h, {
 				title: optStr(p.title),
 				description: optStr(p.description),
 				surface: pick(p.surface, ["default", "salver"] as const),
@@ -303,20 +277,20 @@ function renderComponent(
 				children: children(r, el, ctx, depth),
 			});
 		case "Separator":
-			return Separator(h, {
+			return Ui.Separator(h, {
 				orientation: pick(p.orientation, ["horizontal", "vertical"] as const, "horizontal"),
 			});
 		case "Heading":
-			return UiHeading(h, { text: str(p.text), level: pick(p.level, [1, 2, 3] as const) });
+			return Ui.UiHeading(h, { text: str(p.text), level: pick(p.level, [1, 2, 3] as const) });
 		case "Text":
-			return UiText(h, {
+			return Ui.UiText(h, {
 				text: str(p.text),
 				tone: pick(p.tone, TONES),
 				size: pick(p.size, ["xs", "sm", "base"] as const),
 				mono: p.mono === true,
 			});
 		case "Metric":
-			return UiMetric(h, {
+			return Ui.UiMetric(h, {
 				label: str(p.label),
 				value: typeof p.value === "number" ? p.value : str(p.value),
 				delta: optStr(p.delta),
@@ -324,7 +298,7 @@ function renderComponent(
 				detail: optStr(p.detail),
 			});
 		case "Badge":
-			return Badge(h, {
+			return Ui.Badge(h, {
 				variant: pick(
 					p.variant,
 					["default", "secondary", "warning", "destructive", "outline"] as const,
@@ -333,7 +307,7 @@ function renderComponent(
 				children: str(p.label),
 			});
 		case "Alert":
-			return Banner(h, {
+			return Ui.Banner(h, {
 				title: str(p.title),
 				description: optStr(p.description),
 				tone: pick(
@@ -343,7 +317,7 @@ function renderComponent(
 				),
 			});
 		case "KeyValueList":
-			return UiKeyValueList(h, {
+			return Ui.UiKeyValueList(h, {
 				compact: p.compact === true,
 				items: records(p.items).map((item) => ({
 					label: str(item.label),
@@ -367,46 +341,28 @@ function renderComponent(
 			const query = str(ui("query")).trim().toLowerCase();
 			const sort = isRecord(ui("sort")) ? (ui("sort") as Json) : undefined;
 			const allRows = records(p.rows);
-			const filtered = query
-				? allRows.filter((row) =>
-						columns.some((c) => str(row[c.key]).toLowerCase().includes(query)),
-					)
-				: allRows;
-			const sorted =
-				sort !== undefined
-					? [...filtered].sort((a, b) => {
-							const ka = a[str(sort.key)];
-							const kb = b[str(sort.key)];
-							const order =
-								typeof ka === "number" && typeof kb === "number"
-									? ka - kb
-									: str(ka).localeCompare(str(kb));
-							return sort.dir === "desc" ? -order : order;
-						})
-					: filtered;
-			const pageSize = Math.max(5, Math.min(50, num(p.pageSize, DEFAULT_UI_TABLE_PAGE_SIZE)));
+			const sorted = sortTableRows(
+				query
+					? allRows.filter((row) =>
+							columns.some((c) => str(row[c.key]).toLowerCase().includes(query)),
+						)
+					: allRows,
+				sort,
+			);
+			const pageSize = Math.max(
+				5,
+				Math.min(50, num(p.pageSize, Catalog.DEFAULT_UI_TABLE_PAGE_SIZE)),
+			);
 			const pages = Math.max(1, Math.ceil(sorted.length / pageSize));
 			const page = Math.max(0, Math.min(pages - 1, num(ui("page"), 0)));
-			const visibleRows = sorted.slice(page * pageSize, (page + 1) * pageSize).map((row) => {
-				const out: Record<string, string | number | boolean | null | undefined> = {};
-				for (const c of columns) {
-					const v = row[c.key];
-					out[c.key] =
-						typeof v === "string" ||
-						typeof v === "number" ||
-						typeof v === "boolean" ||
-						v === null ||
-						v === undefined
-							? v
-							: String(v);
-				}
-				return out;
-			});
+			const visibleRows = sorted
+				.slice(page * pageSize, (page + 1) * pageSize)
+				.map((row) => Object.fromEntries(columns.map((c) => [c.key, tableCellValue(row[c.key])])));
 			return h.div.attr("data-slot", "ui-data-table").children(
 				p.searchable === true || p.sortable === true || p.copyCsv === true
 					? h.div.attr("data-slot", "ui-data-table-toolbar").children(
 							p.searchable === true
-								? Input(h, {
+								? Ui.Input(h, {
 										type: "search",
 										value: str(ui("query")),
 										ariaLabel: `Search ${str(p.caption, "table")}`,
@@ -415,9 +371,9 @@ function renderComponent(
 								: null,
 							p.sortable === true
 								? columns.map((c) => {
-										const active = sort !== undefined && sort.key === c.key;
+										const active = sort?.key === c.key;
 										const dir = active && sort?.dir === "asc" ? "desc" : "asc";
-										return Button(h, {
+										return Ui.Button(h, {
 											variant: active ? "secondary" : "ghost",
 											size: "sm",
 											onPress: setUi("sort", { key: c.key, dir }),
@@ -426,46 +382,24 @@ function renderComponent(
 									})
 								: null,
 							p.copyCsv === true
-								? Button(h, {
+								? Ui.Button(h, {
 										variant: "outline",
 										size: "sm",
 										icon: "copy",
-										onPress: UiSpecMessage.Run({
-											actions: [
-												{
-													action: "copyText",
-													params: {
-														text: toCsv(columns, sorted),
-														label: str(p.caption, "Table"),
-													},
-												},
-											],
-										}),
+										onPress: copyPress(toCsv(columns, sorted), str(p.caption, "Table")),
 										children: "Copy as CSV",
 									})
 								: null,
 						)
 					: null,
-				Table(h, { caption: optStr(p.caption), columns, rows: visibleRows }),
+				Ui.Table(h, { caption: optStr(p.caption), columns, rows: visibleRows }),
 				pages > 1
 					? h.nav
 							.attrs({ "data-slot": "ui-data-table-pager", "aria-label": "Table pages" })
 							.children(
-								Button(h, {
-									variant: "ghost",
-									size: "sm",
-									disabled: page === 0,
-									onPress: setUi("page", page - 1),
-									children: "Previous page",
-								}),
+								pagerBtn("Previous page", page === 0, page - 1),
 								h.span.children(`Page ${page + 1} of ${pages}`),
-								Button(h, {
-									variant: "ghost",
-									size: "sm",
-									disabled: page >= pages - 1,
-									onPress: setUi("page", page + 1),
-									children: "Next page",
-								}),
+								pagerBtn("Next page", page >= pages - 1, page + 1),
 							)
 					: null,
 			);
@@ -473,7 +407,7 @@ function renderComponent(
 		case "Tabs": {
 			const items = records(p.items);
 			const value = str(ui("tab"), str(p.defaultValue, str(items[0]?.value)));
-			return Tabs(h, {
+			return Ui.Tabs(h, {
 				key: uiKey,
 				value,
 				onChange: (next) => setUi("tab", next),
@@ -486,7 +420,7 @@ function renderComponent(
 		}
 		case "Accordion": {
 			const open = Array.isArray(ui("open")) ? strings(ui("open")) : [];
-			return Accordion(h, {
+			return Ui.Accordion(h, {
 				key: uiKey,
 				value: open,
 				multiple: p.multiple === true,
@@ -498,32 +432,26 @@ function renderComponent(
 				})),
 			});
 		}
-		case "Progress": {
-			const max = num(p.max, 100);
-			return h.div
-				.attr("data-slot", "ui-progress")
-				.children(
-					Progress(h, { label: str(p.label, "Progress"), value: num(p.value, 0), max }),
-					optStr(p.detail) !== undefined ? UiText(h, { text: str(p.detail), size: "sm" }) : null,
-				);
-		}
+		case "Progress":
+			return h.div.attr("data-slot", "ui-progress").children(
+				Ui.Progress(h, {
+					label: str(p.label, "Progress"),
+					value: num(p.value, 0),
+					max: num(p.max, 100),
+				}),
+				optStr(p.detail) !== undefined ? Ui.UiText(h, { text: str(p.detail), size: "sm" }) : null,
+			);
 		case "CodeBlock": {
 			const code = str(p.code);
-			return UiCodeBlock(h, {
+			return Ui.UiCodeBlock(h, {
 				code,
 				language: optStr(p.language),
 				title: optStr(p.title),
-				onCopy: code
-					? UiSpecMessage.Run({
-							actions: [
-								{ action: "copyText", params: { text: code, label: str(p.title, "Code") } },
-							],
-						})
-					: undefined,
+				onCopy: code ? copyPress(code, str(p.title, "Code")) : undefined,
 			});
 		}
 		case "Chart":
-			return UiChart(h, {
+			return Ui.UiChart(h, {
 				kind: pick(p.kind, ["bar", "line", "area"] as const, "bar"),
 				title: optStr(p.title),
 				unit: optStr(p.unit),
@@ -535,7 +463,7 @@ function renderComponent(
 				})),
 			});
 		case "Button":
-			return Button(h, {
+			return Ui.Button(h, {
 				variant: pick(
 					p.variant,
 					["default", "secondary", "outline", "ghost", "destructive"] as const,
@@ -550,29 +478,20 @@ function renderComponent(
 			return field(
 				str(p.label),
 				p.description,
-				Input(h, {
+				Ui.Input(h, {
+					...textProps,
 					type: pick(p.inputType, ["text", "number", "email", "url", "search", "date"] as const),
-					value: str(bound("value")),
-					placeholder: optStr(p.placeholder),
-					ariaLabel: str(p.label),
-					onUpdate: (value) => controlUpdate(el, raw, ctx, "value", value),
 				}),
 			);
 		case "Textarea":
 			return field(
 				str(p.label),
 				p.description,
-				Textarea(h, {
-					value: str(bound("value")),
-					rows: optNum(p.rows),
-					placeholder: optStr(p.placeholder),
-					ariaLabel: str(p.label),
-					onUpdate: (value) => controlUpdate(el, raw, ctx, "value", value),
-				}),
+				Ui.Textarea(h, { ...textProps, rows: optNum(p.rows) }),
 			);
 		case "Select":
 			return h.div.attr("data-slot", "ui-spec-select").children(
-				Select(h, {
+				Ui.Select(h, {
 					key: uiKey,
 					open: ui("open") === true,
 					value: optStr(bound("value")) ?? null,
@@ -582,18 +501,18 @@ function renderComponent(
 					onOpenChange: (open) => setUi("open", open),
 					onChange: (value) => controlUpdate(el, raw, ctx, "value", value ?? ""),
 				}),
-				optStr(p.description) !== undefined ? h.small.children(str(p.description)) : null,
+				optDesc,
 			);
 		case "Switch":
-			return Switch(h, {
+			return Ui.Switch(h, {
 				checked: bound("checked") === true,
 				label: str(p.label),
 				description: optStr(p.description),
-				onToggle: (checked) => controlUpdate(el, raw, ctx, "checked", checked),
+				onToggle: ctl("checked"),
 			});
 		case "RadioGroup":
 			return h.div.attr("data-slot", "ui-spec-radio").children(
-				RadioGroup(h, {
+				Ui.RadioGroup(h, {
 					key: uiKey,
 					label: str(p.label),
 					value: optStr(bound("value")) ?? null,
@@ -602,12 +521,12 @@ function renderComponent(
 						label: str(o.label),
 						description: optStr(o.description),
 					})),
-					onChange: (value) => controlUpdate(el, raw, ctx, "value", value),
+					onChange: ctl("value"),
 				}),
-				optStr(p.description) !== undefined ? h.small.children(str(p.description)) : null,
+				optDesc,
 			);
 		case "StageTrack":
-			return UiStageTrack(h, {
+			return Ui.UiStageTrack(h, {
 				compact: p.compact === true,
 				stages: records(p.stages).map((s) => ({
 					label: str(s.label),
@@ -616,7 +535,7 @@ function renderComponent(
 				})),
 			});
 		case "TimeSpanBar":
-			return UiTimeSpanBar(h, {
+			return Ui.UiTimeSpanBar(h, {
 				startLabel: str(p.startLabel),
 				endLabel: str(p.endLabel),
 				blocks: records(p.blocks).map((b) => ({
@@ -627,7 +546,7 @@ function renderComponent(
 				})),
 			});
 		case "EmailPreview":
-			return UiEmailPreview(h, {
+			return Ui.UiEmailPreview(h, {
 				from: str(p.from),
 				to: strings(p.to),
 				cc: Array.isArray(p.cc) ? strings(p.cc) : undefined,
@@ -637,7 +556,7 @@ function renderComponent(
 				timestamp: optStr(p.timestamp),
 			});
 		case "SplitBar":
-			return UiSplitBar(h, {
+			return Ui.UiSplitBar(h, {
 				caption: optStr(p.caption),
 				segments: records(p.segments).map((s) => ({
 					label: str(s.label),
@@ -647,7 +566,7 @@ function renderComponent(
 				})),
 			});
 		case "Gauge":
-			return UiGauge(h, {
+			return Ui.UiGauge(h, {
 				label: optStr(p.label),
 				value: num(p.value, 0),
 				min: optNum(p.min),
@@ -659,7 +578,7 @@ function renderComponent(
 				tone: pick(p.tone, ["default", "brass", "baize", "destructive"] as const),
 			});
 		case "CheckGrid":
-			return UiCheckGrid(h, {
+			return Ui.UiCheckGrid(h, {
 				columns: optNum(p.columns),
 				headers: Array.isArray(p.headers) ? p.headers.map((x) => str(x)) : undefined,
 				caption: optStr(p.caption),
@@ -669,7 +588,7 @@ function renderComponent(
 				})),
 			});
 		case "ComparisonCard":
-			return UiComparisonCard(h, {
+			return Ui.UiComparisonCard(h, {
 				footnote: optStr(p.footnote),
 				options: records(p.options).map((o) => ({
 					label: str(o.label),
@@ -682,7 +601,7 @@ function renderComponent(
 				})),
 			});
 		case "ProvenanceFooter":
-			return UiProvenanceFooter(h, {
+			return Ui.UiProvenanceFooter(h, {
 				source: str(p.source),
 				checkedAt: optStr(p.checkedAt),
 				note: optStr(p.note),
@@ -701,7 +620,7 @@ export const HudsonUiSpecView = Html.component({
 	events: UiSpecEvents,
 }).make({
 	init: ({ props }) => ({
-		state: { ...((props.spec as HudsonUiSpec).state ?? {}) },
+		state: { ...((props.spec as Catalog.HudsonUiSpec).state ?? {}) },
 		ui: {},
 	}),
 	update: {
@@ -723,16 +642,16 @@ export const HudsonUiSpecView = Html.component({
 		},
 	},
 	view: (h, model) => {
-		const spec = h.props.spec as HudsonUiSpec;
-		const renderer: Renderer = {
+		const spec = h.props.spec as Catalog.HudsonUiSpec;
+		const r: Renderer = {
 			h,
 			spec,
 			ui: model.ui,
-			budget: MAX_UI_RENDERED_NODES,
+			budget: Catalog.MAX_UI_RENDERED_NODES,
 			truncated: false,
 		};
 		const root = renderElement(
-			renderer,
+			r,
 			spec.root,
 			{ state: model.state, item: undefined, index: undefined, itemPath: undefined },
 			0,
@@ -745,7 +664,7 @@ export const HudsonUiSpecView = Html.component({
 			})
 			.children(
 				root,
-				renderer.truncated
+				r.truncated
 					? h.p
 							.attrs({ "data-slot": "ui-spec-truncated", role: "status" })
 							.children("This view was shortened to stay within its rendering budget.")
@@ -754,21 +673,47 @@ export const HudsonUiSpecView = Html.component({
 	},
 });
 
-const UiSpecFetchMount = Mount.make(
-	"HudsonUiSpecFetch",
-	{ args: { source: Schema.String, hash: Schema.String } },
+function refShell<Msg, S>(
+	h: Html.H<Msg>,
+	slot: string,
+	attr: string,
+	hash: string,
+	mount: Mount.Issued<Msg, never, HTMLElement, S>,
+	m: { readonly loaded: boolean; readonly error: string },
+	what: string,
+	ready: Content<Msg>,
+): Content<Msg> {
+	return h.div
+		.attrs({ "data-slot": slot, [attr]: hash })
+		.onMount(mount)
+		.children(
+			!m.loaded
+				? h.p.attr("role", "status").children(`Loading ${what}…`)
+				: m.error
+					? h.p.attr("role", "alert").children(`This ${what} could not be loaded: ${m.error}`)
+					: ready,
+		);
+}
+
+const RefFetchMount = Mount.make(
+	"HudsonRefFetch",
+	{ args: { kind: Schema.Literals(["spec", "html"]), source: Schema.String, hash: Schema.String } },
 	(_node: HTMLElement, args) =>
-		Effect.tryPromise(async (signal) => {
-			const raw = await loadBody(args.source, args.hash, signal);
-			const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
-			const spec = decodeHudsonUiSpec(parsed);
+		Effect.tryPromise(async (sig) => {
+			const raw = await loadBody(args.source, args.hash, sig);
+			if (args.kind === "html") {
+				if (typeof raw !== "string") throw new Error("The stored page is not HTML text.");
+				return { spec: undefined as unknown, html: raw, error: "" };
+			}
+			const spec = decodeHudsonUiSpec(typeof raw === "string" ? JSON.parse(raw) : raw);
 			if (typeof spec === "string") throw new Error(spec);
-			return { spec: spec as unknown, error: "" };
+			return { spec: spec as unknown, html: "", error: "" };
 		}).pipe(
-			Effect.catch((error) =>
+			Effect.catch((e) =>
 				Effect.succeed({
 					spec: undefined as unknown,
-					error: error instanceof Error ? error.message : String(error),
+					html: "",
+					error: e instanceof Error ? e.message : String(e),
 				}),
 			),
 		),
@@ -792,42 +737,23 @@ export const HudsonUiSpecRefView = Html.component({
 		Forward: ($, payload) => $.emit(UiSpecEvents.Action(payload)),
 	},
 	view: (h, model) =>
-		h.div
-			.attrs({ "data-slot": "ui-spec-ref", "data-spec-ref": h.props.hash })
-			.onMount(
-				UiSpecFetchMount({ source: h.props.source, hash: h.props.hash }).pipe(
-					Mount.map((result) => UiSpecRefMessage.Loaded(result)),
-				),
-			)
-			.children(
-				!model.loaded
-					? h.p.attr("role", "status").children("Loading view…")
-					: model.error
-						? h.p.attr("role", "alert").children(`This view could not be loaded: ${model.error}`)
-						: HudsonUiSpecView(h, {
-								key: `ui-spec:${h.props.callId}`,
-								props: { callId: h.props.callId, spec: model.spec },
-								onEmit: {
-									Action: ({ action, params }) => UiSpecRefMessage.Forward({ action, params }),
-								},
-							}),
+		refShell(
+			h,
+			"ui-spec-ref",
+			"data-spec-ref",
+			h.props.hash,
+			RefFetchMount({ kind: "spec", source: h.props.source, hash: h.props.hash }).pipe(
+				Mount.map((r) => UiSpecRefMessage.Loaded({ spec: r.spec, error: r.error })),
 			),
-});
-
-const HtmlBodyMount = Mount.make(
-	"HudsonHtmlBodyFetch",
-	{ args: { source: Schema.String, hash: Schema.String } },
-	(_node: HTMLElement, args) =>
-		Effect.tryPromise(async (signal) => {
-			const raw = await loadBody(args.source, args.hash, signal);
-			if (typeof raw !== "string") throw new Error("The stored page is not HTML text.");
-			return { html: raw, error: "" };
-		}).pipe(
-			Effect.catch((error) =>
-				Effect.succeed({ html: "", error: error instanceof Error ? error.message : String(error) }),
-			),
+			model,
+			"view",
+			HudsonUiSpecView(h, {
+				key: `ui-spec:${h.props.callId}`,
+				props: { callId: h.props.callId, spec: model.spec },
+				onEmit: { Action: UiSpecRefMessage.Forward },
+			}),
 		),
-);
+});
 
 const HtmlRefMessage = UiSchema.TaggedEnum({
 	Loaded: { html: Schema.String, error: Schema.String },
@@ -849,25 +775,95 @@ export const HudsonHtmlRefView = Html.component({
 	init: () => ({ html: "", error: "", loaded: false }),
 	update: { Loaded: ($, { html, error }) => $.evolve({ html, error, loaded: true }) },
 	view: (h, model) =>
-		h.div
-			.attrs({ "data-slot": "html-ref", "data-html-ref": h.props.hash })
-			.onMount(
-				HtmlBodyMount({ source: h.props.source, hash: h.props.hash }).pipe(
-					Mount.map((result) => HtmlRefMessage.Loaded(result)),
-				),
-			)
-			.children(
-				!model.loaded
-					? h.p.attr("role", "status").children("Loading page…")
-					: model.error
-						? h.p.attr("role", "alert").children(`This page could not be loaded: ${model.error}`)
-						: ArtifactViewer(h, {
-								viewerId: h.props.viewerId,
-								title: h.props.title,
-								revision: 1,
-								html: model.html,
-								theme: h.props.theme,
-								height: h.props.height,
-							}),
+		refShell(
+			h,
+			"html-ref",
+			"data-html-ref",
+			h.props.hash,
+			RefFetchMount({ kind: "html", source: h.props.source, hash: h.props.hash }).pipe(
+				Mount.map((r) => HtmlRefMessage.Loaded({ html: r.html, error: r.error })),
 			),
+			model,
+			"page",
+			ArtifactViewer(h, { ...h.props, revision: 1, html: model.html }),
+		),
+});
+
+const TeamProposalMessage = UiSchema.TaggedEnum({
+	Draft: { draft: Catalog.TeamProposalCardPropsSchema },
+	Custom: { customRoleDraft: Schema.String },
+	AddRole: { raw: Schema.String },
+	Pick: { roleId: Schema.String },
+	Launch: {},
+});
+
+const TeamProposalCardEvents = UiSchema.TaggedEnum({
+	PickAgent: { proposalId: Schema.String, roleId: Schema.String, anchor: Schema.String },
+	Launch: { proposal: Catalog.TeamProposalCardPropsSchema },
+});
+
+export const HudsonTeamProposalCardView = Html.component({
+	name: "HudsonTeamProposalCardView",
+	props: Schema.Struct({ proposal: Catalog.TeamProposalCardPropsSchema }),
+	model: Schema.Struct({
+		draft: Catalog.TeamProposalCardPropsSchema,
+		customRoleDraft: Schema.String,
+	}),
+	message: TeamProposalMessage,
+	events: TeamProposalCardEvents,
+}).make({
+	init: ({ props }) => ({ draft: props.proposal, customRoleDraft: "" }),
+	update: {
+		Draft: ($, { draft }) => $.evolve({ draft }),
+		Custom: ($, { customRoleDraft }) => $.evolve({ customRoleDraft }),
+		AddRole: ($, { raw }) => {
+			const next = Catalog.buildCustomProposalRole(raw, $.model.draft.roles.length + 1);
+			return next
+				? $.evolve({
+						customRoleDraft: "",
+						draft: {
+							...$.model.draft,
+							autoCaptain: $.model.draft.autoCaptain || $.model.draft.roles.length >= 3,
+							roles: [...$.model.draft.roles, next],
+						},
+					})
+				: $;
+		},
+		Pick: ($, { roleId }) =>
+			$.emit(
+				TeamProposalCardEvents.PickAgent({
+					proposalId: $.model.draft.proposalId,
+					roleId,
+					anchor: `proposal-role-${roleId}`,
+				}),
+			),
+		Launch: ($) =>
+			$.evolve({ draft: { ...$.model.draft, launched: true } }).emit(
+				TeamProposalCardEvents.Launch({ proposal: $.model.draft }),
+			),
+	},
+	view: (h, { draft, customRoleDraft }) => {
+		const send = (d: Catalog.TeamProposalCardProps) => TeamProposalMessage.Draft({ draft: d });
+		return Ui.UiTeamProposalCard(h, {
+			proposal: draft,
+			customRoleDraft,
+			onChangeName: (v) => send({ ...draft, name: v.trim() || draft.name }),
+			onChangeBaseBranch: (v) =>
+				send(
+					v.trim() ? { ...draft, baseBranch: v.trim() } : (({ baseBranch: _, ...r }) => r)(draft),
+				),
+			onChangeRoleStage: (id, stage) =>
+				send({ ...draft, roles: draft.roles.map((r) => (r.id === id ? { ...r, stage } : r)) }),
+			onPickRoleAgent: (roleId) => TeamProposalMessage.Pick({ roleId }),
+			onRemoveRole: (id) =>
+				send(
+					draft.roles.length <= 1
+						? draft
+						: { ...draft, roles: draft.roles.filter((r) => r.id !== id) },
+				),
+			onCustomRoleDraft: (customRoleDraft) => TeamProposalMessage.Custom({ customRoleDraft }),
+			onAddCustomRole: (raw) => TeamProposalMessage.AddRole({ raw }),
+			onLaunch: TeamProposalMessage.Launch(),
+		});
+	},
 });

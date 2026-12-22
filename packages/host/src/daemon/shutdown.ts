@@ -1,4 +1,5 @@
-import { unlinkSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, readFileSync, unlinkSync } from "node:fs";
+import { openPrivateFileSync, readProcessIdentitySync } from "@hudson/store/fs";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import type { RunAdmissionService } from "../admission.ts";
@@ -82,13 +83,43 @@ export const makeDaemonShutdown =
 			yield* listeners.closeAll();
 			let unlinkError: unknown;
 			try {
-				unlinkSync(layout.daemonJson);
+				const fd = openPrivateFileSync(layout.daemonJson, constants.O_RDONLY, layout.home);
+				let shouldUnlink = false;
+				let pinnedDev = 0n;
+				let pinnedIno = 0n;
+				try {
+					const st = fstatSync(fd, { bigint: true });
+					pinnedDev = st.dev;
+					pinnedIno = st.ino;
+					const parsed = JSON.parse(readFileSync(fd, "utf8")) as {
+						readonly pid?: unknown;
+						readonly bootId?: unknown;
+						readonly processStart?: unknown;
+					};
+					const selfId = readProcessIdentitySync(process.pid);
+					shouldUnlink =
+						parsed.pid === process.pid &&
+						(parsed.bootId === undefined || parsed.bootId === selfId.bootId) &&
+						(parsed.processStart === undefined || parsed.processStart === selfId.processStart);
+				} finally {
+					closeSync(fd);
+				}
+				if (shouldUnlink) {
+					const liveStat = lstatSync(layout.daemonJson, { bigint: true, throwIfNoEntry: false });
+					if (liveStat && liveStat.dev === pinnedDev && liveStat.ino === pinnedIno) {
+						unlinkSync(layout.daemonJson);
+					}
+				}
 			} catch (err) {
-				const code = (err as { readonly code?: string } | null)?.code;
+				const code =
+					err && typeof err === "object" && "cause" in err
+						? (err.cause as { readonly code?: string } | null)?.code
+						: (err as { readonly code?: string } | null)?.code;
 				if (code !== "ENOENT") {
 					unlinkError = err;
 				}
 			}
+			store.connection.abortActiveOperations();
 			yield* store.close;
 			if (unlinkError !== undefined) {
 				return yield* Effect.fail(

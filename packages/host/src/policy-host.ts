@@ -1,6 +1,6 @@
-import { mkdir } from "node:fs/promises";
+import { mkdir, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { applyAccessChange } from "@hudson/policy/access";
 import {
 	collectStoppedEffects,
@@ -27,17 +27,19 @@ import type {
 } from "@hudson/policy/types";
 import { getAuthoredRole } from "@hudson/project/roles";
 import { canonicalJson } from "@hudson/protocol/canonical";
+import { ThreadId } from "@hudson/protocol/ids";
 import type { AuditDraft, AuditGuardAnswer } from "@hudson/telemetry/audit";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import type { RunAdmissionService } from "./admission.ts";
 import { asRecord, mapStoreErr } from "./call-support.ts";
 import { HostCallError } from "./errors.ts";
 import type { HostIdentityRecord } from "./identity.ts";
-import type { HostLayout } from "./layout.ts";
+import { type HostLayout, helperSocketPath } from "./layout.ts";
 import {
 	ACCESS_KEY,
 	type AccessScope,
@@ -56,6 +58,7 @@ import { hostStillHalted } from "./ssp/account-halt.ts";
 import type { HostStoreWorkerService } from "./store.ts";
 import type { HostTelemetry } from "./telemetry.ts";
 
+export { StandingMemoryCache } from "@hudson/project/memory";
 export type { AccessScope } from "./policy-access.ts";
 
 interface HostPolicyDeps {
@@ -146,36 +149,80 @@ export const makeHostPolicy = (deps: HostPolicyDeps) =>
 			Effect.map((value): StoredAccess => ({ ...EMPTY_ACCESS, ...asRecord(value) })),
 		);
 
-		const directories = (facts: ThreadFacts) => {
-			const workspace = join(facts.directory_path, "workspace");
-			const temporary = join(facts.directory_path, "tmp");
-			return { workspace, temporary };
-		};
-
 		const compileProfile = (facts: ThreadFacts, contract: AccessContract) =>
-			Effect.tryPromise({
-				try: async (signal): Promise<CompiledProfile | null> => {
-					const { workspace, temporary } = directories(facts);
-					await mkdir(workspace, { recursive: true, mode: 0o700 });
-					await mkdir(temporary, { recursive: true, mode: 0o700 });
-					const home = homedir();
-					return compileAccessContractProfile(
-						contract,
-						{
-							workspace,
-							temporary,
-							caches: [],
-							credentialPaths: PROTECTED_HOME_RELATIVE_PATHS.map((path) => join(home, path)),
-							protectedWritePaths: defaultProtectedRoots(home, [workspace]),
-						},
-						signal,
+			Effect.gen(function* () {
+				const revisions = yield* store
+					.read((tx) =>
+						tx.all<{ readonly config_json: string }>(
+							"SELECT config_json FROM capability_records WHERE type = 'skill' AND enabled = 1",
+						),
+					)
+					.pipe(
+						Effect.map((rows) => {
+							const out: string[] = [];
+							for (const row of rows) {
+								try {
+									const p = asRecord(JSON.parse(row.config_json));
+									const c = p.revision ?? p.rev ?? p.sha256 ?? p.pinnedRevision;
+									if (typeof c === "string" && /^[0-9a-f]{64}$/u.test(c)) out.push(c);
+								} catch {}
+							}
+							return [...new Set(out)].sort();
+						}),
+						Effect.orElseSucceed((): readonly string[] => []),
 					);
-				},
-				catch: (error) =>
-					new HostCallError({
-						code: "unavailable",
-						message: error instanceof Error ? error.message : String(error),
-					}),
+				return yield* Effect.tryPromise({
+					try: async (signal): Promise<CompiledProfile | null> => {
+						const workspace = join(facts.directory_path, "workspace");
+						const temporary = join(facts.directory_path, "tmp");
+						await Promise.all(
+							[workspace, temporary, layout.skillsDir].map((d) =>
+								mkdir(d, { recursive: true, mode: 0o700 }),
+							),
+						);
+						const home = homedir();
+						const [actualCanon, expectedCanon] = await Promise.all(
+							[facts.directory_path, join(layout.threadsDir, facts.thread_id)].map((d) =>
+								realpath(resolve(d)).catch(() => resolve(d)),
+							),
+						);
+						const pick = (keys: string) =>
+							keys.split(",").map((k) => layout[k as keyof HostLayout]);
+						const writeClosed =
+							Schema.is(ThreadId)(facts.thread_id) && actualCanon === expectedCanon
+								? {
+										channelHomes: [layout.home],
+										activeHome: layout.home,
+										threadId: facts.thread_id,
+										servicePaths: pick(
+											"hostDb,daemonLock,daemonJson,blobsDir,quarantineDir,trashDir,movesDir,configDir,releasesDir,serviceJson,identityJson,logsDir,skillsDir,exportsDir",
+										),
+										socketDirectories: [
+											...pick("daemonSock,ownerSock,runnerSock,brokerSock"),
+											helperSocketPath(layout.runnerSock, facts.thread_id),
+										],
+									}
+								: undefined;
+						return compileAccessContractProfile(
+							contract,
+							{
+								workspace,
+								temporary,
+								caches: [],
+								credentialPaths: PROTECTED_HOME_RELATIVE_PATHS.map((path) => join(home, path)),
+								protectedWritePaths: defaultProtectedRoots(home, [workspace]),
+								...(writeClosed ? { writeClosed } : {}),
+								skills: { directory: layout.skillsDir, revisions },
+							},
+							signal,
+						);
+					},
+					catch: (error) =>
+						new HostCallError({
+							code: "unavailable",
+							message: error instanceof Error ? error.message : String(error),
+						}),
+				});
 			});
 
 		const snapshotFor = (thread: string, run?: RunBinding) =>

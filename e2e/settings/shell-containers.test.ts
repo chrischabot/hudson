@@ -83,7 +83,7 @@ test(
 		const start = await page.evaluate(() => location.pathname);
 
 		await page.getByRole("button", { name: "Open directory" }).click();
-		const recent = page.getByRole("list", { name: "Recent" }).getByRole("button").first();
+		const recent = page.getByRole("list", { name: "Threads" }).getByRole("button").first();
 		const spoken = (await recent.getAttribute("aria-label")) ?? "";
 		expect(spoken).toStartWith("Settings scene, ");
 		expect(spoken).not.toContain(daemon.hostId);

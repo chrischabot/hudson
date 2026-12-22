@@ -1,35 +1,6 @@
-declare const HUDSON_VERSION: string | undefined;
-declare const HUDSON_COMMIT: string | undefined;
-declare const HUDSON_BUILD_TIME: string | undefined;
-declare const HUDSON_LIBC: string | undefined;
+import { CLI_EXIT_CODES, HUDSON_CLI_PROTOCOL_SUMMARY, resolveCliVersion } from "./version.ts";
 
-const HUDSON_CLI_VERSION = "0.1.0";
-
-export const HUDSON_CLI_PROTOCOL_SUMMARY = Object.freeze({
-	sspMajor: 1,
-	sspMinor: 2,
-	sspMinMinor: 0,
-	rpVersion: "1.0",
-	bpVersion: "1.0",
-	hubSubprotocol: "hudson.hub.v1",
-});
-
-export const CLI_EXIT_CODES = Object.freeze({
-	clean: 0,
-	failed: 1,
-	usage: 64,
-	releaseInvalid: 65,
-	serviceUnavailable: 69,
-	storageFailure: 70,
-	threadLocked: 73,
-	cannotWrite: 74,
-	temporaryFailure: 75,
-	handshakeRefused: 76,
-	incompatible: 78,
-	executableUnusable: 126,
-	commandNotFound: 127,
-	sigint: 130,
-});
+export { CLI_EXIT_CODES, HUDSON_CLI_PROTOCOL_SUMMARY, resolveCliVersion };
 
 export const BASELINE_CLI_ROOT_VERBS = [
 	"init",
@@ -385,6 +356,7 @@ type ParsedCliCommand =
 	| { readonly kind: "version"; readonly json: boolean }
 	| { readonly kind: "help" }
 	| { readonly kind: "tui"; readonly args: readonly string[] }
+	| { readonly kind: "onboard"; readonly args: readonly string[] }
 	| {
 			readonly kind: "verb";
 			readonly command: BaselineCliRootVerb;
@@ -435,6 +407,9 @@ export function parseCommand(argv: readonly string[]): ParsedCliCommand {
 	if (first === "tui") {
 		return { kind: "tui", args: rest };
 	}
+	if (first === "onboard") {
+		return { kind: "onboard", args: rest };
+	}
 	if (isBaselineCliRootVerb(first)) {
 		return { kind: "verb", command: first, args: rest };
 	}
@@ -450,73 +425,6 @@ export function parseCommand(argv: readonly string[]): ParsedCliCommand {
 		exitCode: 64,
 		reason: `Unknown command: ${first}`,
 	};
-}
-
-export function resolveCliVersion(): string {
-	return typeof HUDSON_VERSION === "string" && HUDSON_VERSION.length > 0
-		? HUDSON_VERSION
-		: HUDSON_CLI_VERSION;
-}
-
-interface CliVersionPayload {
-	readonly version: string;
-	readonly commit: string;
-	readonly rp: string;
-	readonly bp: string;
-	readonly hubSubprotocol: string;
-	readonly ssp: {
-		readonly major: number;
-		readonly min: number;
-		readonly max: number;
-	};
-	readonly bun: string;
-	readonly revision: string;
-	readonly platform: NodeJS.Platform;
-	readonly arch: string;
-	readonly libc: string;
-	readonly buildTime: string | null;
-	readonly nodeEnv: string;
-}
-
-function buildVersionPayload(version = resolveCliVersion()): CliVersionPayload {
-	const bunRuntime = (
-		globalThis as { readonly Bun?: { readonly version?: string; readonly revision?: string } }
-	).Bun;
-	return {
-		version,
-		commit: typeof HUDSON_COMMIT === "string" ? HUDSON_COMMIT : "development",
-		rp: HUDSON_CLI_PROTOCOL_SUMMARY.rpVersion,
-		bp: HUDSON_CLI_PROTOCOL_SUMMARY.bpVersion,
-		hubSubprotocol: HUDSON_CLI_PROTOCOL_SUMMARY.hubSubprotocol,
-		ssp: {
-			major: HUDSON_CLI_PROTOCOL_SUMMARY.sspMajor,
-			min: HUDSON_CLI_PROTOCOL_SUMMARY.sspMinMinor,
-			max: HUDSON_CLI_PROTOCOL_SUMMARY.sspMinor,
-		},
-		bun: bunRuntime?.version ?? "unknown",
-		revision: bunRuntime?.revision ?? "unknown",
-		platform: process.platform,
-		arch: process.arch,
-		libc:
-			typeof HUDSON_LIBC === "string"
-				? HUDSON_LIBC
-				: process.platform === "darwin"
-					? "libSystem"
-					: "unknown",
-		buildTime: typeof HUDSON_BUILD_TIME === "string" ? HUDSON_BUILD_TIME : null,
-		nodeEnv: process.env.NODE_ENV ?? "development",
-	};
-}
-
-export function formatVersionText(version: string, json: boolean): string {
-	const info = buildVersionPayload(version);
-	if (json) {
-		return JSON.stringify(info);
-	}
-	return [
-		`Hudson ${info.version} (${info.commit}), RP/${info.rp}, SSP/${info.ssp.major} minors ${info.ssp.min}-${info.ssp.max}`,
-		`Bun ${info.bun}+${info.revision}, ${info.platform} ${info.arch} ${info.libc}, ${info.nodeEnv}, built ${info.buildTime ?? "from source"}`,
-	].join("\n");
 }
 
 export function formatHelpText(): string {

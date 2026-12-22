@@ -112,6 +112,8 @@ export interface InboxViewData {
 	readonly board: BoardView | null;
 	readonly document: DocumentView | null;
 	readonly detail: InboxDetail | null;
+	readonly masterDetail?: boolean;
+	readonly cachedDetails?: Readonly<Record<string, InboxDetail>> | undefined;
 	readonly beside: string | null;
 	readonly handed: { readonly itemId: string; readonly text: string } | null;
 	readonly celebrate: boolean;
@@ -189,6 +191,7 @@ export const InboxEvent = Schema.Struct({
 		"read-update",
 		"unmute",
 		"completed",
+		"toggle-master-detail",
 		"review-changes",
 		"try",
 		"try-time",

@@ -371,6 +371,7 @@ export type RecapEntry = typeof RecapEntry.Type;
 export const inboxContracts = {
 	"inbox.list": {
 		mutation: false,
+		replay: "safe",
 		params: args({
 			tab: Schema.optionalKey(InboxTab),
 			order: Schema.optionalKey(InboxOrder),
@@ -397,6 +398,7 @@ export const inboxContracts = {
 	},
 	"inbox.updates": {
 		mutation: false,
+		replay: "safe",
 		params: args({
 			itemId: Schema.optionalKey(ItemId),
 			unseen: Schema.optionalKey(Schema.Boolean),
@@ -413,6 +415,7 @@ export const inboxContracts = {
 	},
 	"inbox.get": {
 		mutation: false,
+		replay: "safe",
 		params: args({ itemId: ItemId, knownRevision: Schema.optionalKey(NonNegInt) }),
 		result: stored({
 			state: Schema.Literals(["current", "unavailable"]),
@@ -436,6 +439,7 @@ export const inboxContracts = {
 	},
 	"inbox.draft": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			itemId: ItemId,
 			text: Schema.String.check(Schema.isMaxLength(32_000)),
@@ -445,6 +449,7 @@ export const inboxContracts = {
 	},
 	"inbox.mark": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			itemId: ItemId,
 			revision: NonNegInt,
@@ -460,6 +465,7 @@ export const inboxContracts = {
 	},
 	"inbox.watch": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			action: Schema.Literals(["create", "edit", "end"]),
 			watchId: Schema.optionalKey(ItemId),
@@ -472,11 +478,13 @@ export const inboxContracts = {
 	},
 	"inbox.watches": {
 		mutation: false,
+		replay: "safe",
 		params: args({}),
 		result: stored({ watches: Schema.Array(InboxWatch) }),
 	},
 	"inbox.receipt": {
 		mutation: false,
+		replay: "safe",
 		params: args({ itemId: ItemId, requestId: Schema.optionalKey(RequestId) }),
 		result: stored({
 			state: Schema.Literals([
@@ -497,11 +505,13 @@ export const inboxContracts = {
 	},
 	"inbox.preferences.get": {
 		mutation: false,
+		replay: "safe",
 		params: args({ scope: Schema.optionalKey(PreferenceScope) }),
 		result: InboxPreferences,
 	},
 	"inbox.preferences.set": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			scope: PreferenceScope,
 			action: Schema.Literals([
@@ -524,16 +534,19 @@ export const inboxContracts = {
 	},
 	"inbox.place": {
 		mutation: false,
+		replay: "safe",
 		params: args({ scope: Scope, placeId: ItemId }),
 		result: stored({ place: Schema.NullOr(Place), draft: Schema.NullOr(InboxDraft) }),
 	},
 	"inbox.read": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ scope: Schema.optionalKey(Scope), through: NonNegInt }),
 		result: stored({ through: NonNegInt }),
 	},
 	"inbox.recap": {
 		mutation: false,
+		replay: "safe",
 		params: args({
 			scope: Schema.optionalKey(Scope),
 			since: Schema.optionalKey(

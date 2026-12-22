@@ -7,6 +7,7 @@ import { SSP_PROTOCOL_MAJOR, SSP_PROTOCOL_MINOR, sspMethodTable } from "@hudson/
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import { wakeIdleLoop } from "../admission.ts";
 import { mapStoreErr } from "../call-support.ts";
 import { HostCallError } from "../errors.ts";
 import type { HostStoreWorkerService } from "../store.ts";
@@ -79,7 +80,10 @@ export const writeHostSettings = (deps: SspDeps, patch: Readonly<Record<string, 
 			Effect.mapError(mapStoreErr),
 			Effect.tap((state) =>
 				Effect.flatMap(Clock.currentTimeMillis, (nowMs) =>
-					Effect.sync(() => deps.publisher.publish(SETTINGS_KEY, state, { nowMs })),
+					Effect.sync(() => {
+						deps.publisher.publish(SETTINGS_KEY, state, { nowMs });
+						wakeIdleLoop(deps.store);
+					}),
 				),
 			),
 		);
@@ -128,14 +132,20 @@ export const makeSettingsHandlers = (deps: SspDeps): SspHandlers => {
 		.read((tx) =>
 			tx
 				.all<{ readonly reason: string }>(
-					"SELECT reason FROM suspensions WHERE scope = 'host' AND target = ?",
-					identity.hostId,
+					"SELECT reason FROM suspensions WHERE scope = 'host' AND target = '*'",
 				)
 				.map((row) => row.reason),
 		)
 		.pipe(
 			Effect.map((reasons) =>
-				reasons.includes("halted") ? "halted" : reasons.includes("paused") ? "paused" : "open",
+				reasons.includes("halted") || reasons.includes("account_halted")
+					? "halted"
+					: reasons.includes("paused") ||
+							reasons.includes("host_paused") ||
+							reasons.includes("user") ||
+							reasons.includes("disk_pressure")
+						? "paused"
+						: "open",
 			),
 			Effect.mapError(mapStoreErr),
 		);

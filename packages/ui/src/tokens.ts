@@ -124,6 +124,147 @@ export const LAYOUT_TOKENS = {
 	codeLineHeightPx: 19,
 } as const;
 
+export interface WarpSwatch {
+	readonly index: number;
+	readonly name: string;
+	readonly oklch: string;
+	readonly lightOklch: string;
+	readonly darkOklch: string;
+}
+
+const DEFAULT_WARP_SWATCH: WarpSwatch = {
+	index: 0,
+	name: "Blue",
+	oklch: "oklch(0.58 0.17 254)",
+	lightOklch: "oklch(0.52 0.17 254)",
+	darkOklch: "oklch(0.74 0.15 254)",
+};
+
+export const WARP_SWATCHES: readonly WarpSwatch[] = Object.freeze([
+	DEFAULT_WARP_SWATCH,
+	{
+		index: 1,
+		name: "Green",
+		oklch: "oklch(0.58 0.15 152)",
+		lightOklch: "oklch(0.50 0.15 152)",
+		darkOklch: "oklch(0.74 0.14 152)",
+	},
+	{
+		index: 2,
+		name: "Amber",
+		oklch: "oklch(0.64 0.16 74)",
+		lightOklch: "oklch(0.56 0.16 74)",
+		darkOklch: "oklch(0.78 0.15 74)",
+	},
+	{
+		index: 3,
+		name: "Lilac",
+		oklch: "oklch(0.60 0.15 292)",
+		lightOklch: "oklch(0.54 0.15 292)",
+		darkOklch: "oklch(0.75 0.14 292)",
+	},
+	{
+		index: 4,
+		name: "Coral",
+		oklch: "oklch(0.62 0.17 34)",
+		lightOklch: "oklch(0.55 0.17 34)",
+		darkOklch: "oklch(0.75 0.15 34)",
+	},
+	{
+		index: 5,
+		name: "Teal",
+		oklch: "oklch(0.59 0.12 194)",
+		lightOklch: "oklch(0.51 0.12 194)",
+		darkOklch: "oklch(0.75 0.12 194)",
+	},
+	{
+		index: 6,
+		name: "Rose",
+		oklch: "oklch(0.59 0.17 355)",
+		lightOklch: "oklch(0.53 0.17 355)",
+		darkOklch: "oklch(0.74 0.15 355)",
+	},
+	{
+		index: 7,
+		name: "Olive",
+		oklch: "oklch(0.59 0.13 116)",
+		lightOklch: "oklch(0.51 0.13 116)",
+		darkOklch: "oklch(0.75 0.12 116)",
+	},
+	{
+		index: 8,
+		name: "Purple",
+		oklch: "oklch(0.56 0.18 308)",
+		lightOklch: "oklch(0.50 0.18 308)",
+		darkOklch: "oklch(0.73 0.16 308)",
+	},
+	{
+		index: 9,
+		name: "Violet",
+		oklch: "oklch(0.57 0.18 278)",
+		lightOklch: "oklch(0.51 0.18 278)",
+		darkOklch: "oklch(0.73 0.16 278)",
+	},
+	{
+		index: 10,
+		name: "Magenta",
+		oklch: "oklch(0.58 0.20 332)",
+		lightOklch: "oklch(0.52 0.20 332)",
+		darkOklch: "oklch(0.74 0.17 332)",
+	},
+	{
+		index: 11,
+		name: "Pink",
+		oklch: "oklch(0.64 0.16 346)",
+		lightOklch: "oklch(0.56 0.16 346)",
+		darkOklch: "oklch(0.78 0.14 346)",
+	},
+	{
+		index: 12,
+		name: "Red",
+		oklch: "oklch(0.56 0.20 22)",
+		lightOklch: "oklch(0.50 0.20 22)",
+		darkOklch: "oklch(0.73 0.17 22)",
+	},
+	{
+		index: 13,
+		name: "Crimson",
+		oklch: "oklch(0.53 0.19 10)",
+		lightOklch: "oklch(0.48 0.19 10)",
+		darkOklch: "oklch(0.71 0.17 10)",
+	},
+]);
+
+export const PROJECT_ACCENT_HUE_COUNT = 8 as const;
+
+export const PROJECT_ACCENT_SWATCHES: readonly WarpSwatch[] = Object.freeze(
+	WARP_SWATCHES.slice(0, PROJECT_ACCENT_HUE_COUNT),
+);
+
+export function warpSwatchByIndex(index: number): WarpSwatch {
+	const count = WARP_SWATCHES.length;
+	const normalized = ((Math.trunc(index) % count) + count) % count;
+	return WARP_SWATCHES[normalized] ?? DEFAULT_WARP_SWATCH;
+}
+
+export function projectAccentSwatch(
+	projectId: string,
+	theme?: ThemeMode,
+): WarpSwatch & { readonly accent: string } {
+	let hash = 0x811c9dc5;
+	for (let i = 0; i < projectId.length; i += 1) {
+		hash ^= projectId.charCodeAt(i);
+		hash = Math.imul(hash, 0x01000193);
+	}
+	const swatch =
+		PROJECT_ACCENT_SWATCHES[(hash >>> 0) % PROJECT_ACCENT_HUE_COUNT] ?? DEFAULT_WARP_SWATCH;
+	return {
+		...swatch,
+		accent:
+			theme === "dark" ? swatch.darkOklch : theme === "light" ? swatch.lightOklch : swatch.oklch,
+	};
+}
+
 export function themeColorForMode(mode: ThemeMode): string {
 	return THEME_TOKENS[mode].background;
 }

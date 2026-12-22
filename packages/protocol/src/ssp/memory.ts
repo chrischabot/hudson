@@ -15,6 +15,7 @@ import type { SspMethodContract } from "./primitives.ts";
 export const memoryContracts = {
 	"account.memory.read": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			account: AccountIdString,
 			project: ProjectIdString,
@@ -31,6 +32,7 @@ export const memoryContracts = {
 	},
 	"account.memory.apply": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			account: AccountIdString,
 			project: ProjectIdString,
@@ -119,6 +121,7 @@ export const memoryContracts = {
 	},
 	"account.memory.citation": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: stored({
 			account: AccountIdString,
 			project: ProjectIdString,
@@ -130,6 +133,7 @@ export const memoryContracts = {
 	},
 	"account.memory.preference": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			account: AccountIdString,
 			project: ProjectIdString,
@@ -148,6 +152,7 @@ export const memoryContracts = {
 	},
 	"account.memory.forget.register": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			account: AccountIdString,
 			project: ProjectIdString,
@@ -164,6 +169,7 @@ export const memoryContracts = {
 	},
 	"project.memory.v2.read": {
 		mutation: false,
+		replay: "safe",
 		params: args({
 			account: AccountIdString,
 			scope: NonEmptyText,
@@ -176,6 +182,7 @@ export const memoryContracts = {
 	},
 	"project.memory.v2.write": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			account: AccountIdString,
 			scope: NonEmptyText,
@@ -191,6 +198,7 @@ export const memoryContracts = {
 	},
 	"project.memory.v2.standing": {
 		mutation: false,
+		replay: "safe",
 		params: args({
 			account: AccountIdString,
 			scope: NonEmptyText,
@@ -208,6 +216,7 @@ export const memoryContracts = {
 	},
 	"project.memory.v2.salience": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			account: AccountIdString,
 			scope: NonEmptyText,
@@ -228,6 +237,7 @@ export const memoryContracts = {
 	},
 	"project.memory.forget.erase": {
 		mutation: true,
+		replay: "unsafe_no_retry",
 		params: args({
 			account: AccountIdString,
 			scope: NonEmptyText,

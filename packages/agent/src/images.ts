@@ -1,6 +1,13 @@
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import {
+	applyExifOrientationRgba,
+	type ExifOrientation,
+	hasTransparentAlpha,
+	orientedDimensions,
+	parseExifOrientation,
+} from "./image-exif.ts";
+import {
 	type ImageFitRequest,
 	type ImageFitResult,
 	ImageProcessor,
@@ -15,12 +22,14 @@ export interface ImageHeaderInfo {
 	readonly mediaType: ImageMediaType;
 	readonly width: number;
 	readonly height: number;
+	readonly orientation?: ExifOrientation;
 }
 
 interface PhotonImageHandle {
 	free(): void;
 	get_width(): number;
 	get_height(): number;
+	get_raw_pixels(): Uint8Array;
 	get_bytes(): Uint8Array;
 	get_bytes_jpeg(quality: number): Uint8Array;
 	get_bytes_webp(): Uint8Array;
@@ -28,6 +37,7 @@ interface PhotonImageHandle {
 
 interface PhotonModuleApi {
 	readonly PhotonImage: {
+		new (raw_pixels: Uint8Array, width: number, height: number): PhotonImageHandle;
 		new_from_byteslice(vec: Uint8Array): PhotonImageHandle;
 	};
 	readonly resize: (
@@ -44,6 +54,15 @@ interface PhotonModuleApi {
 
 export const MAX_IMAGE_DIMENSION = 16_384;
 export const MAX_IMAGE_PIXELS = 40_000_000;
+export const IMAGE_PATCH_SIZE = 16;
+
+export interface ExtendedImageFitRequest extends ImageFitRequest {
+	readonly maxPatches?: number;
+}
+
+function estimateImagePatches(width: number, height: number): number {
+	return Math.ceil(width / IMAGE_PATCH_SIZE) * Math.ceil(height / IMAGE_PATCH_SIZE);
+}
 
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
 const JPEG_QUALITY_STEPS = [85, 80, 70, 60, 50, 40, 30, 20] as const;
@@ -275,13 +294,23 @@ export function inspectImageHeader(bytes: Uint8Array): ImageHeaderInfo {
 		return parsePngHeader(bytes);
 	}
 	if (bytes.byteLength >= 2 && bytes[0] === 0xff && bytes[1] === 0xd8) {
-		return parseJpegHeader(bytes);
+		const raw = parseJpegHeader(bytes);
+		const orientation = parseExifOrientation(bytes, "image/jpeg");
+		const dims = orientedDimensions(raw.width, raw.height, orientation);
+		return orientation > 1
+			? { mediaType: raw.mediaType, width: dims.width, height: dims.height, orientation }
+			: { mediaType: raw.mediaType, width: dims.width, height: dims.height };
 	}
 	if (matchesAscii(bytes, 0, "GIF87a") || matchesAscii(bytes, 0, "GIF89a")) {
 		return parseGifHeader(bytes);
 	}
 	if (bytes.byteLength >= 12 && matchesAscii(bytes, 0, "RIFF") && matchesAscii(bytes, 8, "WEBP")) {
-		return parseWebpHeader(bytes);
+		const raw = parseWebpHeader(bytes);
+		const orientation = parseExifOrientation(bytes, "image/webp");
+		const dims = orientedDimensions(raw.width, raw.height, orientation);
+		return orientation > 1
+			? { mediaType: raw.mediaType, width: dims.width, height: dims.height, orientation }
+			: { mediaType: raw.mediaType, width: dims.width, height: dims.height };
 	}
 	throw new ImageProcessorError({
 		code: "unsupported_format",
@@ -316,6 +345,7 @@ function computeFittedDimensions(
 	height: number,
 	maxWidth?: number,
 	maxHeight?: number,
+	maxPatches?: number,
 ): { readonly width: number; readonly height: number } {
 	let scale = 1;
 	if (maxWidth !== undefined && width > maxWidth) {
@@ -323,6 +353,10 @@ function computeFittedDimensions(
 	}
 	if (maxHeight !== undefined && height > maxHeight) {
 		scale = Math.min(scale, maxHeight / height);
+	}
+	if (maxPatches !== undefined && estimateImagePatches(width, height) > maxPatches) {
+		const targetPixels = maxPatches * IMAGE_PATCH_SIZE * IMAGE_PATCH_SIZE;
+		scale = Math.min(scale, Math.sqrt(targetPixels / (width * height)));
 	}
 	if (scale >= 1) {
 		return { width, height };
@@ -334,6 +368,14 @@ function computeFittedDimensions(
 	}
 	if (maxHeight !== undefined && nextHeight > maxHeight) {
 		nextHeight = maxHeight;
+	}
+	while (
+		maxPatches !== undefined &&
+		estimateImagePatches(nextWidth, nextHeight) > maxPatches &&
+		(nextWidth > 1 || nextHeight > 1)
+	) {
+		if (nextWidth > 1) nextWidth = Math.max(1, Math.floor(nextWidth * 0.95));
+		if (nextHeight > 1) nextHeight = Math.max(1, Math.floor(nextHeight * 0.95));
 	}
 	return { width: nextWidth, height: nextHeight };
 }
@@ -386,8 +428,9 @@ function encodeWithinBudget(
 	preferredFormat: TargetImageFormat,
 	explicitPreference: boolean,
 	maxBytes?: number,
+	preserveAlpha = false,
 ): { readonly bytes: Uint8Array; readonly format: TargetImageFormat } {
-	if (preferredFormat === "jpeg") {
+	if (preferredFormat === "jpeg" && (!preserveAlpha || explicitPreference)) {
 		let best = encodeImage(image, "jpeg", JPEG_QUALITY_STEPS[0]);
 		if (maxBytes === undefined || best.byteLength <= maxBytes) {
 			return { bytes: best, format: "jpeg" };
@@ -402,17 +445,19 @@ function encodeWithinBudget(
 		return { bytes: best, format: "jpeg" };
 	}
 
-	const initial = encodeImage(image, preferredFormat, JPEG_QUALITY_STEPS[0]);
+	const startFormat: TargetImageFormat =
+		preserveAlpha && preferredFormat === "jpeg" ? "png" : preferredFormat;
+	const initial = encodeImage(image, startFormat, JPEG_QUALITY_STEPS[0]);
 	if (maxBytes === undefined || initial.byteLength <= maxBytes || explicitPreference) {
-		return { bytes: initial, format: preferredFormat };
+		return { bytes: initial, format: startFormat };
 	}
 
 	let smallest: { readonly bytes: Uint8Array; readonly format: TargetImageFormat } = {
 		bytes: initial,
-		format: preferredFormat,
+		format: startFormat,
 	};
 
-	if (preferredFormat !== "webp") {
+	if (startFormat !== "webp") {
 		const webpBytes = encodeImage(image, "webp", JPEG_QUALITY_STEPS[0]);
 		if (webpBytes.byteLength < smallest.bytes.byteLength) {
 			smallest = { bytes: webpBytes, format: "webp" };
@@ -422,13 +467,15 @@ function encodeWithinBudget(
 		}
 	}
 
-	for (const quality of JPEG_QUALITY_STEPS) {
-		const jpegBytes = encodeImage(image, "jpeg", quality);
-		if (jpegBytes.byteLength < smallest.bytes.byteLength) {
-			smallest = { bytes: jpegBytes, format: "jpeg" };
-		}
-		if (jpegBytes.byteLength <= maxBytes) {
-			return smallest;
+	if (!preserveAlpha) {
+		for (const quality of JPEG_QUALITY_STEPS) {
+			const jpegBytes = encodeImage(image, "jpeg", quality);
+			if (jpegBytes.byteLength < smallest.bytes.byteLength) {
+				smallest = { bytes: jpegBytes, format: "jpeg" };
+			}
+			if (jpegBytes.byteLength <= maxBytes) {
+				return smallest;
+			}
 		}
 	}
 
@@ -453,13 +500,13 @@ function assertSafeImageDimensions(header: ImageHeaderInfo): void {
 
 function transformWithPhoton(
 	photon: PhotonModuleApi,
-	request: ImageFitRequest,
+	request: ExtendedImageFitRequest,
 	header: ImageHeaderInfo,
 ): ImageFitResult {
 	assertSafeImageDimensions(header);
-	let source: PhotonImageHandle;
+	let decoded: PhotonImageHandle;
 	try {
-		source = photon.PhotonImage.new_from_byteslice(request.bytes);
+		decoded = photon.PhotonImage.new_from_byteslice(request.bytes);
 	} catch (cause) {
 		throw new ImageProcessorError({
 			code: "decode_failed",
@@ -467,13 +514,34 @@ function transformWithPhoton(
 		});
 	}
 
+	const orientation = header.orientation ?? 1;
+	let source = decoded;
+	if (orientation !== 1) {
+		try {
+			const rotated = applyExifOrientationRgba(
+				decoded.get_raw_pixels(),
+				decoded.get_width(),
+				decoded.get_height(),
+				orientation,
+			);
+			source = new photon.PhotonImage(rotated.pixels, rotated.width, rotated.height);
+		} finally {
+			decoded.free();
+		}
+	}
+
+	const rawPixels = source.get_raw_pixels();
+	const preserveAlpha = hasTransparentAlpha(rawPixels);
+	const sourceWidth = source.get_width();
+	const sourceHeight = source.get_height();
 	const targetFormat = request.preferFormat ?? defaultTargetFormat(header.mediaType);
 	const explicitPreference = request.preferFormat !== undefined;
 	const initialDims = computeFittedDimensions(
-		header.width,
-		header.height,
+		sourceWidth,
+		sourceHeight,
 		request.maxWidth,
 		request.maxHeight,
+		request.maxPatches,
 	);
 
 	let currentWidth = initialDims.width;
@@ -482,7 +550,7 @@ function transformWithPhoton(
 	// invariant(W1/S4): release every PhotonImage WASM allocation deterministically across resize and error paths
 	try {
 		for (let pass = 0; pass <= MAX_SHRINK_PASSES; pass++) {
-			const needsResize = currentWidth !== header.width || currentHeight !== header.height;
+			const needsResize = currentWidth !== sourceWidth || currentHeight !== sourceHeight;
 			let working: PhotonImageHandle = source;
 			let ownsWorking = false;
 			if (needsResize) {
@@ -500,6 +568,7 @@ function transformWithPhoton(
 					targetFormat,
 					explicitPreference,
 					request.maxBytes,
+					preserveAlpha,
 				);
 				if (request.maxBytes === undefined || encoded.bytes.byteLength <= request.maxBytes) {
 					return {
@@ -552,13 +621,14 @@ export function makeImageProcessor(): Effect.Effect<ImageProcessorService> {
 								message: cause instanceof Error ? cause.message : String(cause),
 							}),
 			}),
-		fit: (request) =>
+		fit: (request: ExtendedImageFitRequest) =>
 			Effect.gen(function* () {
 				const header = yield* Effect.try({
 					try: () => {
 						validatePositiveConstraint(request.maxWidth, "maxWidth");
 						validatePositiveConstraint(request.maxHeight, "maxHeight");
 						validatePositiveConstraint(request.maxBytes, "maxBytes");
+						validatePositiveConstraint(request.maxPatches, "maxPatches");
 						const parsed = inspectImageHeader(request.bytes);
 						// invariant(W1/S4): enforce dimension and pixel-count ceilings before loading or decoding in Photon WASM
 						assertSafeImageDimensions(parsed);
@@ -575,13 +645,24 @@ export function makeImageProcessor(): Effect.Effect<ImageProcessorService> {
 
 				const fitsWidth = request.maxWidth === undefined || header.width <= request.maxWidth;
 				const fitsHeight = request.maxHeight === undefined || header.height <= request.maxHeight;
+				const fitsPatches =
+					request.maxPatches === undefined ||
+					estimateImagePatches(header.width, header.height) <= request.maxPatches;
 				const fitsBytes =
 					request.maxBytes === undefined || request.bytes.byteLength <= request.maxBytes;
 				const matchesFormat =
 					request.preferFormat === undefined ||
 					mediaTypeForFormat(request.preferFormat) === header.mediaType;
+				const needsOrientation = (header.orientation ?? 1) !== 1;
 
-				if (fitsWidth && fitsHeight && fitsBytes && matchesFormat) {
+				if (
+					fitsWidth &&
+					fitsHeight &&
+					fitsPatches &&
+					fitsBytes &&
+					matchesFormat &&
+					!needsOrientation
+				) {
 					return {
 						bytes: request.bytes,
 						mediaType: header.mediaType,

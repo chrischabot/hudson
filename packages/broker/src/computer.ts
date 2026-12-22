@@ -1,3 +1,6 @@
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type {
 	BpCallOutcome,
 	BpComputerCallParams,
@@ -6,7 +9,7 @@ import type {
 	BpComputerStatusResult,
 	BpComputerToolsResult,
 } from "@hudson/protocol/bp";
-import { constantTimeEqual, hmacSha256 } from "@hudson/protocol/crypto";
+import { constantTimeEqual, hmacSha256, randomBytes } from "@hudson/protocol/crypto";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -20,6 +23,57 @@ const COMPUTER_IDLE_EXPIRY_MS = 30 * 60_000;
 const SECRET_PLACEHOLDER_RE = /\{\{secret:(sh_[0-7][0-9A-HJKMNP-TV-Z]{25})\}\}/gu;
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder("utf-8", { fatal: false });
+const strictUtf8Decoder = new TextDecoder("utf-8", { fatal: true });
+
+function isBinaryImageOrNonUtf8Payload(bytes: Uint8Array): boolean {
+	if (bytes.byteLength >= 8) {
+		if (
+			bytes[0] === 0x89 &&
+			bytes[1] === 0x50 &&
+			bytes[2] === 0x4e &&
+			bytes[3] === 0x47 &&
+			bytes[4] === 0x0d &&
+			bytes[5] === 0x0a &&
+			bytes[6] === 0x1a &&
+			bytes[7] === 0x0a
+		) {
+			return true;
+		}
+		if (
+			bytes[0] === 0x52 &&
+			bytes[1] === 0x49 &&
+			bytes[2] === 0x46 &&
+			bytes[3] === 0x46 &&
+			bytes[8] === 0x57 &&
+			bytes[9] === 0x45 &&
+			bytes[10] === 0x42 &&
+			bytes[11] === 0x50
+		) {
+			return true;
+		}
+	}
+	if (bytes.byteLength >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+		return true;
+	}
+	if (
+		bytes.byteLength >= 6 &&
+		bytes[0] === 0x47 &&
+		bytes[1] === 0x49 &&
+		bytes[2] === 0x46 &&
+		bytes[3] === 0x38
+	) {
+		return true;
+	}
+	if (bytes.byteLength >= 2 && bytes[0] === 0x42 && bytes[1] === 0x4d) {
+		return true;
+	}
+	try {
+		strictUtf8Decoder.decode(bytes);
+		return false;
+	} catch {
+		return true;
+	}
+}
 
 interface ComputerHelperAuth {
 	readonly loginSession: string;
@@ -90,6 +144,8 @@ function computeComputerHelperProof(
 	return hex;
 }
 
+const inMemoryHelperKeys = new WeakMap<ComputerHelperPort, Uint8Array>();
+
 export function makeInMemoryComputerHelper(options?: {
 	readonly host?: string;
 	readonly loginSession?: string;
@@ -107,12 +163,12 @@ export function makeInMemoryComputerHelper(options?: {
 	const host = options?.host ?? "local";
 	const loginSession = options?.loginSession ?? "gui-session-1";
 	const epoch = options?.epoch ?? 1;
-	const key = options?.secretKey ?? textEncoder.encode("hudson-codex-cu-key");
+	const key = options?.secretKey ?? randomBytes(32);
 	const proofHex = computeComputerHelperProof(key, loginSession, host, epoch);
 
-	return {
+	const port: ComputerHelperPort = {
 		host,
-		version: "codex-cu/1.0.0",
+		version: "hudson-macos-cu/1.0.0",
 		surfaces: ["macos_gui", "js"],
 		state: "ready",
 		auth: () => ({ loginSession, hostId: host, epoch, proofHex }),
@@ -146,6 +202,228 @@ export function makeInMemoryComputerHelper(options?: {
 		},
 		reset: () => Effect.void,
 	};
+	inMemoryHelperKeys.set(port, key);
+	return port;
+}
+
+const MACOS_A11Y_JXA = `
+const sys = Application("System Events");
+const procs = sys.applicationProcesses.whose({ frontmost: true })();
+if (procs.length === 0) {
+  JSON.stringify({ frontmost: null, windows: [] });
+} else {
+  const proc = procs[0];
+  const wins = proc.windows().slice(0, 8).map((w) => {
+    let title = "";
+    try { title = String(w.name()); } catch {}
+    let pos = [0, 0];
+    let size = [0, 0];
+    try { pos = w.position(); } catch {}
+    try { size = w.size(); } catch {}
+    return { title, position: pos, size };
+  });
+  JSON.stringify({ frontmost: String(proc.name()), windows: wins });
+}
+`;
+
+export function makeMacOsComputerHelper(options?: {
+	readonly host?: string;
+	readonly loginSession?: string;
+	readonly epoch?: number;
+	readonly secretKey?: Uint8Array;
+	readonly timeoutMs?: number;
+}): ComputerHelperPort {
+	const host = options?.host ?? "local";
+	const loginSession = options?.loginSession ?? `gui-${process.pid}`;
+	const epoch = options?.epoch ?? 1;
+	const key = options?.secretKey ?? randomBytes(32);
+	const timeoutMs = options?.timeoutMs ?? 15_000;
+	const proofHex = computeComputerHelperProof(key, loginSession, host, epoch);
+	const isDarwin = process.platform === "darwin";
+	const threadNamespaces = new Map<string, number>();
+
+	const runSubprocess = (
+		argv: readonly string[],
+		stdinText?: string,
+	): Effect.Effect<
+		{ readonly exitCode: number; readonly stdout: string; readonly stderr: string },
+		{ readonly lostAfterSend: boolean; readonly message: string }
+	> =>
+		Effect.tryPromise({
+			try: async () => {
+				// @guard:raw-spawn
+				const proc = Bun.spawn([...argv], {
+					stdin: stdinText !== undefined ? new Blob([stdinText]) : "ignore",
+					stdout: "pipe",
+					stderr: "pipe",
+				});
+				const timer = setTimeout(() => {
+					try {
+						proc.kill("SIGKILL");
+					} catch {}
+				}, timeoutMs);
+				try {
+					const [exitCode, stdout, stderr] = await Promise.all([
+						proc.exited,
+						new Response(proc.stdout).text(),
+						new Response(proc.stderr).text(),
+					]);
+					return { exitCode, stdout, stderr };
+				} finally {
+					clearTimeout(timer);
+				}
+			},
+			catch: (cause) => ({
+				lostAfterSend: false,
+				message: cause instanceof Error ? cause.message : String(cause),
+			}),
+		});
+
+	const port: ComputerHelperPort = {
+		host,
+		version: "hudson-macos-cu/1.0.0",
+		surfaces: isDarwin ? ["macos_gui", "js", "accessibility"] : [],
+		state: isDarwin ? "ready" : "not_installed",
+		...(isDarwin ? {} : { reason: "macOS ComputerBridge helper requires macOS." }),
+		auth: () => ({ loginSession, hostId: host, epoch, proofHex }),
+		tools: () =>
+			Effect.succeed([
+				{
+					name: "js",
+					description: "Execute JavaScript (JXA) against the macOS desktop automation bridge",
+					inputSchema: { type: "object", properties: { script: { type: "string" } } },
+				},
+				{
+					name: "js_reset",
+					description: "Reset the per-thread JavaScript desktop automation runtime",
+					inputSchema: { type: "object", properties: {} },
+				},
+				{
+					name: "screenshot",
+					description: "Capture the macOS display as PNG bytes",
+					inputSchema: { type: "object", properties: {} },
+				},
+				{
+					name: "accessibility_tree",
+					description: "Inspect frontmost application windows via macOS Accessibility",
+					inputSchema: { type: "object", properties: {} },
+				},
+			]),
+		call: (threadId, tool, args) => {
+			if (!isDarwin) {
+				return Effect.fail({
+					lostAfterSend: false,
+					message: "macOS ComputerBridge requires macOS.",
+				});
+			}
+			if (tool === "js_reset") {
+				threadNamespaces.set(threadId, (threadNamespaces.get(threadId) ?? 0) + 1);
+				return Effect.succeed({
+					result: {
+						state: "completed" as const,
+						content: [{ type: "text" as const, text: "reset" }],
+						structured: { epoch: threadNamespaces.get(threadId) ?? 1 },
+						isError: false,
+						untrusted: false,
+					},
+				});
+			}
+			if (tool === "screenshot") {
+				return Effect.tryPromise({
+					try: async () => {
+						const dir = mkdtempSync(join(tmpdir(), "hudson-cu-shot-"));
+						const filePath = join(dir, "screen.png");
+						try {
+							// @guard:raw-spawn
+							const proc = Bun.spawn(["/usr/sbin/screencapture", "-x", "-t", "png", filePath], {
+								stdin: "ignore",
+								stdout: "pipe",
+								stderr: "pipe",
+							});
+							const code = await proc.exited;
+							if (code !== 0) {
+								const errText = await new Response(proc.stderr).text();
+								throw new Error(errText.trim() || `screencapture exited ${code}`);
+							}
+							const raw = readFileSync(filePath);
+							const body = new Uint8Array(new ArrayBuffer(raw.byteLength));
+							body.set(raw);
+							return {
+								result: {
+									state: "completed" as const,
+									content: [
+										{ type: "text" as const, text: `Captured ${body.byteLength} bytes PNG` },
+									],
+									structured: { bytes: body.byteLength, mimeType: "image/png" },
+									isError: false,
+									untrusted: false,
+								},
+								body,
+							};
+						} finally {
+							rmSync(dir, { recursive: true, force: true });
+						}
+					},
+					catch: (cause) => ({
+						lostAfterSend: false,
+						message: cause instanceof Error ? cause.message : String(cause),
+					}),
+				});
+			}
+			if (tool === "accessibility_tree") {
+				return runSubprocess(["/usr/bin/osascript", "-l", "JavaScript", "-"], MACOS_A11Y_JXA).pipe(
+					Effect.map((res) => ({
+						result: {
+							state: "completed" as const,
+							content: [
+								{
+									type: "text" as const,
+									text: res.exitCode === 0 ? res.stdout.trim() : res.stderr.trim(),
+								},
+							],
+							isError: res.exitCode !== 0,
+							untrusted: true,
+						},
+					})),
+				);
+			}
+			if (tool === "js") {
+				const script = typeof args.script === "string" ? args.script : "";
+				if (!script.trim()) {
+					return Effect.fail({
+						lostAfterSend: false,
+						message: "js tool requires a non-empty script.",
+					});
+				}
+				return runSubprocess(["/usr/bin/osascript", "-l", "JavaScript", "-"], script).pipe(
+					Effect.map((res) => ({
+						result: {
+							state: "completed" as const,
+							content: [
+								{
+									type: "text" as const,
+									text: res.exitCode === 0 ? res.stdout.trim() : res.stderr.trim(),
+								},
+							],
+							structured: { exitCode: res.exitCode },
+							isError: res.exitCode !== 0,
+							untrusted: false,
+						},
+					})),
+				);
+			}
+			return Effect.fail({
+				lostAfterSend: false,
+				message: `Unsupported ComputerBridge tool: ${tool}`,
+			});
+		},
+		reset: (threadId) =>
+			Effect.sync(() => {
+				threadNamespaces.delete(threadId);
+			}),
+	};
+	inMemoryHelperKeys.set(port, key);
+	return port;
 }
 
 interface ThreadComputerSession {
@@ -169,7 +447,10 @@ export function makeComputerBridge(
 ): Effect.Effect<ComputerBridgeService> {
 	return Effect.gen(function* () {
 		const idleExpiryMs = options?.idleExpiryMs ?? COMPUTER_IDLE_EXPIRY_MS;
-		const secretKey = options?.secretKey ?? textEncoder.encode("hudson-codex-cu-key");
+		const secretKey =
+			options?.secretKey ??
+			(options?.helper ? inMemoryHelperKeys.get(options.helper) : undefined) ??
+			randomBytes(32);
 		const expectedLogin = options?.expectedLoginSession ?? "gui-session-1";
 		const expectedHost = options?.expectedHostId ?? options?.helper?.host ?? "local";
 		const expectedEpoch = options?.expectedEpoch ?? 1;
@@ -289,8 +570,12 @@ export function makeComputerBridge(
 				}
 				if (Array.isArray(node)) return node.map(walk);
 				if (node && typeof node === "object") {
+					const record = node as Record<string, unknown>;
+					if (record.type === "image" && typeof record.data === "string") {
+						return node;
+					}
 					const out: Record<string, unknown> = {};
-					for (const [k, v] of Object.entries(node)) {
+					for (const [k, v] of Object.entries(record)) {
 						out[k] = walk(v);
 					}
 					return out;
@@ -308,7 +593,7 @@ export function makeComputerBridge(
 							{
 								host: expectedHost,
 								state: "not_installed" as const,
-								reason: "codex-cu helper is not installed on this host.",
+								reason: "macOS ComputerBridge helper is not installed on this host.",
 							},
 						],
 					};
@@ -319,7 +604,7 @@ export function makeComputerBridge(
 						{
 							host: helper.host,
 							state: authOk ? helper.state : ("needs_grant" as const),
-							versions: { "codex-cu": helper.version },
+							versions: { "hudson-macos-cu": helper.version },
 							surfaces: [...helper.surfaces],
 							...(helper.reason !== undefined ? { reason: helper.reason } : {}),
 						},
@@ -333,14 +618,14 @@ export function makeComputerBridge(
 					return {
 						state: "not_installed" as const,
 						host: host ?? expectedHost,
-						reason: "codex-cu helper is unavailable.",
+						reason: "macOS ComputerBridge helper is unavailable.",
 					};
 				}
 				if (helper.state !== "ready") {
 					return {
 						state: helper.state,
 						host: host ?? expectedHost,
-						reason: helper.reason ?? "codex-cu helper is unavailable.",
+						reason: helper.reason ?? "macOS ComputerBridge helper is unavailable.",
 					};
 				}
 				if (!verifyHelperProof(helper.auth())) {
@@ -368,7 +653,7 @@ export function makeComputerBridge(
 						result: {
 							state: "not_installed" as const,
 							host: params.host ?? expectedHost,
-							reason: "codex-cu helper is unavailable.",
+							reason: "macOS ComputerBridge helper is unavailable.",
 						},
 					};
 				}
@@ -377,7 +662,7 @@ export function makeComputerBridge(
 						result: {
 							state: helper.state,
 							host: params.host ?? expectedHost,
-							reason: helper.reason ?? "codex-cu helper is unavailable.",
+							reason: helper.reason ?? "macOS ComputerBridge helper is unavailable.",
 						},
 					};
 				}
@@ -453,7 +738,7 @@ export function makeComputerBridge(
 						const rawBody = outcome.success.body;
 						const redactedResult = redactValue(rawResult, replacements);
 						const redactedBody =
-							rawBody && replacements.size > 0
+							rawBody && replacements.size > 0 && !isBinaryImageOrNonUtf8Payload(rawBody)
 								? (() => {
 										const enc = textEncoder.encode(
 											redactValue(textDecoder.decode(rawBody), replacements),

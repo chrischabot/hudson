@@ -215,6 +215,7 @@ const CapabilityEntryPatch = args({
 export const capabilityContracts = {
 	"capability.list": {
 		mutation: false,
+		replay: "safe",
 		params: args({
 			type: Schema.optionalKey(
 				Schema.Literals(["skill", "mcp_server", "website_operation", "oauth_grant_group"]),
@@ -228,6 +229,7 @@ export const capabilityContracts = {
 	},
 	"capability.tools": {
 		mutation: false,
+		replay: "safe",
 		params: args({ server: Schema.String }),
 		result: stored({
 			tools: Schema.Array(
@@ -244,6 +246,7 @@ export const capabilityContracts = {
 	},
 	"capability.server.probe": {
 		mutation: false,
+		replay: "safe",
 		params: args({ entry: CapabilityEntryPatch }),
 		result: Schema.Union([
 			stored({
@@ -258,6 +261,7 @@ export const capabilityContracts = {
 	},
 	"capability.server.undo": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			source: Schema.String,
 			scope: Schema.Literals(["owner", "project", "role", "thread"]),
@@ -268,6 +272,7 @@ export const capabilityContracts = {
 	},
 	"capability.server.save": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			name: NonEmptyText,
 			scope: Schema.optionalKey(Schema.Literals(["owner", "project", "role"])),
@@ -279,6 +284,7 @@ export const capabilityContracts = {
 	},
 	"capability.item.mutate": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			type: Schema.Literals(["skill", "mcp_server", "website_operation"]),
 			name: NonEmptyText,
@@ -291,11 +297,13 @@ export const capabilityContracts = {
 	},
 	"capability.server.restart": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ server: Schema.String }),
 		result: stored({ state: Schema.String }),
 	},
 	"capability.oauthGroup.save": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			name: Schema.String.pipe(Schema.check(Schema.isMinLength(1), Schema.isMaxLength(128))),
 			group: args({
@@ -321,6 +329,7 @@ export const capabilityContracts = {
 	},
 	"capability.oauthGroup.remove": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			name: Schema.String.pipe(Schema.check(Schema.isMinLength(1), Schema.isMaxLength(128))),
 			removeMembers: Schema.optionalKey(Schema.Boolean),
@@ -333,6 +342,7 @@ export const capabilityContracts = {
 	},
 	"capability.oauthGroup.auth.begin": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			group: Schema.String.pipe(Schema.check(Schema.isMinLength(1), Schema.isMaxLength(128))),
 			scopes: Schema.optionalKey(Schema.Array(Schema.String)),
@@ -346,6 +356,7 @@ export const capabilityContracts = {
 	},
 	"capability.oauthGroup.auth.signOut": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			group: Schema.String.pipe(Schema.check(Schema.isMinLength(1), Schema.isMaxLength(128))),
 		}),
@@ -353,6 +364,7 @@ export const capabilityContracts = {
 	},
 	"capability.auth.begin": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			server: Schema.String,
 			scopes: Schema.optionalKey(Schema.Array(Schema.String)),
@@ -366,21 +378,25 @@ export const capabilityContracts = {
 	},
 	"capability.auth.status": {
 		mutation: false,
+		replay: "safe",
 		params: args({ flowId: Schema.String }),
 		result: stored({ state: Schema.String, error: Schema.optionalKey(Schema.String) }),
 	},
 	"capability.auth.cancel": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ flowId: Schema.String }),
 		result: stored({}),
 	},
 	"capability.auth.signOut": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ server: Schema.String }),
 		result: stored({ revoked: Schema.String }),
 	},
 	"capability.secret.list": {
 		mutation: false,
+		replay: "safe",
 		params: args({}),
 		result: stored({
 			secrets: Schema.Array(
@@ -395,6 +411,7 @@ export const capabilityContracts = {
 	},
 	"capability.secret.set": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			name: Schema.String,
 			value: Schema.String,
@@ -405,11 +422,13 @@ export const capabilityContracts = {
 	},
 	"capability.secret.delete": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ name: Schema.String }),
 		result: stored({}),
 	},
 	"capability.skill.install": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			gesture: Schema.optionalKey(Base64Url64),
 			source: Schema.String,
@@ -422,6 +441,7 @@ export const capabilityContracts = {
 	},
 	"capability.skill.find": {
 		mutation: false,
+		replay: "safe",
 		params: args({ query: Schema.String, limit: Schema.optionalKey(IntAboveZero) }),
 		result: stored({
 			results: Schema.Array(
@@ -437,6 +457,7 @@ export const capabilityContracts = {
 	},
 	"capability.history": {
 		mutation: false,
+		replay: "safe",
 		params: args({
 			type: Schema.optionalKey(
 				Schema.Literals(["skill", "mcp_server", "website_operation", "oauth_grant_group"]),
@@ -471,6 +492,7 @@ export const capabilityContracts = {
 	},
 	"speech.transcribe": {
 		mutation: false,
+		replay: "safe",
 		params: args({
 			language: Schema.optionalKey(
 				Schema.String.pipe(Schema.check(Schema.isMinLength(1), Schema.isMaxLength(16))),
@@ -490,9 +512,15 @@ export const capabilityContracts = {
 			}),
 		]),
 	},
-	"mcp.prompts.list": { mutation: false, params: ThreadParams, result: BpMcpPromptsListResult },
+	"mcp.prompts.list": {
+		mutation: false,
+		replay: "safe",
+		params: ThreadParams,
+		result: BpMcpPromptsListResult,
+	},
 	"mcp.prompts.get": {
 		mutation: false,
+		replay: "safe",
 		params: args({
 			threadId: ThreadIdString,
 			server: Schema.String,
@@ -503,6 +531,7 @@ export const capabilityContracts = {
 	},
 	"mcp.complete": {
 		mutation: false,
+		replay: "safe",
 		params: args({
 			threadId: ThreadIdString,
 			server: Schema.String,
@@ -513,6 +542,7 @@ export const capabilityContracts = {
 	},
 	"apps.request": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: AppCallRequest,
 		result: stored({ result: Schema.Json }),
 	},

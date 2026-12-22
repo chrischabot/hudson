@@ -188,33 +188,40 @@ function approvalsView<Msg>(h: Html.H<Msg>, d: Live["data"]) {
 					"No standing approvals yet. Hudson asks before it spends, sends or acts.",
 				),
 				h.h4.children("Add an approval"),
-				form(h, "preauth-add", "Add approval", [
-					choose(h, "Covers", "kind", Object.entries(APPROVAL_KINDS), "spend"),
-					text(h, "What Hudson may do", "statement", "", {
-						placeholder: "Book train tickets up to €80",
-					}),
-					h.div.attr("data-preauth-fields", "spend").children(
-						text(h, "Only at these shops (optional, comma separated)", "merchants", "", {
-							placeholder: "ns.nl",
+				form(
+					h,
+					"preauth-add",
+					"Add approval",
+					[
+						choose(h, "Covers", "kind", Object.entries(APPROVAL_KINDS), "spend"),
+						text(h, "What Hudson may do", "statement", "", {
+							placeholder: "Book train tickets up to €80",
 						}),
-						text(h, "Most per purchase (optional)", "perAction", "", {
-							inputmode: "decimal",
-							placeholder: "80",
-						}),
-						text(h, "Currency", "currency", "EUR", { maxlength: "3", autocomplete: "off" }),
-					),
-					h.div
-						.attr("data-preauth-fields", "send")
-						.children(
-							text(h, "Only to these people (optional, comma separated)", "recipients"),
-							text(h, "Only on this channel (optional)", "channel"),
+						h.div.attr("data-preauth-fields", "spend").children(
+							text(h, "Only at these shops (optional, comma separated)", "merchants", "", {
+								placeholder: "ns.nl",
+							}),
+							text(h, "Most per purchase (optional)", "perAction", "", {
+								inputmode: "decimal",
+								placeholder: "80",
+							}),
+							text(h, "Currency", "currency", "EUR", { maxlength: "3", autocomplete: "off" }),
 						),
-					h.div.attr("data-preauth-fields", "action").children(
-						text(h, "Only these tools (optional)", "pattern", "", {
-							placeholder: "calendar.*",
-						}),
-					),
-				]),
+						h.div
+							.attr("data-preauth-fields", "send")
+							.children(
+								text(h, "Only to these people (optional, comma separated)", "recipients"),
+								text(h, "Only on this channel (optional)", "channel"),
+							),
+						h.div.attr("data-preauth-fields", "action").children(
+							text(h, "Only these tools (optional)", "pattern", "", {
+								placeholder: "calendar.*",
+							}),
+						),
+					],
+					"",
+					"spend",
+				),
 			],
 		}),
 		Card(h, {
@@ -373,34 +380,41 @@ function toolsView<Msg>(h: Html.H<Msg>, d: Live["data"], confirm: Live["confirm"
 				),
 				h.div.attr("data-slot", "capability-add").children(
 					h.h4.children("Add a tool server"),
-					form(h, "capability-server", "Test and add server", [
-						text(h, "Server name", "name"),
-						choose(
-							h,
-							"Connection",
-							"transport",
-							[
-								["stdio", "Local command"],
-								["http", "Remote URL"],
-							],
-							"stdio",
-						),
-						h.div.attr("data-server-fields", "stdio").children(
-							text(h, "Command", "command"),
-							h.label.attr("data-slot", "setting-row").children(
-								h.span.children("Arguments, one per line"),
-								h.textarea.class("hudson-input").attrs({
-									name: "args",
-									"aria-label": "Arguments, one per line",
-									rows: "3",
-									spellcheck: "false",
-								}),
+					form(
+						h,
+						"capability-server",
+						"Test and add server",
+						[
+							text(h, "Server name", "name"),
+							choose(
+								h,
+								"Connection",
+								"transport",
+								[
+									["stdio", "Local command"],
+									["http", "Remote URL"],
+								],
+								"stdio",
 							),
-						),
-						h.div
-							.attr("data-server-fields", "http")
-							.children(text(h, "Server URL", "url", "", { type: "url" })),
-					]),
+							h.div.attr("data-server-fields", "stdio").children(
+								text(h, "Command", "command"),
+								h.label.attr("data-slot", "setting-row").children(
+									h.span.children("Arguments, one per line"),
+									h.textarea.class("hudson-input").attrs({
+										name: "args",
+										"aria-label": "Arguments, one per line",
+										rows: "3",
+										spellcheck: "false",
+									}),
+								),
+							),
+							h.div
+								.attr("data-server-fields", "http")
+								.children(text(h, "Server URL", "url", "", { type: "url" })),
+						],
+						"",
+						"stdio",
+					),
 				),
 			],
 		}),

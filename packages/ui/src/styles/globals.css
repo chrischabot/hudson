@@ -739,7 +739,7 @@
 	overflow-x: auto;
 }
 
-[data-thread-layout]:has(> .hudson-directory-sheet) {
+[data-thread-layout][data-sidebar-mode="compact-sheet"] {
 	grid-auto-rows: max-content;
 }
 .hudson-directory-sheet {
@@ -1016,7 +1016,7 @@
 	}
 }
 
-body:has([data-slot="hudson-app-shell"]) {
+body[data-hudson-shell="1"] {
 	margin: 0;
 }
 [data-slot="hudson-app-shell"],
@@ -1043,7 +1043,7 @@ body:has([data-slot="hudson-app-shell"]) {
 html[data-surface="mobile"] [data-slot="hudson-app-shell"] {
 	height: 100%;
 }
-[data-slot="hudson-app-shell"]:has(> [data-slot="deployment-notice-host"]) {
+[data-slot="hudson-app-shell"][data-has-notice="1"] {
 	grid-template-rows: auto minmax(0, 1fr);
 }
 [data-slot="deployment-notice-host"] {
@@ -1071,7 +1071,15 @@ html[data-surface="mobile"] [data-slot="hudson-app-shell"] {
 	grid-column: -2 / -1;
 	grid-row: -2 / -1;
 }
-[data-slot="hudson-workspace-column"]:has(> [data-slot="openai-signin-banner"]) {
+[data-slot="hudson-workspace-column"],
+[data-slot="split-panel"],
+[data-slot="split-primary"],
+[data-slot="hudson-main"] {
+	height: 100%;
+	min-height: 0;
+	min-width: 0;
+}
+[data-slot="hudson-app-shell"][data-has-signin="1"] [data-slot="hudson-workspace-column"] {
 	display: flex;
 	flex-direction: column;
 }
@@ -1085,19 +1093,12 @@ html[data-surface="mobile"] [data-slot="hudson-app-shell"] {
 	gap: 0.75rem;
 	flex-wrap: wrap;
 }
-[data-slot="hudson-workspace-column"]:has(> [data-slot="openai-signin-banner"])
+[data-slot="hudson-app-shell"][data-has-signin="1"]
+	[data-slot="hudson-workspace-column"]
 	> :not([data-slot="openai-signin-banner"]) {
 	flex: 1 1 0;
 	height: auto;
 	min-height: 0;
-}
-[data-slot="hudson-workspace-column"],
-[data-slot="split-panel"],
-[data-slot="split-primary"],
-[data-slot="hudson-main"] {
-	height: 100%;
-	min-height: 0;
-	min-width: 0;
 }
 [data-slot="split-secondary"],
 [data-slot="hudson-main"] {
@@ -2113,10 +2114,10 @@ table {
 [data-slot="dialog-body"] {
 	padding: 16px;
 }
-[data-slot="dialog-popup"]:has([data-slot="settings-screen"]) {
+[data-settings-open="true"] [data-slot="dialog-popup"] {
 	width: min(1024px, calc(100vw - 64px));
 }
-[data-slot="dialog-body"]:has([data-slot="settings-screen"]) {
+[data-settings-open="true"] [data-slot="dialog-body"] {
 	padding: 0;
 }
 [data-slot="settings-screen"] {
@@ -2192,10 +2193,8 @@ table {
 }
 [data-slot="switch-field"] [data-slot="switch"] {
 	grid-column: 2;
-	grid-row: 1;
-}
-[data-slot="switch-field"]:has([data-slot="switch-description"]) [data-slot="switch"] {
 	grid-row: 1 / span 2;
+	align-self: center;
 }
 [data-slot="switch-label"],
 [data-slot="switch-description"] {
@@ -2293,7 +2292,7 @@ table {
 	padding: 12px;
 	background: var(--sidebar);
 }
-[data-slot="hudson-app-shell"]:has(> .hudson-directory-sheet) {
+[data-slot="hudson-app-shell"][data-sidebar-mode="compact-sheet"] {
 	grid-auto-rows: max-content;
 }
 @media (pointer: coarse), (max-width: 1024px) {
@@ -2429,7 +2428,7 @@ table {
 [data-slot="directory-row-button"] [data-slot="badge"][data-variant="destructive"] {
 	color: var(--destructive);
 }
-[data-slot="hudson-app-shell"]:has([data-slot="thread-screen"]) > .hudson-directory-sheet {
+[data-slot="hudson-app-shell"][data-has-thread-screen="1"] > .hudson-directory-sheet {
 	position: absolute;
 	inset: auto;
 	align-self: start;
@@ -2437,7 +2436,7 @@ table {
 	padding: 0;
 	border: 0;
 }
-[data-slot="hudson-app-shell"]:has(> .hudson-directory-sheet) [data-slot="thread-header"] {
+[data-slot="hudson-app-shell"][data-sidebar-mode="compact-sheet"] [data-slot="thread-header"] {
 	padding-inline-start: 52px;
 	min-height: 48px;
 }
@@ -2871,21 +2870,21 @@ code[data-slot="tool-step-title"] {
 	gap: 4px;
 	margin-inline-start: auto;
 }
-[data-screen-form="preauth-add"]:has(option[value="spend"]:checked)
+[data-screen-form="preauth-add"][data-selected-value="spend"]
 	[data-preauth-fields]:not([data-preauth-fields~="spend"]),
-[data-screen-form="preauth-add"]:has(option[value="send"]:checked)
+[data-screen-form="preauth-add"][data-selected-value="send"]
 	[data-preauth-fields]:not([data-preauth-fields~="send"]),
-[data-screen-form="preauth-add"]:has(option[value="action"]:checked)
+[data-screen-form="preauth-add"][data-selected-value="action"]
 	[data-preauth-fields]:not([data-preauth-fields~="action"]),
-[data-screen-form="capability-server"]:has(option[value="stdio"]:checked)
+[data-screen-form="capability-server"][data-selected-value="stdio"]
 	[data-server-fields]:not([data-server-fields~="stdio"]),
-[data-screen-form="capability-server"]:has(option[value="http"]:checked)
+[data-screen-form="capability-server"][data-selected-value="http"]
 	[data-server-fields]:not([data-server-fields~="http"]),
-[data-screen-form="channel-connect"]:has(option[value="telegram"]:checked)
+[data-screen-form="channel-connect"][data-selected-value="telegram"]
 	[data-channel-fields]:not([data-channel-fields~="telegram"]),
-[data-screen-form="channel-connect"]:has(option[value="slack"]:checked)
+[data-screen-form="channel-connect"][data-selected-value="slack"]
 	[data-channel-fields]:not([data-channel-fields~="slack"]),
-[data-screen-form="channel-connect"]:has(option[value="imessage"]:checked) [data-channel-fields] {
+[data-screen-form="channel-connect"][data-selected-value="imessage"] [data-channel-fields] {
 	display: none;
 }
 @media (max-width: 700px) {

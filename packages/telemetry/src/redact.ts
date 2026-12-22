@@ -9,6 +9,27 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import type * as Scope from "effect/Scope";
+import {
+	advanceState,
+	type ByteRedactionStream,
+	type CredentialRange,
+	createByteRedactionStream,
+	createPatternByteRedactionStream,
+	createRegisteredByteRedactionStream,
+	type Matcher,
+	preferReplacement,
+	type Replacement,
+	type TextRedactionStream,
+	TrieState,
+} from "./redact-stream.ts";
+
+export {
+	type ByteRedactionStream,
+	type CredentialRange,
+	createByteRedactionStream,
+	createPatternByteRedactionStream,
+	type TextRedactionStream,
+};
 
 export class RedactorError extends Data.TaggedError("RedactorError")<{
 	readonly code: "invalid_secret" | "aborted";
@@ -30,24 +51,9 @@ export interface RegisteredSecretReceipt {
 	readonly length: number;
 }
 
-export interface CredentialRange {
-	readonly start: number;
-	readonly end: number;
-}
-
 export interface ActionPreviewResult {
 	readonly text: string;
 	readonly truncated: boolean;
-}
-
-export interface ByteRedactionStream {
-	readonly push: (chunk: Uint8Array) => Uint8Array;
-	readonly flush: () => Uint8Array;
-}
-
-export interface TextRedactionStream {
-	readonly push: (chunk: string) => string;
-	readonly flush: () => string;
 }
 
 export interface ThreadDisplayTextBlock {
@@ -611,21 +617,10 @@ function findLinearCredentialRanges(text: string): CredentialRange[] {
 const SECRET_ASSIGNMENT_PATTERN =
 	/\b(?:password|passphrase|pin\s*code|secret\s*key|api[_\s-]?key|access[_\s-]?token|private[_\s-]?key|ssn|social\s+security(?:\s+number)?|passport(?:\s+(?:number|no\.?))?|routing\s+number|cvv|cvc)\s*[:=#-]\s*\S+/iu;
 
-const DEFAULT_DIAGNOSTIC_KEYS: readonly string[] = [
-	"token",
-	"access_token",
-	"refresh_token",
-	"id_token",
-	"secret",
-	"client_secret",
-	"api_key",
-	"x-api-key",
-	"private_key",
-	"password",
-	"authorization",
-	"cookie",
-	"set-cookie",
-];
+const DEFAULT_DIAGNOSTIC_KEYS: readonly string[] =
+	"token access_token refresh_token id_token secret client_secret api_key x-api-key private_key password authorization cookie set-cookie".split(
+		" ",
+	);
 
 export function* credentialMatches(
 	text: string,
@@ -713,51 +708,9 @@ export function containsSecretOrIdentifier(text: string): boolean {
 	return false;
 }
 
-interface Replacement {
-	readonly length: number;
-	readonly placeholder: string;
-	readonly generation: number;
-}
-
 interface Hit {
 	readonly start: number;
 	readonly match: Replacement;
-}
-
-class TrieState {
-	readonly depth: number;
-	pendingLength = 0;
-	readonly edges = new Map<number, TrieState>();
-	failure: TrieState = this;
-	output: TrieState | undefined;
-	exactMatch: Replacement | undefined;
-	match: Replacement | undefined;
-
-	constructor(depth = 0) {
-		this.depth = depth;
-	}
-}
-
-interface Matcher {
-	readonly root: TrieState;
-	readonly maxLength: number;
-	readonly prefilter: readonly [string, Replacement][];
-}
-
-function preferReplacement(current: Replacement | undefined, candidate: Replacement): Replacement {
-	if (!current) return candidate;
-	if (candidate.length !== current.length) {
-		return candidate.length > current.length ? candidate : current;
-	}
-	return candidate.generation >= current.generation ? candidate : current;
-}
-
-function advanceState(root: TrieState, state: TrieState, unit: number): TrieState {
-	let cursor = state;
-	while (cursor !== root && !cursor.edges.has(unit)) {
-		cursor = cursor.failure;
-	}
-	return cursor.edges.get(unit) ?? root;
 }
 
 interface SecretRegistration {
@@ -905,150 +858,6 @@ function substitute(text: string, hits: readonly Hit[]): string {
 	return pieces.join("");
 }
 
-interface StreamCursor {
-	readonly matcher: Matcher;
-	state: TrieState;
-	startsBefore: number;
-}
-
-function createByteRedactionStream(current: () => Matcher | undefined): ByteRedactionStream {
-	let active: StreamCursor | undefined;
-	let retiring: StreamCursor[] = [];
-	const hits = new Map<number, Replacement>();
-	let emitted = 0;
-	let covered = 0;
-	let carry = Buffer.alloc(0);
-	let used = 0;
-
-	function scan(cursor: StreamCursor, bytes: Uint8Array, offset: number): void {
-		for (let i = 0; i < bytes.length; i++) {
-			const byte = bytes[i];
-			if (byte === undefined) continue;
-			cursor.state = advanceState(cursor.matcher.root, cursor.state, byte);
-			for (let node: TrieState | undefined = cursor.state; node !== undefined; node = node.output) {
-				const match = node.exactMatch;
-				if (!match) continue;
-				const start = offset + i + 1 - match.length;
-				if (start < cursor.startsBefore) {
-					hits.set(start, preferReplacement(hits.get(start), match));
-				}
-			}
-		}
-	}
-
-	function process(bytes: Uint8Array, final: boolean): Uint8Array {
-		const matcher = current();
-		// invariant(01-effect-v4-core-layers-protocol-store §RedactorLive): preserve identity fast-path when zero secrets are active and no carry remains
-		if (
-			!final &&
-			matcher === undefined &&
-			active === undefined &&
-			retiring.length === 0 &&
-			used === 0
-		) {
-			return bytes;
-		}
-		const offset = emitted + used;
-		if (active?.matcher !== matcher) {
-			if (active && active.state.pendingLength > 0) {
-				active.startsBefore = offset;
-				retiring.push(active);
-			}
-			active = matcher
-				? { matcher, state: matcher.root, startsBefore: Number.POSITIVE_INFINITY }
-				: undefined;
-			if (active && used > 0) {
-				scan(active, carry.subarray(0, used), emitted);
-			}
-		}
-		if (active && bytes.length > 0) {
-			scan(active, bytes, offset);
-		}
-		const end = offset + bytes.length;
-		let pending = active?.state.pendingLength ?? 0;
-		let bound = active?.matcher.maxLength ?? 0;
-		retiring = retiring.filter((cursor) => {
-			if (bytes.length > 0) scan(cursor, bytes, offset);
-			if (end - cursor.state.pendingLength >= cursor.startsBefore) return false;
-			pending = Math.max(pending, cursor.state.pendingLength);
-			bound = Math.max(bound, cursor.matcher.maxLength);
-			return true;
-		});
-		if (final) pending = 0;
-		const safe = end - pending;
-		const pieces: Uint8Array[] = [];
-
-		function appendPlain(start: number, stop: number): void {
-			if (start < offset && start < stop) {
-				pieces.push(carry.subarray(start - emitted, Math.min(offset, stop) - emitted));
-			}
-			if (stop > offset && stop > start) {
-				pieces.push(bytes.subarray(Math.max(start - offset, 0), stop - offset));
-			}
-		}
-
-		let next = Math.max(emitted, covered);
-		if (hits.size > 0) {
-			for (let start = emitted; start < safe; start++) {
-				const match = hits.get(start);
-				if (!match) continue;
-				hits.delete(start);
-				if (start + match.length <= covered) continue;
-				appendPlain(next, start);
-				pieces.push(Buffer.from(match.placeholder, "utf8"));
-				next = start + match.length;
-				covered = next;
-			}
-		}
-		appendPlain(next, safe);
-		const output =
-			pieces.length === 0
-				? new Uint8Array(0)
-				: pieces.length === 1 && used === 0
-					? (pieces[0] as Uint8Array)
-					: Buffer.concat(pieces);
-
-		const retained = Math.max(0, offset - safe);
-		if (pending > carry.length || carry.length > bound) {
-			const nextLen = Math.min(bound, Math.max(pending, carry.length * 2));
-			const expanded = Buffer.alloc(nextLen);
-			if (retained > 0) {
-				carry.copy(expanded, 0, used - retained, used);
-			}
-			// invariant(01-effect-v4-core-layers-protocol-store §RedactorLive): zero released carry buffers so partial secrets do not linger in memory
-			zeroize(carry);
-			carry = expanded;
-		} else if (retained > 0 && safe > emitted) {
-			carry.copyWithin(0, used - retained, used);
-		}
-		if (pending > retained) {
-			carry.set(bytes.subarray(bytes.length - pending + retained), retained);
-		}
-		if (used > pending && carry.length > 0) {
-			carry.fill(0, pending, Math.min(carry.length, used));
-		}
-		used = pending;
-		emitted = safe;
-
-		if (final) {
-			active = undefined;
-			retiring = [];
-			hits.clear();
-			zeroize(carry);
-			carry = Buffer.alloc(0);
-			emitted = 0;
-			covered = 0;
-			used = 0;
-		}
-		return output;
-	}
-
-	return {
-		push: (chunk: Uint8Array): Uint8Array => (chunk.length > 0 ? process(chunk, false) : chunk),
-		flush: (): Uint8Array => process(new Uint8Array(0), true),
-	};
-}
-
 function isHighSurrogate(code: number): boolean {
 	return code >= 0xd800 && code <= 0xdbff;
 }
@@ -1057,7 +866,7 @@ function createTextRedactionStream(
 	current: () => Matcher | undefined,
 	hasSecrets: () => boolean,
 ): TextRedactionStream {
-	const byteStream = createByteRedactionStream(current);
+	const byteStream = createRegisteredByteRedactionStream(current);
 	const encoder = new TextEncoder();
 	const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 	let hasBuffered = false;
@@ -1129,30 +938,9 @@ export function scrubActionPreview(
 	return { text: codePoints.slice(0, maxCodePoints).join(""), truncated: true };
 }
 
-const HOME_PATH_PROSE_STOPWORDS = new Set([
-	"a",
-	"an",
-	"and",
-	"as",
-	"at",
-	"by",
-	"for",
-	"from",
-	"in",
-	"into",
-	"is",
-	"of",
-	"on",
-	"or",
-	"over",
-	"the",
-	"then",
-	"to",
-	"under",
-	"via",
-	"was",
-	"with",
-]);
+const HOME_PATH_PROSE_STOPWORDS = new Set(
+	"a an and as at by for from in into is of on or over the then to under via was with".split(" "),
+);
 const QUOTED_UNIX_HOME_RE = /(?<=["'`])(?:\/Users\/|\/home\/)[^/\n\r"'`<>]+(?=\/)/gu;
 const QUOTED_WIN_HOME_RE = /(?<=["'`])[A-Za-z]:(\\{1,4})Users\1[^\\\n\r"'`<>]+(?=\1)/gu;
 const UNIX_HOME_WITH_SUBPATH_RE =
@@ -1373,12 +1161,18 @@ export interface RedactorService {
 	};
 	readonly diagnosticText: (text: string) => string;
 	readonly threadByteStream: () => ByteRedactionStream;
+	readonly diagnosticByteStream: () => ByteRedactionStream;
 	readonly threadTextStream: () => TextRedactionStream;
 	readonly scrubPath: (path: string, workspace?: string) => string;
 	readonly scrubActionPreview: (text: string, maxCodePoints?: number) => ActionPreviewResult;
 	readonly scrubMailText: (text: string, subject?: string) => string;
 	readonly redactToolResult: <T extends ThreadToolResult>(result: T) => T;
 	readonly redactThreadMessage: <T extends ThreadDisplayMessage>(message: T) => T;
+	readonly snapshotSecrets: () => readonly {
+		readonly handle: SecretHandleId;
+		readonly value: Redacted.Redacted<string>;
+	}[];
+	readonly onSecretsChanged: (listener: () => void) => () => void;
 	readonly dispose: () => Effect.Effect<void>;
 }
 
@@ -1388,10 +1182,15 @@ export class Redactor extends Context.Service<Redactor, RedactorService>()(
 
 export function createRedactor(): RedactorService {
 	const values = new Map<SecretHandleId, SecretRegistration>();
+	const listeners = new Set<() => void>();
 	const keys = new Set<string>(DEFAULT_DIAGNOSTIC_KEYS);
 	const patterns: RegExp[] = [...diagnosticCredentialPatterns];
 	let matchers: Partial<Record<"text" | "stream", Matcher>> = {};
 	let nextGeneration = 0;
+
+	function notifyListeners(): void {
+		for (const listener of listeners) listener();
+	}
 
 	function registeredMatcher(mode: "text" | "stream"): Matcher | undefined {
 		if (values.size === 0) return undefined;
@@ -1543,6 +1342,7 @@ export function createRedactor(): RedactorService {
 					const stored = Redacted.make(raw, { label: handle });
 					values.set(handle, { handle, redacted: stored, generation, forms });
 					matchers = {};
+					notifyListeners();
 					return { handle, sha256: hexDigest, length: byteLength };
 				},
 				catch: (error) =>
@@ -1563,6 +1363,7 @@ export function createRedactor(): RedactorService {
 					Redacted.wipeUnsafe(existing.redacted);
 					values.delete(handle);
 					matchers = {};
+					notifyListeners();
 				}
 			});
 		},
@@ -1587,7 +1388,12 @@ export function createRedactor(): RedactorService {
 		diagnosticText: (text: string): string => diagnosticText(text, service),
 
 		threadByteStream: (): ByteRedactionStream =>
-			createByteRedactionStream(() => registeredMatcher("stream")),
+			createRegisteredByteRedactionStream(() => registeredMatcher("stream")),
+
+		diagnosticByteStream: (): ByteRedactionStream =>
+			createByteRedactionStream(
+				createRegisteredByteRedactionStream(() => registeredMatcher("stream")),
+			),
 
 		threadTextStream: (): TextRedactionStream =>
 			createTextRedactionStream(
@@ -1691,12 +1497,26 @@ export function createRedactor(): RedactorService {
 			};
 		},
 
+		snapshotSecrets: () =>
+			Array.from(values.values(), (entry) => ({
+				handle: entry.handle,
+				value: entry.redacted,
+			})),
+
+		onSecretsChanged: (listener) => {
+			listeners.add(listener);
+			return () => {
+				listeners.delete(listener);
+			};
+		},
+
 		dispose() {
 			return Effect.sync(() => {
 				for (const entry of values.values()) {
 					Redacted.wipeUnsafe(entry.redacted);
 				}
 				values.clear();
+				listeners.clear();
 				matchers = {};
 			});
 		},

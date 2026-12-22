@@ -161,6 +161,7 @@ const LoosePageFact = Schema.Union([
 export const deviceContracts = {
 	"device.call": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			method: Schema.Literals([
 				"computer.status",

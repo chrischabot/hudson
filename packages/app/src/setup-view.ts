@@ -3,14 +3,20 @@ import type { SetupState } from "@hudson/protocol/frontstage";
 import { Badge, renderIcon } from "@hudson/ui";
 
 const ROLE_LABELS: Readonly<Record<string, string>> = {
+	chief: "Chief of staff",
 	manager: "Project manager",
-	ops: "Backstage Ops",
+	ops: "Housekeeping",
+	housekeeping: "Housekeeping",
+	janitor: "Housekeeping",
 	researcher: "Researcher",
 	"support-lead": "Support lead",
 	reviewer: "Reviewer",
 	accountant: "Accountant",
 	"backend-engineer": "Backend engineer",
 	designer: "Designer",
+	planner: "Planner",
+	writer: "Writer",
+	analyst: "Analyst",
 	mission: "Mission",
 };
 export const roleLabel = (role: string) =>

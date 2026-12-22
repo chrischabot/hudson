@@ -9,53 +9,202 @@ type ProjectRow = {
 	readonly name: string;
 	readonly status: string;
 	readonly draft?: string;
+	readonly runningCount: number;
+	readonly waitingCount: number;
+	readonly highestRank: number;
+	readonly blocked: boolean;
+	readonly prReadyCount: number;
+	readonly prBlockedCount: number;
+	readonly prTotalCount: number;
+	readonly latestDevelopment?: string;
 };
+
 const DRAFT_LABELS: Readonly<Record<string, string>> = {
 	preview: "Draft",
 	confirmed: "Starting",
 };
 
+const RANK_TONE_COLOR: Readonly<Record<number, string>> = {
+	4: "var(--mc-dot, #c5500b)",
+	3: "var(--mc-warn, #9a3412)",
+	2: "var(--mc-focus, #2458c6)",
+	1: "var(--mc-quiet, #696a72)",
+};
+
 function projectRows(data: AppWorkspaceData): readonly ProjectRow[] {
-	const rows = new Map<string, ProjectRow>();
+	const base = new Map<
+		string,
+		{ readonly id: string; readonly name: string; readonly status: string; readonly draft?: string }
+	>();
 	for (const [id, item] of data.directory.projects)
-		rows.set(id, { id, name: item.name, status: item.status });
+		base.set(id, { id, name: item.name, status: item.status });
 	const current = data.project;
 	if (current.projectId?.startsWith("proj_") && current.projectName)
-		rows.set(current.projectId, {
+		base.set(current.projectId, {
 			id: current.projectId,
 			name: current.projectName,
-			status: current.projectStatus ?? rows.get(current.projectId)?.status ?? "active",
+			status: current.projectStatus ?? base.get(current.projectId)?.status ?? "active",
 		});
 	for (const item of current.setupDirectory ?? []) {
-		const known = rows.get(item.id);
-		rows.set(item.id, {
+		const known = base.get(item.id);
+		base.set(item.id, {
 			id: item.id,
 			name: item.name || known?.name || "Untitled project",
 			status: item.status ?? known?.status ?? "active",
 			...(item.state !== "active" ? { draft: item.state } : {}),
 		});
 	}
-	return Array.from(rows.values()).filter((row) => row.status !== "deleted");
+
+	const stats = new Map<
+		string,
+		{
+			runningCount: number;
+			waitingCount: number;
+			highestRank: number;
+			blocked: boolean;
+			prReadyCount: number;
+			prBlockedCount: number;
+			prTotalCount: number;
+		}
+	>();
+	const ensureStats = (projectId: string) => {
+		let entry = stats.get(projectId);
+		if (!entry) {
+			entry = {
+				runningCount: 0,
+				waitingCount: 0,
+				highestRank: 0,
+				blocked: false,
+				prReadyCount: 0,
+				prBlockedCount: 0,
+				prTotalCount: 0,
+			};
+			stats.set(projectId, entry);
+		}
+		return entry;
+	};
+
+	for (const thread of data.directory.threads.values()) {
+		if (thread.lifecycle === "deleted" || thread.lifecycle === "archived") continue;
+		const projectId =
+			thread.container.kind === "project" &&
+			"projectId" in thread.container &&
+			typeof thread.container.projectId === "string"
+				? thread.container.projectId
+				: typeof thread.projectId === "string"
+					? thread.projectId
+					: undefined;
+		if (!projectId) continue;
+		const entry = ensureStats(projectId);
+		if (thread.activity.kind === "running") entry.runningCount += 1;
+		if (thread.activity.kind === "failed" || thread.activity.kind === "suspended") {
+			entry.blocked = true;
+		}
+		const att = thread.attention;
+		const attentionCount =
+			att.approvals + att.questions + att.planReviews + att.secrets + att.decisions;
+		if (attentionCount > 0 || thread.activity.kind === "waiting_user") {
+			entry.waitingCount += Math.max(1, attentionCount);
+			if (entry.highestRank < 2) entry.highestRank = 2;
+		}
+		for (const chip of data.deliverablesByThread?.get(thread.threadId) ?? []) {
+			if (chip.kind !== "pr") continue;
+			entry.prTotalCount += 1;
+			if (chip.status === "ready" || chip.status === "merged") entry.prReadyCount += 1;
+			else if (chip.status === "blocked" || chip.status === "failed") {
+				entry.prBlockedCount += 1;
+				entry.blocked = true;
+			}
+		}
+	}
+
+	const inboxCountedByProject = new Map<string, number>();
+	for (const item of data.inbox.shown) {
+		if (item.tab !== "needs_you" || !item.projectId) continue;
+		const entry = ensureStats(item.projectId);
+		inboxCountedByProject.set(item.projectId, (inboxCountedByProject.get(item.projectId) ?? 0) + 1);
+		if (item.priority.level > entry.highestRank) entry.highestRank = item.priority.level;
+		if (item.kind === "failure") entry.blocked = true;
+	}
+	for (const [projectId, count] of inboxCountedByProject) {
+		const entry = ensureStats(projectId);
+		if (count > entry.waitingCount) entry.waitingCount = count;
+	}
+
+	const leading = data.inbox.leading;
+	return Array.from(base.values())
+		.filter((row) => row.status !== "deleted")
+		.map((row) => {
+			const entry = ensureStats(row.id);
+			return {
+				...row,
+				...entry,
+				...(leading && leading.scope === row.id ? { latestDevelopment: leading.text } : {}),
+			};
+		});
 }
 
 function projectEntry<Msg>(h: Html.H<Msg>, row: ProjectRow) {
+	const rankColor = RANK_TONE_COLOR[row.highestRank] ?? "var(--mc-quiet, #696a72)";
+	const prSummary =
+		row.prTotalCount > 0
+			? row.prBlockedCount > 0
+				? `${row.prBlockedCount} PR blocked`
+				: `${row.prReadyCount}/${row.prTotalCount} PR ready`
+			: null;
 	return h.button
 		.key(row.id)
 		.attrs({
 			type: "button",
 			"data-slot": "project-entry",
 			"data-project-status": row.status,
+			"data-project-blocked": row.blocked ? "true" : "false",
+			"data-project-rank": String(row.highestRank),
 			"data-room-action": row.draft ? "review-setup" : "open-project",
 			"data-room-value": row.id,
 		})
 		.children(
-			renderIcon(h, "folder", { size: 16 }),
-			h.span.children(row.name),
-			row.draft
-				? Badge(h, { variant: "secondary", children: DRAFT_LABELS[row.draft] ?? "Draft" })
-				: row.status === "paused"
-					? Badge(h, { variant: "outline", children: "Paused" })
-					: null,
+			h.div
+				.attr("data-slot", "project-entry-head")
+				.children(
+					renderIcon(h, "folder", { size: 16 }),
+					h.span.attr("data-slot", "project-entry-name").children(row.name),
+					row.draft
+						? Badge(h, { variant: "secondary", children: DRAFT_LABELS[row.draft] ?? "Draft" })
+						: row.status === "paused"
+							? Badge(h, { variant: "outline", children: "Paused" })
+							: null,
+					row.blocked
+						? Badge(h, { variant: "destructive", children: "Blocked" }).attr(
+								"data-slot",
+								"project-blocked-badge",
+							)
+						: null,
+				),
+			row.runningCount > 0 || row.waitingCount > 0 || prSummary !== null
+				? h.div.attr("data-slot", "project-entry-metrics").children(
+						row.runningCount > 0
+							? h.span
+									.attr("data-slot", "project-metric-running")
+									.children(`${row.runningCount} running`)
+							: null,
+						row.waitingCount > 0
+							? h.span
+									.attrs({
+										"data-slot": "project-metric-waiting",
+										"data-rank": String(row.highestRank),
+									})
+									.style({ color: rankColor, fontWeight: "600" })
+									.children(`${row.waitingCount} waiting`)
+							: null,
+						prSummary !== null
+							? h.span.attr("data-slot", "project-metric-pr").children(prSummary)
+							: null,
+					)
+				: null,
+			row.latestDevelopment !== undefined
+				? h.p.attr("data-slot", "project-entry-development").children(row.latestDevelopment)
+				: null,
 		);
 }
 

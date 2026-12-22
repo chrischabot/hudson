@@ -162,9 +162,11 @@ function answerRow<Msg>(
 		more ? `answer-${index}-more` : "",
 		outcome?.blocked && shared ? "answers-held" : "",
 	].filter(Boolean);
+	const isRecommended = action?.kind === "decision" && action.recommended === index;
 	return h.label
 		.key(option)
 		.attrs({
+			"data-option-index": String(index),
 			"data-checked": chosen ? "true" : "false",
 			"data-blocked": outcome?.blocked ? "true" : "false",
 		})
@@ -179,6 +181,28 @@ function answerRow<Msg>(
 				.checked(chosen)
 				.on("change", () => emit({ kind: "choose", index })),
 			h.span.attr("id", `answer-${index}`).children(option),
+			isRecommended
+				? h.span
+						.attrs({ "data-slot": "inbox-recommended-badge" })
+						.style({
+							fontSize: "12px",
+							fontWeight: "600",
+							padding: "1px 7px",
+							borderRadius: "999px",
+							background: "var(--mc-hover)",
+						})
+						.children("Recommended")
+				: null,
+			h.kbd
+				.attrs({ "data-slot": "inbox-option-key", "aria-hidden": "true" })
+				.style({
+					marginInlineStart: "auto",
+					padding: "1px 6px",
+					borderRadius: "5px",
+					border: "1px solid var(--mc-line)",
+					fontSize: "12px",
+				})
+				.children(String.fromCharCode(65 + index)),
 			more
 				? h.div
 						.attrs({ id: `answer-${index}-more`, "data-slot": "inbox-outcome" })
@@ -214,7 +238,8 @@ export function choices<Msg>(h: Html.H<Msg>, detail: InboxDetail, emit: Emit<Msg
 				),
 			);
 	}
-	return questionsOf(action).map((question) =>
+	const questionList = questionsOf(action);
+	return questionList.map((question) =>
 		h.fieldset
 			.key(question.id)
 			.attr("data-slot", "inbox-choices")
@@ -222,11 +247,14 @@ export function choices<Msg>(h: Html.H<Msg>, detail: InboxDetail, emit: Emit<Msg
 				h.legend
 					.attr("data-said", question.question === detail.item?.ask ? "true" : "false")
 					.children(question.question),
-				(question.options ?? []).map((option) => {
+				(question.options ?? []).map((option, optIndex) => {
 					const on = detail.answers.selected[question.id]?.includes(option.label) === true;
 					return h.label
 						.key(option.label)
-						.attr("data-checked", on ? "true" : "false")
+						.attrs({
+							"data-option-index": String(optIndex),
+							"data-checked": on ? "true" : "false",
+						})
 						.children(
 							h.input
 								.attrs({
@@ -244,6 +272,16 @@ export function choices<Msg>(h: Html.H<Msg>, detail: InboxDetail, emit: Emit<Msg
 								),
 							h.span.children(option.label),
 							option.description ? h.small.children(option.description) : null,
+							h.kbd
+								.attrs({ "data-slot": "inbox-option-key", "aria-hidden": "true" })
+								.style({
+									marginInlineStart: "auto",
+									padding: "1px 6px",
+									borderRadius: "5px",
+									border: "1px solid var(--mc-line)",
+									fontSize: "12px",
+								})
+								.children(String.fromCharCode(65 + optIndex)),
 						);
 				}),
 				h.input
@@ -255,6 +293,12 @@ export function choices<Msg>(h: Html.H<Msg>, detail: InboxDetail, emit: Emit<Msg
 					})
 					.value(detail.answers.text[question.id] ?? "")
 					.on("input", ({ value }) => emit({ kind: "answer-text", id: question.id, value })),
+				questionList.length > 1
+					? h.button
+							.attrs({ type: "button", "data-slot": "inbox-skip-question" })
+							.on("click", () => emit({ kind: "answer-text", id: question.id, value: "Skipped" }))
+							.children("Skip this question")
+					: null,
 			),
 	);
 }

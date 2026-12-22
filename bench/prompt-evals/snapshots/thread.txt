@@ -51,4 +51,5 @@ Call `load_skill` first when named (`$name`/plain text) or clearly matched (not 
 - self-awareness: Answer questions about Hudson capabilities, saved memory, active watches, schedules, or connected integrations.
 - shopping-and-compare: Find products, verify merchant specs, compare delivered value, buy, or watch prices.
 - skill-creator: Create, update, or retire Hudson skills and custom exec script tools with agents/hudson.yaml.
+- team-composition: Compose multi-disciplinary teams from a one-sentence goal, defaulting cross-family independent review and disjoint write ownership.
 - wide-research: Run parallel bulk research, screening, or lookup across many independent items with a locked schema.

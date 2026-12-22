@@ -1,9 +1,16 @@
 import { canonicalJson } from "@hudson/protocol/canonical";
+import {
+	type CoordinatorStateDoc,
+	CoordinatorStateDocSchema,
+	type DelegatedCapabilityGrant,
+	DelegatedCapabilityGrantSchema,
+} from "@hudson/protocol/frontstage";
 import { HostId, PositiveInt, ThreadId } from "@hudson/protocol/ids";
 import type { SqliteReadSyncTx, SqliteSyncTx } from "@hudson/store/sqlite";
 import * as Schema from "effect/Schema";
 import { LEADING_OPS, WORK_ASK_OPS } from "./agent-tables.ts";
 import type { ApplyRequest, ProjectGrantClaims } from "./home.ts";
+import { pathsFor } from "./mission-paths.ts";
 import { RefusalSignal } from "./refusals.ts";
 import { WORK_REVIEW_POLICIES_DDL } from "./work-policy.ts";
 export const principalDdl = [
@@ -354,3 +361,436 @@ export const directDdl = [
 	`CREATE TABLE executive_capabilities(scope TEXT NOT NULL,effect_key TEXT NOT NULL,beneficiary TEXT NOT NULL,generation INTEGER NOT NULL,digest TEXT NOT NULL,expires_ms INTEGER NOT NULL,
 		authority_ref TEXT NOT NULL,revoked INTEGER NOT NULL DEFAULT 0 CHECK(revoked IN(0,1)),PRIMARY KEY(scope,effect_key)) STRICT`,
 ];
+
+const WRITE_OPERATIONS = new Set([
+	"apply_patch",
+	"write",
+	"edit",
+	"git_commit",
+	"publish",
+	"workspace_handoff",
+	"workspace_sync",
+]);
+
+const BUILD_OR_DISPATCH_OPERATIONS = new Set([
+	...WRITE_OPERATIONS,
+	"mission_dispatch",
+	"spawn_agent",
+	"work_assign",
+]);
+
+function ensureDelegatedGrantTables(tx: SqliteSyncTx): void {
+	tx.run(
+		`CREATE TABLE IF NOT EXISTS delegated_capability_grants(grant_id TEXT PRIMARY KEY,scope TEXT NOT NULL,mission_id TEXT NOT NULL,thread_id TEXT NOT NULL,role_id TEXT NOT NULL,stage TEXT NOT NULL,read_only INTEGER NOT NULL CHECK(read_only IN (0,1)),owned_paths_json TEXT NOT NULL CHECK(json_valid(owned_paths_json)),plan_built INTEGER NOT NULL DEFAULT 1 CHECK(plan_built IN (0,1)),plan_revision INTEGER,base_branch TEXT,worktree_path TEXT,expires_ms INTEGER NOT NULL,revoked INTEGER NOT NULL DEFAULT 0 CHECK(revoked IN (0,1)),created_ms INTEGER NOT NULL,updated_ms INTEGER NOT NULL) STRICT`,
+	);
+	tx.run(
+		"CREATE INDEX IF NOT EXISTS idx_delegated_grants_thread ON delegated_capability_grants(scope,thread_id,revoked)",
+	);
+}
+
+function ensureCoordinatorStateTable(tx: SqliteSyncTx): void {
+	tx.run(
+		`CREATE TABLE IF NOT EXISTS coordinator_state_docs(scope TEXT NOT NULL,mission_id TEXT NOT NULL,thread_id TEXT NOT NULL,revision INTEGER NOT NULL CHECK(revision>=0),doc_json TEXT NOT NULL CHECK(json_valid(doc_json)),updated_ms INTEGER NOT NULL,PRIMARY KEY(scope,thread_id)) STRICT, WITHOUT ROWID`,
+	);
+}
+
+function hasGrantsTable(tx: SqliteReadSyncTx): boolean {
+	return (
+		tx.get(
+			"SELECT 1 FROM sqlite_schema WHERE type='table' AND name='delegated_capability_grants'",
+		) !== undefined
+	);
+}
+
+function pathsOverlap(a: readonly string[], b: readonly string[]): boolean {
+	return a.some((p) =>
+		b.some(
+			(q) => p === "" || q === "" || p === q || p.startsWith(`${q}/`) || q.startsWith(`${p}/`),
+		),
+	);
+}
+
+function normalizePathValue(targetPath: string): string {
+	const cleaned = targetPath.replaceAll("\\", "/").replace(/\/+/gu, "/").replace(/^\.\//u, "");
+	return cleaned.replace(/\/+$/u, "");
+}
+
+function pathWithinOwned(targetPath: string, ownedPaths: readonly string[]): boolean {
+	if (ownedPaths.length === 0) return false;
+	const normalized = normalizePathValue(targetPath);
+	if (!normalized || normalized.startsWith("../") || normalized === "..") return false;
+	return ownedPaths.some(
+		(root) => root === "" || normalized === root || normalized.startsWith(`${root}/`),
+	);
+}
+
+export function issueDelegatedGrant(
+	tx: SqliteSyncTx,
+	input: DelegatedCapabilityGrant,
+	nowMs: number,
+	excludeThreadIds?: readonly string[],
+): DelegatedCapabilityGrant {
+	ensureDelegatedGrantTables(tx);
+	const decoded = Schema.decodeUnknownOption(DelegatedCapabilityGrantSchema)(input);
+	if (decoded._tag === "None") {
+		throw new RefusalSignal("invalid_args", { detail: "Invalid DelegatedCapabilityGrant." });
+	}
+	const grant = decoded.value;
+	if (
+		grant.baseBranch !== undefined &&
+		(grant.baseBranch.startsWith("-") || /[\0\r\n]/u.test(grant.baseBranch))
+	) {
+		throw new RefusalSignal("invalid_args", {
+			detail: "Invalid baseBranch in DelegatedCapabilityGrant.",
+		});
+	}
+	const isReviewer = grant.roleId === "reviewer" || grant.stage === "review";
+	const normalizedPaths = pathsFor(grant.ownedPaths);
+	if (isReviewer && (!grant.readOnly || normalizedPaths.length > 0)) {
+		throw new RefusalSignal("invalid_grant", {
+			detail: "Reviewer grants must be readOnly with empty ownedPaths.",
+		});
+	}
+	if (grant.readOnly && normalizedPaths.length > 0) {
+		throw new RefusalSignal("invalid_grant", {
+			detail: "Read-only grants cannot own write paths.",
+		});
+	}
+	if (!grant.readOnly && normalizedPaths.length > 0 && !grant.revoked) {
+		const activePeers = tx.all<{ thread_id: string; owned_paths_json: string }>(
+			"SELECT thread_id, owned_paths_json FROM delegated_capability_grants WHERE scope=? AND mission_id=? AND thread_id<>? AND revoked=0 AND read_only=0 AND (expires_ms=0 OR expires_ms>?)",
+			grant.scope,
+			grant.missionId,
+			grant.threadId,
+			nowMs,
+		);
+		for (const peer of activePeers) {
+			if (excludeThreadIds?.includes(peer.thread_id)) continue;
+			const peerPaths = JSON.parse(peer.owned_paths_json) as readonly string[];
+			if (pathsOverlap(normalizedPaths, peerPaths)) {
+				throw new RefusalSignal("area_conflict", {
+					detail: `Owned paths overlap active grant for ${peer.thread_id}.`,
+				});
+			}
+		}
+	}
+	const normalized: DelegatedCapabilityGrant = {
+		...grant,
+		ownedPaths: normalizedPaths,
+	};
+	tx.run(
+		`INSERT INTO delegated_capability_grants(
+			grant_id, scope, mission_id, thread_id, role_id, stage, read_only,
+			owned_paths_json, plan_built, plan_revision, base_branch, worktree_path,
+			expires_ms, revoked, created_ms, updated_ms
+		) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(grant_id) DO UPDATE SET
+			role_id=excluded.role_id,
+			stage=excluded.stage,
+			read_only=excluded.read_only,
+			owned_paths_json=excluded.owned_paths_json,
+			plan_built=excluded.plan_built,
+			plan_revision=excluded.plan_revision,
+			base_branch=excluded.base_branch,
+			worktree_path=excluded.worktree_path,
+			expires_ms=excluded.expires_ms,
+			revoked=excluded.revoked,
+			updated_ms=excluded.updated_ms`,
+		normalized.grantId,
+		normalized.scope,
+		normalized.missionId,
+		normalized.threadId,
+		normalized.roleId,
+		normalized.stage,
+		Number(normalized.readOnly),
+		canonicalJson(normalized.ownedPaths),
+		Number(normalized.planBuilt),
+		normalized.planRevision ?? null,
+		normalized.baseBranch ?? null,
+		normalized.worktreePath ?? null,
+		normalized.expiresMs,
+		Number(normalized.revoked),
+		nowMs,
+		nowMs,
+	);
+	return normalized;
+}
+
+export function revokeMissionGrants(
+	tx: SqliteSyncTx,
+	scope: string,
+	missionId: string,
+	nowMs: number,
+	threadId?: string,
+): number {
+	if (!hasGrantsTable(tx)) return 0;
+	return tx.run(
+		"UPDATE delegated_capability_grants SET revoked=1, updated_ms=? WHERE scope=? AND mission_id=? AND (? IS NULL OR thread_id=?) AND revoked=0",
+		nowMs,
+		scope,
+		missionId,
+		threadId ?? null,
+		threadId ?? null,
+	).changes;
+}
+
+export function markPlanBuiltForGrants(
+	tx: SqliteSyncTx,
+	scope: string,
+	missionId: string,
+	planRevision: number,
+	nowMs: number,
+): number {
+	if (!hasGrantsTable(tx)) return 0;
+	return tx.run(
+		"UPDATE delegated_capability_grants SET plan_built=1, plan_revision=?, updated_ms=? WHERE scope=? AND mission_id=? AND revoked=0",
+		planRevision,
+		nowMs,
+		scope,
+		missionId,
+	).changes;
+}
+
+interface DelegatedGrantRow {
+	readonly grant_id: string;
+	readonly scope: string;
+	readonly mission_id: string;
+	readonly thread_id: string;
+	readonly role_id: string;
+	readonly stage: string;
+	readonly read_only: number;
+	readonly owned_paths_json: string;
+	readonly plan_built: number;
+	readonly plan_revision: number | null;
+	readonly base_branch: string | null;
+	readonly worktree_path: string | null;
+	readonly expires_ms: number;
+	readonly revoked: number;
+}
+
+export function listDelegatedGrants(
+	tx: SqliteReadSyncTx,
+	scope: string,
+	missionId?: string,
+): readonly DelegatedCapabilityGrant[] {
+	if (!hasGrantsTable(tx)) return [];
+	const rows = missionId
+		? tx.all<DelegatedGrantRow>(
+				"SELECT * FROM delegated_capability_grants WHERE scope=? AND mission_id=? ORDER BY created_ms, grant_id",
+				scope,
+				missionId,
+			)
+		: tx.all<DelegatedGrantRow>(
+				"SELECT * FROM delegated_capability_grants WHERE scope=? ORDER BY created_ms, grant_id",
+				scope,
+			);
+	return rows.map((row) =>
+		Schema.decodeUnknownSync(DelegatedCapabilityGrantSchema)({
+			grantId: row.grant_id,
+			scope: row.scope,
+			missionId: row.mission_id,
+			threadId: row.thread_id,
+			roleId: row.role_id,
+			stage: row.stage,
+			readOnly: row.read_only === 1,
+			ownedPaths: JSON.parse(row.owned_paths_json),
+			planBuilt: row.plan_built === 1,
+			...(row.plan_revision !== null ? { planRevision: row.plan_revision } : {}),
+			...(row.base_branch !== null ? { baseBranch: row.base_branch } : {}),
+			...(row.worktree_path !== null ? { worktreePath: row.worktree_path } : {}),
+			expiresMs: row.expires_ms,
+			revoked: row.revoked === 1,
+		}),
+	);
+}
+
+export function assertGrantAllowsOperation(
+	tx: SqliteReadSyncTx,
+	input: {
+		readonly scope: string;
+		readonly threadId: string;
+		readonly op: string;
+		readonly targetPath?: string;
+		readonly nowMs: number;
+	},
+): void {
+	if (!hasGrantsTable(tx)) return;
+	const rows = tx.all<{
+		read_only: number;
+		owned_paths_json: string;
+		plan_built: number;
+	}>(
+		"SELECT read_only, owned_paths_json, plan_built FROM delegated_capability_grants WHERE scope=? AND thread_id=? AND revoked=0 AND (expires_ms=0 OR expires_ms>?) ORDER BY updated_ms DESC",
+		input.scope,
+		input.threadId,
+		input.nowMs,
+	);
+	if (rows.length === 0) return;
+	for (const row of rows) {
+		if (row.plan_built === 0 && BUILD_OR_DISPATCH_OPERATIONS.has(input.op)) {
+			throw new RefusalSignal("invalid_grant", {
+				detail: "Thread is bound to an unbuilt plan and remains read-only until Build is clicked.",
+			});
+		}
+		if (row.read_only === 1 && WRITE_OPERATIONS.has(input.op)) {
+			throw new RefusalSignal("invalid_grant", {
+				detail: `Operation ${input.op} is refused under a readOnly DelegatedCapabilityGrant.`,
+			});
+		}
+		if (input.targetPath !== undefined && WRITE_OPERATIONS.has(input.op)) {
+			const owned = JSON.parse(row.owned_paths_json) as readonly string[];
+			if (owned.length > 0 && !pathWithinOwned(input.targetPath, owned)) {
+				throw new RefusalSignal("out_of_scope", {
+					detail: `Path '${input.targetPath}' is outside granted ownedPaths.`,
+				});
+			}
+		}
+	}
+}
+
+export function resolveGrantWorktreeSpec(grant: DelegatedCapabilityGrant): {
+	readonly baseBranch: string;
+	readonly worktreePath: string | undefined;
+	readonly readOnly: boolean;
+	readonly ownedPaths: readonly string[];
+} {
+	return {
+		baseBranch: grant.baseBranch ?? "HEAD",
+		worktreePath: grant.worktreePath,
+		readOnly: grant.readOnly,
+		ownedPaths: grant.ownedPaths,
+	};
+}
+
+export function enforceDelegatedSpawnGrant(
+	tx: SqliteSyncTx,
+	input: {
+		readonly scope: string;
+		readonly missionId: string;
+		readonly childThreadId: string;
+		readonly parentThreadId?: string | undefined;
+		readonly role: "staff" | "leaf" | "reviewer";
+		readonly stage?: string | undefined;
+		readonly writePaths: readonly string[];
+		readonly baseBranch?: string | undefined;
+		readonly nowMs: number;
+	},
+): void {
+	const stage = (input.stage ??
+		(input.role === "reviewer" ? "review" : "build")) as DelegatedCapabilityGrant["stage"];
+	const readOnly = input.role === "reviewer" || stage === "review";
+	if (readOnly && input.writePaths.length > 0)
+		throw new RefusalSignal("invalid_grant", { detail: "A reviewer cannot own write_paths." });
+	issueDelegatedGrant(
+		tx,
+		{
+			grantId: `dg:${input.missionId}:${input.childThreadId}`,
+			scope: input.scope,
+			missionId: input.missionId,
+			threadId: Schema.decodeUnknownSync(ThreadId)(input.childThreadId),
+			roleId: input.role === "reviewer" ? "reviewer" : "backend-engineer",
+			stage,
+			readOnly,
+			ownedPaths: readOnly ? [] : input.writePaths,
+			planBuilt: true,
+			...(input.baseBranch ? { baseBranch: input.baseBranch } : {}),
+			expiresMs: 0,
+			revoked: false,
+		},
+		input.nowMs,
+		input.parentThreadId ? [input.parentThreadId] : undefined,
+	);
+}
+
+const EMPTY_COORDINATOR_DOC: CoordinatorStateDoc = {
+	revision: 0,
+	integrationBranch: null,
+	pausedResumeOrder: null,
+	workers: [],
+	openGates: [],
+	notes: "",
+};
+
+export function readCoordinatorStateDoc(
+	tx: SqliteReadSyncTx,
+	scope: string,
+	threadId: string,
+): CoordinatorStateDoc {
+	if (
+		tx.get("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='coordinator_state_docs'") ===
+		undefined
+	) {
+		return EMPTY_COORDINATOR_DOC;
+	}
+	const row = tx.get<{ doc_json: string }>(
+		"SELECT doc_json FROM coordinator_state_docs WHERE scope=? AND thread_id=?",
+		scope,
+		threadId,
+	);
+	if (!row) return EMPTY_COORDINATOR_DOC;
+	return Schema.decodeUnknownSync(CoordinatorStateDocSchema)(JSON.parse(row.doc_json));
+}
+
+export function upsertCoordinatorStateDoc(
+	tx: SqliteSyncTx,
+	input: {
+		readonly scope: string;
+		readonly missionId: string;
+		readonly threadId: string;
+		readonly expectedRevision: number;
+		readonly doc: Omit<CoordinatorStateDoc, "revision">;
+		readonly nowMs: number;
+	},
+): CoordinatorStateDoc {
+	ensureCoordinatorStateTable(tx);
+	const current = readCoordinatorStateDoc(tx, input.scope, input.threadId);
+	if (current.revision !== input.expectedRevision)
+		throw new RefusalSignal("stale_revision", {
+			detail: `CoordinatorStateDoc revision mismatch: expected ${input.expectedRevision}, found ${current.revision}.`,
+		});
+	const next: CoordinatorStateDoc = { ...input.doc, revision: input.expectedRevision + 1 };
+	const decoded = Schema.decodeUnknownOption(CoordinatorStateDocSchema)(next);
+	if (decoded._tag === "None")
+		throw new RefusalSignal("invalid_args", {
+			detail: "CoordinatorStateDoc exceeds bounds or fails schema validation.",
+		});
+	tx.run(
+		`INSERT INTO coordinator_state_docs(scope, mission_id, thread_id, revision, doc_json, updated_ms)
+		 VALUES(?,?,?,?,?,?)
+		 ON CONFLICT(scope, thread_id) DO UPDATE SET
+			mission_id=excluded.mission_id,
+			revision=excluded.revision,
+			doc_json=excluded.doc_json,
+			updated_ms=excluded.updated_ms`,
+		input.scope,
+		input.missionId,
+		input.threadId,
+		decoded.value.revision,
+		canonicalJson(decoded.value),
+		input.nowMs,
+	);
+	return decoded.value;
+}
+
+export function patchCoordinatorStateDoc(
+	tx: SqliteSyncTx,
+	input: {
+		readonly scope: string;
+		readonly missionId: string;
+		readonly threadId: string;
+		readonly expectedRevision: number;
+		readonly patch: Partial<Omit<CoordinatorStateDoc, "revision">>;
+		readonly nowMs: number;
+	},
+): CoordinatorStateDoc {
+	const current = readCoordinatorStateDoc(tx, input.scope, input.threadId);
+	const { revision: _rev, ...rest } = current;
+	return upsertCoordinatorStateDoc(tx, {
+		scope: input.scope,
+		missionId: input.missionId,
+		threadId: input.threadId,
+		expectedRevision: input.expectedRevision,
+		doc: { ...rest, ...input.patch },
+		nowMs: input.nowMs,
+	});
+}

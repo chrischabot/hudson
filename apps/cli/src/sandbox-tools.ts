@@ -22,6 +22,12 @@ import { Readable } from "node:stream";
 import { toolsSocketPath } from "@hudson/host/environments";
 import { FlyMachines } from "@hudson/host/sandbox-fly";
 import { encodeToolsHeader, type ToolsHeader, validToolsHeader } from "@hudson/host/tools-socket";
+import { buildKeeperSpawnSpec } from "@hudson/policy/sandbox-keeper";
+import {
+	buildSystemdScopeArgv,
+	buildTransientScopeUnit,
+	buildTransientSubSliceUnit,
+} from "@hudson/policy/sandbox-linux";
 import { processExitCodes } from "@hudson/protocol/exit-codes";
 import type { FsEntryKind, ProcessSignal } from "@hudson/protocol/tools-proxy";
 import {
@@ -32,6 +38,7 @@ import {
 	serveSandboxProxy,
 } from "@hudson/runner/sandbox-proxy";
 import { SandboxProxyError } from "@hudson/runner/types";
+import { killGroupUntilEmptySync } from "@hudson/store/proc-lifecycle";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import type { VerbContext } from "./verbs/support.ts";
@@ -143,9 +150,37 @@ const localBackend = (rootPath: string): SandboxProxyBackend => {
 	const procExec: SandboxProxyBackend["procExec"] = (params) =>
 		Effect.gen(function* () {
 			const startedMs = performance.now();
-			const child = spawn(params.command, [...params.args], {
-				cwd: yield* attempt(() => inside(params.cwd ?? ".")),
-				env: params.clearEnv ? { ...params.env } : { ...process.env, ...params.env },
+			const cwd = yield* attempt(() => inside(params.cwd ?? "."));
+			const baseEnv = params.clearEnv ? { ...params.env } : { ...process.env, ...params.env };
+			let execCmd = params.command;
+			let execArgs: string[] = [...params.args];
+			let execEnv: Record<string, string | undefined> = baseEnv;
+			if (process.platform === "linux" && baseEnv.HUDSON_LINUX_SUBSLICE === "1") {
+				const cleanEnv: Record<string, string> = {};
+				for (const [k, v] of Object.entries(baseEnv)) if (v !== undefined) cleanEnv[k] = v;
+				const keeper = buildKeeperSpawnSpec({
+					cliExecutable: process.execPath,
+					childArgv: [params.command, ...params.args],
+					cwd,
+					env: cleanEnv,
+					externalTurn: baseEnv.HUDSON_EXTERNAL_TURN === "1",
+				});
+				const scopeArgv = buildSystemdScopeArgv({
+					scopeUnit: buildTransientScopeUnit(crypto.randomUUID()),
+					subSlice: buildTransientSubSliceUnit("pid", String(process.pid)),
+					...(baseEnv.HUDSON_OWNER_UNIT !== undefined
+						? { ownerUnit: baseEnv.HUDSON_OWNER_UNIT }
+						: {}),
+					cwd,
+					commandArgv: [keeper.executable, ...keeper.args],
+				});
+				execCmd = scopeArgv[0];
+				execArgs = scopeArgv.slice(1);
+				execEnv = keeper.env;
+			}
+			const child = spawn(execCmd, execArgs, {
+				cwd,
+				env: execEnv,
 				stdio: [params.stdinMode === "stream" ? "pipe" : "ignore", "pipe", "pipe"],
 				detached: true,
 			});
@@ -161,6 +196,9 @@ const localBackend = (rootPath: string): SandboxProxyBackend => {
 			});
 			let timedOut = false;
 			const deliver = (signal: ProcessSignal) => {
+				if (signal === "SIGKILL" && pid > 1) {
+					return killGroupUntilEmptySync(pid, { leaderPid: pid });
+				}
 				try {
 					process.kill(-pid, signal);
 					return true;

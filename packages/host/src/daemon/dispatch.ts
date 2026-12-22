@@ -1,15 +1,21 @@
 import { hexEncode, sha256 } from "@hudson/protocol/crypto";
 import { RpDeliverResult } from "@hudson/protocol/rp";
+import { StoreLockHeld } from "@hudson/store/sqlite";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
+import { getRunAdmissionForStore, type RunAdmissionService, wakeIdleLoop } from "../admission.ts";
 import { asRecord, generateDaemonUlid, utf8Encoder } from "../call-support.ts";
 import type { DeliveryLedgerService } from "../deliveries.ts";
 import type { ExecutionEnvironmentService } from "../environments.ts";
+import { getErrorRouterForStore } from "../error-router.ts";
 import type { HostStoreError } from "../errors.ts";
+import type { GatewayOutageMonitorService } from "../gateway-outage-monitor.ts";
 import type { HostIdentityRecord } from "../identity.ts";
 import { missionPhase } from "../mission-phase.ts";
+import type { PowerInhibitorService } from "../power-inhibitor.ts";
 import type { RpSocketListenerHandle, RunnerSupervisorService } from "../runners.ts";
 import type { HostSchedulerService } from "../scheduler.ts";
 import type { ChannelPublisherService } from "../session.ts";
@@ -76,6 +82,9 @@ export const makeDeliveryDispatcher =
 		deliveries,
 		publisher,
 		runners,
+		admission,
+		gatewayOutageMonitor,
+		powerInhibitor,
 		options,
 		wakes,
 	}: {
@@ -87,44 +96,68 @@ export const makeDeliveryDispatcher =
 		readonly deliveries: DeliveryLedgerService;
 		readonly publisher: ChannelPublisherService;
 		readonly runners: RunnerSupervisorService;
+		readonly admission?: RunAdmissionService;
+		readonly gatewayOutageMonitor?: GatewayOutageMonitorService;
+		readonly powerInhibitor?: PowerInhibitorService;
 		readonly options: DaemonRuntimeOptions;
 		readonly wakes: DaemonWakes;
 	}): DaemonRuntimeHandle["dispatchPendingDeliveriesOnce"] =>
 	() =>
 		Effect.gen(function* () {
 			if (wakes.isShutdown()) return 0;
-			const nowMs = yield* Clock.currentTimeMillis;
-			const pendingThreads = yield* store
-				.read((tx) =>
-					tx.all<{
-						readonly thread_id: string;
-						readonly placement_epoch: number;
-						readonly directory_path: string;
-					}>(
-						`SELECT t.thread_id,t.placement_epoch,t.directory_path FROM threads t
- LEFT JOIN runner_deadlines w ON w.thread_id=t.thread_id AND w.placement_epoch=t.placement_epoch
- WHERE t.placement_state='here' AND t.lifecycle IN ('active','live','parked')
- AND (t.retry_after_ms IS NULL OR t.retry_after_ms<=?)
- AND NOT EXISTS(SELECT 1 FROM suspensions s WHERE (s.scope='thread' AND s.target=t.thread_id) OR (s.scope='host' AND s.target='*' AND s.reason<>'disk_pressure'))
- AND (EXISTS(SELECT 1 FROM deliveries d WHERE d.thread_id=t.thread_id AND d.state='pending')
- OR ((w.wake_at_ms<=? OR t.retry_after_ms IS NOT NULL) AND NOT EXISTS(SELECT 1 FROM runners r WHERE r.thread_id=t.thread_id AND r.state IN ('spawning','connected','detached'))))
- ORDER BY coalesce(w.wake_at_ms,t.updated_ms),t.thread_id LIMIT 32`,
-						nowMs,
-						nowMs,
-					),
-				)
+			const errorRouter = getErrorRouterForStore(store, { deliveries, publisher });
+			const admissionService = admission ?? getRunAdmissionForStore(store, options.admissionConfig);
+			const heldSlots = admissionService.activeSlots();
+			if (heldSlots.length > 0) {
+				const activeSet = yield* store
+					.read((tx) => {
+						const placeholders = heldSlots.map(() => "?").join(", ");
+						return new Set(
+							tx
+								.all<{ readonly thread_id: string }>(
+									`SELECT thread_id FROM runners WHERE thread_id IN (${placeholders}) AND state IN ('spawning', 'connected', 'detached')`,
+									...heldSlots.map((s) => s.threadId),
+								)
+								.map((r) => r.thread_id),
+						);
+					})
+					.pipe(Effect.orElseSucceed(() => new Set<string>()));
+				for (const slot of heldSlots) {
+					if (!activeSet.has(slot.threadId)) {
+						yield* admissionService.releaseSlot(slot.threadId);
+					}
+				}
+			}
+
+			const candidates = yield* admissionService
+				.selectCandidates()
 				.pipe(Effect.orElseSucceed(() => []));
 
-			if (pendingThreads.length === 0) return 0;
+			if (candidates.length === 0) {
+				if (powerInhibitor)
+					yield* powerInhibitor.syncAdmission(admissionService).pipe(Effect.ignore);
+				return 0;
+			}
 			let dispatchedCount = 0;
 			const canAutoSpawn = options.autoSpawnRunners !== false;
 
-			for (const item of pendingThreads) {
+			for (const candidate of candidates.slice(0, 32)) {
 				if (wakes.isShutdown()) break;
-				yield* environment.sandboxes.wake(item.thread_id).pipe(Effect.ignore);
+				const item = {
+					thread_id: candidate.threadId,
+					placement_epoch: candidate.placementEpoch,
+					directory_path: candidate.directoryPath ?? "",
+				};
 				const conn = rpListener.getConnectionForThread(item.thread_id);
 				const boundRunner = conn?.getRunnerInfo();
 				if (conn && boundRunner) {
+					const admitted = yield* admissionService
+						.tryAdmit({ ...candidate, slotFreeOnly: true }, () => Effect.void)
+						.pipe(
+							Effect.orElseSucceed(() => ({ admitted: false as const, reason: "store_error" })),
+						);
+					if (!admitted.admitted) continue;
+					yield* environment.sandboxes.wake(item.thread_id).pipe(Effect.ignore);
 					const claimed = yield* deliveries
 						.claimPendingForRunner({
 							threadId: item.thread_id,
@@ -234,6 +267,11 @@ export const makeDeliveryDispatcher =
 						yield* missionPhase("after:runner-delivery", settlement.requestId);
 					const nowMs = yield* Clock.currentTimeMillis;
 					if (rpcExit._tag === "Success") {
+						if (gatewayOutageMonitor && options.inferenceBaseURL) {
+							yield* gatewayOutageMonitor
+								.recordSuccess(options.inferenceBaseURL)
+								.pipe(Effect.ignore);
+						}
 						const resultsRaw = asRecord(rpcExit.value.result).results;
 						const resultsArr = Array.isArray(resultsRaw) ? resultsRaw : [];
 						const decodeRpDeliverResult = Schema.decodeUnknownExit(RpDeliverResult);
@@ -289,6 +327,25 @@ export const makeDeliveryDispatcher =
 								.pipe(Effect.ignore);
 						}
 					} else {
+						const failure = Cause.squash(rpcExit.cause);
+						const failureMessage = failure instanceof Error ? failure.message : String(failure);
+						if (gatewayOutageMonitor && options.inferenceBaseURL) {
+							yield* gatewayOutageMonitor
+								.recordFailure({
+									baseUrl: options.inferenceBaseURL,
+									threadId: item.thread_id,
+									message: failureMessage,
+								})
+								.pipe(Effect.ignore);
+						}
+						yield* errorRouter
+							.reportThreadFailure({
+								threadId: item.thread_id,
+								category: "delivery",
+								source: "daemon.dispatch.deliver",
+								message: failureMessage,
+							})
+							.pipe(Effect.ignore);
 						yield* deliveries
 							.reclaimHandedForRunner(boundRunner.runnerInstanceId)
 							.pipe(Effect.ignore);
@@ -297,6 +354,13 @@ export const makeDeliveryDispatcher =
 				}
 
 				if (options.onDispatchDelivery !== undefined) {
+					const admitted = yield* admissionService
+						.tryAdmit(candidate, () => Effect.void)
+						.pipe(
+							Effect.orElseSucceed(() => ({ admitted: false as const, reason: "store_error" })),
+						);
+					if (!admitted.admitted) continue;
+					yield* environment.sandboxes.wake(item.thread_id).pipe(Effect.ignore);
 					const handler = options.onDispatchDelivery;
 					const runnerId = yield* ensureInProcessRunnerRow(
 						store,
@@ -305,7 +369,10 @@ export const makeDeliveryDispatcher =
 						item.thread_id,
 						item.placement_epoch,
 					).pipe(Effect.orElseSucceed(() => undefined));
-					if (!runnerId) continue;
+					if (!runnerId) {
+						yield* admissionService.releaseSlot(item.thread_id);
+						continue;
+					}
 					const claimed = yield* deliveries
 						.claimPendingForRunner({
 							threadId: item.thread_id,
@@ -338,6 +405,7 @@ export const makeDeliveryDispatcher =
 								{ nowMs },
 							);
 						} else {
+							const execFailure = Cause.squash(execExit.cause);
 							yield* store
 								.write((tx, txNowMs) => {
 									tx.run(
@@ -359,22 +427,41 @@ export const makeDeliveryDispatcher =
 								},
 								{ nowMs },
 							);
+							yield* errorRouter
+								.reportThreadFailure({
+									threadId: item.thread_id,
+									category: "runner",
+									source: "daemon.dispatch.handler",
+									message: execFailure instanceof Error ? execFailure.message : String(execFailure),
+								})
+								.pipe(Effect.ignore);
 						}
 					}
+					yield* admissionService.releaseSlot(item.thread_id);
 					continue;
 				}
 
 				if (canAutoSpawn) {
-					yield* runners
-						.ensureRunner({
-							threadId: item.thread_id,
-							mode: "work",
-							placementEpoch: item.placement_epoch,
-							directoryPath: item.directory_path,
-						})
+					yield* admissionService
+						.tryAdmit(candidate, () =>
+							Effect.gen(function* () {
+								if (yield* StoreLockHeld) {
+									return yield* Effect.fail(new Error("Refusing runner spawn while StoreLockHeld"));
+								}
+								yield* environment.sandboxes.wake(item.thread_id).pipe(Effect.ignore);
+								yield* runners.ensureRunner({
+									threadId: item.thread_id,
+									mode: "work",
+									placementEpoch: item.placement_epoch,
+									directoryPath: item.directory_path,
+								});
+							}),
+						)
 						.pipe(Effect.ignore);
 				}
 			}
+			if (powerInhibitor) yield* powerInhibitor.syncAdmission(admissionService).pipe(Effect.ignore);
+			wakeIdleLoop(store);
 			return dispatchedCount;
 		});
 
@@ -397,6 +484,7 @@ export const makeSchedulerTickRunner =
 	() =>
 		Effect.gen(function* () {
 			if (wakes.isShutdown()) return 0;
+			const errorRouter = getErrorRouterForStore(store, { deliveries, publisher });
 			const tickRes = yield* scheduler.tick().pipe(
 				Effect.orElseSucceed(() => ({
 					firedDeadlines: 0,
@@ -407,17 +495,29 @@ export const makeSchedulerTickRunner =
 			let admittedCount = 0;
 			const nowMs = yield* Clock.currentTimeMillis;
 			for (const occ of tickRes.reservedOccurrences) {
+				const payloadRec = asRecord(occ.payload);
+				const explicitTid =
+					typeof payloadRec.threadId === "string" && payloadRec.threadId.length > 0
+						? payloadRec.threadId
+						: undefined;
 				const mountedJob = mounts.getJob(occ.jobName);
 				if (mountedJob) {
-					yield* mountedJob(occ.payload).pipe(Effect.ignore);
+					yield* mountedJob(occ.payload).pipe(
+						Effect.tapError((err) =>
+							explicitTid
+								? errorRouter.reportThreadFailure({
+										threadId: explicitTid,
+										category: "scheduler",
+										source: `daemon.scheduler.${occ.jobName}`,
+										message: err instanceof Error ? err.message : String(err),
+									})
+								: Effect.logWarning(`Scheduled job ${occ.jobName} failed: ${String(err)}`),
+						),
+						Effect.ignore,
+					);
 				}
-				const payloadRec = asRecord(occ.payload);
 				const targetThreadResult = yield* store
 					.read((tx) => {
-						const explicitTid =
-							typeof payloadRec.threadId === "string" && payloadRec.threadId.length > 0
-								? payloadRec.threadId
-								: undefined;
 						if (explicitTid) {
 							return tx.get<{ readonly thread_id: string; readonly placement_epoch: number }>(
 								`SELECT thread_id, placement_epoch FROM threads
@@ -529,6 +629,14 @@ export const makeSchedulerTickRunner =
 							.recordOccurrenceRetry(occ.runKey, undefined, {
 								tag: admitErr._tag,
 								code: admitErr.code,
+								message: admitErr.message,
+							})
+							.pipe(Effect.ignore);
+						yield* errorRouter
+							.reportThreadFailure({
+								threadId: targetThread.thread_id,
+								category: "scheduler",
+								source: `daemon.scheduler.${occ.jobName}`,
 								message: admitErr.message,
 							})
 							.pipe(Effect.ignore);

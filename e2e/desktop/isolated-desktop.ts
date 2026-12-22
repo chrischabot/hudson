@@ -1,3 +1,4 @@
+import { dlopen, FFIType, ptr } from "bun:ffi";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
@@ -18,11 +19,38 @@ export async function electronRuntime(dir: string) {
 	throw new Error("Install the workspace Electron runtime or set HUDSON_ELECTRON_EXECUTABLE.");
 }
 
+function raiseSoftNofileLimit(): void {
+	const resource = process.platform === "darwin" ? 8 : process.platform === "linux" ? 7 : null;
+	if (resource === null) return;
+	const libPath = process.platform === "darwin" ? "libSystem.B.dylib" : "libc.so.6";
+	try {
+		const lib = dlopen(libPath, {
+			getrlimit: { args: [FFIType.i32, FFIType.ptr], returns: FFIType.i32 },
+			setrlimit: { args: [FFIType.i32, FFIType.ptr], returns: FFIType.i32 },
+		});
+		try {
+			const buf = new BigUint64Array(2);
+			if (lib.symbols.getrlimit(resource, ptr(buf)) !== 0) return;
+			const soft = buf[0] ?? 0n;
+			const hard = buf[1] ?? 0n;
+			for (const candidate of [65_536n, 10_240n, 4_096n]) {
+				const capped = hard > 0n && hard < candidate ? hard : candidate;
+				if (soft >= capped) break;
+				const next = new BigUint64Array([capped, hard]);
+				if (lib.symbols.setrlimit(resource, ptr(next)) === 0) break;
+			}
+		} finally {
+			lib.close();
+		}
+	} catch {}
+}
+
 export async function prepareIsolatedDesktopEnv(
 	stack: AsyncDisposableStack,
 	prefix: string,
 	options: { readonly hudsonHome?: string } = {},
 ) {
+	raiseSoftNofileLimit();
 	const root = await mkdtemp(join(tmpdir(), prefix));
 	stack.defer(() => rm(root, { recursive: true, force: true }));
 	const executablePath = await electronRuntime(root);
@@ -36,9 +64,12 @@ export async function prepareIsolatedDesktopEnv(
 	mkdirSync(xdgConfig, { recursive: true });
 	mkdirSync(profileDir, { recursive: true });
 	mkdirSync(fakeBin, { recursive: true });
-	for (const tool of ["launchctl", "systemctl"]) {
+	for (const tool of ["systemctl", "systemd-run", "launchctl", "loginctl", "busctl"]) {
 		const shim = join(fakeBin, tool);
-		writeFileSync(shim, "#!/bin/sh\nexit 0\n");
+		writeFileSync(
+			shim,
+			`#!/bin/sh\nprintf '%s %s\\n' '${tool}' "$*" >> "\${HUDSON_TEST_SHIM_LOG:-${join(root, "shim.log")}}"\nexit 97\n`,
+		);
 		chmodSync(shim, 0o755);
 	}
 	const cliLog = join(root, "cli-calls.jsonl");

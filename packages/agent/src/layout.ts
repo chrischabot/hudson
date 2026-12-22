@@ -292,7 +292,7 @@ function itemReasoningEpoch(item: Record<string, unknown>): number | undefined {
 }
 
 function isCheckpointItem(item: unknown): boolean {
-	if (!isRecord(item) || item.role !== "user") return false;
+	if (!isRecord(item) || (item.role !== "user" && item.role !== "developer")) return false;
 	const trimmed = extractItemText(item).trim();
 	return (
 		(trimmed.startsWith("<hudson_pinned>") || trimmed.startsWith("<hudson_checkpoint ")) &&

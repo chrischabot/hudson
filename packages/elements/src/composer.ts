@@ -9,6 +9,12 @@ import * as Stream from "effect/Stream";
 import { AttachmentRetry } from "./attachment-retry.ts";
 import { FastReply, type FastReplyState } from "./fast-reply.ts";
 
+import type { ContextBreakdown } from "./quote-selection.ts";
+
+export type { ContextBreakdown };
+
+let loadedContextRing: typeof import("./quote-selection.ts").renderContextRing | undefined;
+
 export type ComposerWhenBusy = "steer" | "followUp";
 
 export type CompletionTriggerKind = "mention" | "command" | "skill";
@@ -62,6 +68,8 @@ export type ComposerKeyAction =
 	| "menu-accept"
 	| "menu-dismiss"
 	| "submit"
+	| "queue"
+	| "ghost-accept"
 	| "newline"
 	| "noop";
 
@@ -76,95 +84,55 @@ export function isImeKeyEvent(event: ComposerKeyEventLike): boolean {
 
 export function evaluateComposerKeydown(
 	event: ComposerKeyEventLike,
-	context: {
+	ctx: {
 		readonly menuOpen: boolean;
 		readonly menuItemCount: number;
 		readonly canSubmit: boolean;
 		readonly submitOnModEnter?: boolean | undefined;
+		readonly tabToQueueEnabled?: boolean | undefined;
+		readonly hasGhostSuggestion?: boolean | undefined;
 	},
 ): ComposerKeyAction {
-	if (isImeKeyEvent(event)) {
-		return "suppress-ime";
-	}
-	if (context.menuOpen && context.menuItemCount > 0) {
+	if (isImeKeyEvent(event)) return "suppress-ime";
+	if (ctx.menuOpen && ctx.menuItemCount > 0) {
 		if (event.key === "ArrowUp") return "menu-prev";
 		if (event.key === "ArrowDown") return "menu-next";
 		if (event.key === "Enter" || event.key === "Tab") return "menu-accept";
 		if (event.key === "Escape") return "menu-dismiss";
 	}
-	if (event.key === "Escape" && context.menuOpen) {
-		return "menu-dismiss";
+	if (event.key === "Escape" && ctx.menuOpen) return "menu-dismiss";
+	if (event.key === "Tab") {
+		if (ctx.tabToQueueEnabled === true && ctx.canSubmit) return "queue";
+		if (ctx.hasGhostSuggestion === true) return "ghost-accept";
 	}
-	if (event.key === "Enter") {
-		if (event.shift === true || event.alt === true) {
-			return "newline";
-		}
-		if (context.submitOnModEnter === true) {
-			if (event.meta === true || event.ctrl === true) {
-				return context.canSubmit ? "submit" : "noop";
-			}
-			return "newline";
-		}
-		return context.canSubmit ? "submit" : "noop";
-	}
-	return "noop";
+	if (event.key === "ArrowRight" && ctx.hasGhostSuggestion === true) return "ghost-accept";
+	if (event.key !== "Enter") return "noop";
+	if (event.shift === true || event.alt === true) return "newline";
+	if (ctx.submitOnModEnter === true)
+		return event.meta || event.ctrl ? (ctx.canSubmit ? "submit" : "noop") : "newline";
+	return ctx.canSubmit ? "submit" : "noop";
 }
 
-export function nextCompletionIndex(
-	currentIndex: number,
-	itemCount: number,
-	direction: "prev" | "next",
-): number {
-	if (itemCount <= 0) return -1;
-	if (direction === "next") {
-		return (currentIndex + 1 + itemCount) % itemCount;
-	}
-	return (currentIndex - 1 + itemCount) % itemCount;
-}
+export const nextCompletionIndex = (cur: number, len: number, dir: "prev" | "next"): number =>
+	len <= 0 ? -1 : (cur + (dir === "next" ? 1 : -1) + len) % len;
 
 export function detectCompletionTrigger(value: string, caret: number): CompletionTrigger | null {
 	const safeCaret = Math.max(0, Math.min(value.length, caret));
 	let start = safeCaret;
-	while (start > 0) {
-		const ch = value[start - 1] ?? "";
-		if (/\s/.test(ch)) break;
-		start -= 1;
-	}
+	while (start > 0 && !/\s/.test(value[start - 1] ?? "")) start -= 1;
 	if (start >= safeCaret) return null;
 	const token = value.slice(start, safeCaret);
 	if (token.startsWith("/") && (start === 0 || value[start - 1] === "\n")) {
-		const rawQuery = token.slice(1);
-		if (rawQuery.startsWith("skill:")) {
-			return {
-				kind: "skill",
-				query: rawQuery.slice(6),
-				start,
-				end: safeCaret,
-			};
-		}
-		return {
-			kind: "command",
-			query: rawQuery,
-			start,
-			end: safeCaret,
-		};
+		const q = token.slice(1);
+		return q.startsWith("skill:")
+			? { kind: "skill", query: q.slice(6), start, end: safeCaret }
+			: { kind: "command", query: q, start, end: safeCaret };
 	}
-	if (token.startsWith("@") && (start === 0 || /\s/.test(value[start - 1] ?? ""))) {
-		return {
-			kind: "mention",
-			query: token.slice(1),
-			start,
-			end: safeCaret,
-		};
-	}
-	if (token.startsWith("$") && (start === 0 || /\s/.test(value[start - 1] ?? ""))) {
-		return {
-			kind: "skill",
-			query: token.slice(1),
-			start,
-			end: safeCaret,
-		};
-	}
+	const spaceBefore = start === 0 || /\s/.test(value[start - 1] ?? "");
+	if (spaceBefore && token.startsWith("@"))
+		return { kind: "mention", query: token.slice(1), start, end: safeCaret };
+	if (spaceBefore && token.startsWith("$"))
+		return { kind: "skill", query: token.slice(1), start, end: safeCaret };
 	return null;
 }
 
@@ -174,27 +142,29 @@ export function filterCompletionItems(
 	localFallbackItems: readonly CompletionItem[] = [],
 ): readonly CompletionItem[] {
 	if (trigger === null) return [];
-	const query = trigger.query.trim().toLowerCase();
-	const matchesTrigger = (item: CompletionItem): boolean => {
-		if (trigger.kind === "command") {
-			return item.kind === "command" || item.kind === "skill";
-		}
-		return item.kind === trigger.kind;
+	const q = trigger.query.trim().toLowerCase();
+	const scoreOf = (i: CompletionItem) => {
+		if (!q) return 10;
+		const l = i.label.toLowerCase();
+		const t = i.insertText.toLowerCase();
+		if (l === q || t === q) return 300;
+		if (l.startsWith(q) || t.startsWith(q)) return 200;
+		if (l.includes(q) || t.includes(q) || i.id.toLowerCase().includes(q)) return 100;
+		return i.description?.toLowerCase().includes(q) ? 50 : -1;
 	};
-	const matchesQuery = (item: CompletionItem): boolean => {
-		if (query.length === 0) return true;
-		return (
-			item.label.toLowerCase().includes(query) ||
-			item.insertText.toLowerCase().includes(query) ||
-			item.id.toLowerCase().includes(query) ||
-			(item.description?.toLowerCase().includes(query) ?? false)
-		);
-	};
-	const primaryFiltered = primaryItems.filter((item) => matchesTrigger(item) && matchesQuery(item));
-	if (primaryFiltered.length > 0) {
-		return primaryFiltered;
-	}
-	return localFallbackItems.filter((item) => matchesTrigger(item) && matchesQuery(item));
+	const rank = (pool: readonly CompletionItem[]) =>
+		pool
+			.filter((i) =>
+				trigger.kind === "command"
+					? i.kind === "command" || i.kind === "skill"
+					: i.kind === trigger.kind,
+			)
+			.map((item) => ({ item, score: scoreOf(item) }))
+			.filter((e) => e.score >= 0)
+			.sort((a, b) => b.score - a.score)
+			.map((e) => e.item);
+	const primary = rank(primaryItems);
+	return primary.length > 0 ? primary : rank(localFallbackItems);
 }
 
 export function applyCompletionSelection(
@@ -217,128 +187,92 @@ export function applyCompletionSelection(
 }
 
 export type ComposerPasteClassification =
-	| {
-			readonly kind: "files";
-			readonly files: readonly File[];
-			readonly hasImage: boolean;
-	  }
-	| {
-			readonly kind: "text";
-			readonly text: string;
-	  };
+	| { readonly kind: "files"; readonly files: readonly File[]; readonly hasImage: boolean }
+	| { readonly kind: "text"; readonly text: string };
 
 export function classifyComposerPaste(payload: {
 	readonly text: string;
 	readonly files: readonly File[];
 }): ComposerPasteClassification {
-	if (payload.files.length > 0) {
-		const hasImage = payload.files.some((file) => file.type.toLowerCase().startsWith("image/"));
-		return {
-			kind: "files",
-			files: payload.files,
-			hasImage,
-		};
-	}
-	return {
-		kind: "text",
-		text: payload.text,
-	};
+	return payload.files.length > 0
+		? {
+				kind: "files",
+				files: payload.files,
+				hasImage: payload.files.some((f) => f.type.toLowerCase().startsWith("image/")),
+			}
+		: { kind: "text", text: payload.text };
 }
 
-export function hasImageAttachment(attachments: readonly ComposerAttachment[]): boolean {
-	return attachments.some(
-		(attachment) =>
-			attachment.role === "image" || attachment.mediaType.toLowerCase().startsWith("image/"),
-	);
-}
+export const hasImageAttachment = (attachments: readonly ComposerAttachment[]): boolean =>
+	attachments.some((a) => a.role === "image" || a.mediaType.toLowerCase().startsWith("image/"));
 
-export function resolveEffectiveWhenBusy(
+export const resolveEffectiveWhenBusy = (
 	requested: ComposerWhenBusy,
 	attachments: readonly ComposerAttachment[],
-): ComposerWhenBusy {
-	if (hasImageAttachment(attachments)) {
-		return "followUp";
-	}
-	return requested;
-}
+): ComposerWhenBusy => (hasImageAttachment(attachments) ? "followUp" : requested);
 
-export function formatBytes(bytes: number): string {
-	if (!Number.isFinite(bytes) || bytes < 0) return "0 B";
-	if (bytes < 1024) return `${Math.round(bytes)} B`;
-	if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-	return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
+export const formatBytes = (bytes: number): string =>
+	!Number.isFinite(bytes) || bytes < 0
+		? "0 B"
+		: bytes < 1024
+			? `${Math.round(bytes)} B`
+			: bytes < 1048576
+				? `${(bytes / 1024).toFixed(1)} KB`
+				: `${(bytes / 1048576).toFixed(1)} MB`;
 
 export const ComposerImeGuardMount = Mount.make(
 	"HudsonComposerImeGuard",
-	{
-		args: {
-			value: Schema.String,
-			caret: Schema.optional(Schema.Number),
-		},
-	},
+	{ args: { value: Schema.String, caret: Schema.optional(Schema.Number) } },
 	(node: HTMLTextAreaElement, args, changes) =>
 		Effect.gen(function* () {
 			let disposed = false;
 			let appliedValue = args.value;
 			let appliedCaret = args.caret;
-
-			const syncCaret = (nextValue: string, nextCaret: number | undefined) => {
-				if (disposed || nextCaret === undefined) return;
+			const setIme = (on: boolean) =>
+				on
+					? node.setAttribute("data-ime-composing", "true")
+					: node.removeAttribute("data-ime-composing");
+			const syncCaret = (v: string, nextCaret: number | undefined) => {
+				if (disposed) return;
 				const apply = () => {
 					if (disposed || !node.isConnected) return;
-					if (node.value !== nextValue) {
-						node.value = nextValue;
-					}
-					const clamped = Math.max(0, Math.min(node.value.length, Math.trunc(nextCaret)));
-					if (node.selectionStart !== clamped || node.selectionEnd !== clamped) {
+					if (node.value !== v) node.value = v;
+					if (nextCaret === undefined) return;
+					const c = Math.max(0, Math.min(node.value.length, Math.trunc(nextCaret)));
+					if (node.selectionStart !== c || node.selectionEnd !== c)
 						try {
-							node.setSelectionRange(clamped, clamped);
+							node.setSelectionRange(c, c);
 						} catch {}
-					}
 				};
 				apply();
 				queueMicrotask(apply);
 			};
-
-			yield* Effect.acquireRelease(
-				Effect.sync(() => {
-					const onKeyDown = (event: KeyboardEvent) => {
-						if (event.isComposing || event.keyCode === 229 || event.key === "Process") {
-							node.setAttribute("data-ime-composing", "true");
-							if (event.key === "Enter" || event.keyCode === 229) {
-								event.stopImmediatePropagation();
-							}
-						} else {
-							node.removeAttribute("data-ime-composing");
-						}
-					};
-					const onCompositionStart = () => {
-						node.setAttribute("data-ime-composing", "true");
-					};
-					const onCompositionEnd = () => {
-						node.removeAttribute("data-ime-composing");
-					};
-					node.addEventListener("keydown", onKeyDown, true);
-					node.addEventListener("compositionstart", onCompositionStart);
-					node.addEventListener("compositionend", onCompositionEnd);
-					syncCaret(args.value, args.caret);
-					return () => {
-						disposed = true;
-						node.removeEventListener("keydown", onKeyDown, true);
-						node.removeEventListener("compositionstart", onCompositionStart);
-						node.removeEventListener("compositionend", onCompositionEnd);
-					};
-				}),
-				(cleanup) => Effect.sync(cleanup),
+			const abort = new AbortController();
+			const opt = { signal: abort.signal };
+			node.addEventListener(
+				"keydown",
+				(e: KeyboardEvent) => {
+					const ime = isImeKeyEvent(e);
+					setIme(ime);
+					if (ime && (e.key === "Enter" || e.keyCode === 229)) e.stopImmediatePropagation();
+				},
+				{ capture: true, signal: abort.signal },
 			);
-			yield* Stream.runForEach(changes, (next) =>
+			node.addEventListener("compositionstart", () => setIme(true), opt);
+			node.addEventListener("compositionend", () => setIme(false), opt);
+			syncCaret(args.value, args.caret);
+			yield* Effect.addFinalizer(() =>
 				Effect.sync(() => {
-					if (next.value !== appliedValue || next.caret !== appliedCaret) {
-						appliedValue = next.value;
-						appliedCaret = next.caret;
-						syncCaret(next.value, next.caret);
-					}
+					disposed = true;
+					abort.abort();
+				}),
+			);
+			yield* Stream.runForEach(changes, (n) =>
+				Effect.sync(() => {
+					if (n.value === appliedValue && n.caret === appliedCaret) return;
+					appliedValue = n.value;
+					appliedCaret = n.caret;
+					syncCaret(n.value, n.caret);
 				}),
 			);
 			return Component.noop;
@@ -349,9 +283,11 @@ export interface ComposerSurfaceProps<Msg> {
 	readonly value: string;
 	readonly caret?: number | undefined;
 	readonly placeholder?: string | undefined;
+	readonly ghostSuggestion?: string | undefined;
 	readonly disabled?: boolean | undefined;
 	readonly busy?: boolean | undefined;
 	readonly whenBusy: ComposerWhenBusy;
+	readonly tabToQueueEnabled?: boolean | undefined;
 	readonly attachments: readonly ComposerAttachment[];
 	readonly queuedInputs?: readonly QueuedInput[] | undefined;
 	readonly dropActive?: boolean | undefined;
@@ -360,11 +296,22 @@ export interface ComposerSurfaceProps<Msg> {
 	readonly localCompletionFallback?: readonly CompletionItem[] | undefined;
 	readonly activeCompletionIndex?: number | undefined;
 	readonly voice?: VoiceDictationState | undefined;
+	readonly contextBreakdown?: ContextBreakdown | undefined;
+	readonly contextPopoverOpen?: boolean | undefined;
+	readonly killConfirmOpen?: boolean | undefined;
+	readonly runningThreadCount?: number | undefined;
 	readonly submitOnModEnter?: boolean | undefined;
 	readonly onChange?: ((value: string, caret: number) => Msg) | undefined;
 	readonly onCaretChange?: ((caret: number) => Msg) | undefined;
 	readonly onSubmit?: ((whenBusy: ComposerWhenBusy) => Msg) | undefined;
+	readonly onQueueTurn?: Msg | undefined;
+	readonly onAcceptGhost?: Msg | undefined;
 	readonly onStopRun?: Msg | undefined;
+	readonly onRequestKill?: Msg | undefined;
+	readonly onConfirmKill?: Msg | undefined;
+	readonly onCancelKill?: Msg | undefined;
+	readonly onStopAll?: Msg | undefined;
+	readonly onToggleContextPopover?: Msg | undefined;
 	readonly onSetWhenBusy?: ((mode: ComposerWhenBusy) => Msg) | undefined;
 	readonly onPasteText?: ((text: string) => Msg) | undefined;
 	readonly onPasteFiles?: ((files: readonly File[]) => Msg | undefined) | undefined;
@@ -418,20 +365,17 @@ export function ComposerSurface<Msg>(h: Html.H<Msg>, props: ComposerSurfaceProps
 		})
 		.dropTarget({ accepts: ["Files", "text/plain"] });
 
-	if (props.onDragActiveChange !== undefined) {
+	if (props.onDragActiveChange) {
 		const onDragActive = props.onDragActiveChange;
 		root = root
 			.on("dragenter", () => onDragActive(true))
 			.on("dragleave", () => onDragActive(false));
 	}
-	if (props.onDropFiles !== undefined) {
+	if (props.onDropFiles) {
 		const onDrop = props.onDropFiles;
-		root = root.on("drop", (payload) => {
-			if (payload.files.length > 0) {
-				return onDrop(payload.files);
-			}
-			return undefined;
-		});
+		root = root.on("drop", (payload) =>
+			payload.files.length > 0 ? onDrop(payload.files) : undefined,
+		);
 	}
 
 	let textarea = h.textarea
@@ -468,33 +412,29 @@ export function ComposerSurface<Msg>(h: Html.H<Msg>, props: ComposerSurfaceProps
 				menuItemCount: filteredItems.length,
 				canSubmit: props.disabled !== true,
 				submitOnModEnter: props.submitOnModEnter,
+				tabToQueueEnabled: props.tabToQueueEnabled,
+				hasGhostSuggestion: Boolean(props.ghostSuggestion && props.value.length === 0),
 			});
-			switch (action) {
-				case "suppress-ime":
-				case "newline":
-				case "noop":
-					return undefined;
-				case "menu-prev":
-					return props.onCompletionIndexChange?.(
-						nextCompletionIndex(activeIndex, filteredItems.length, "prev"),
-					);
-				case "menu-next":
-					return props.onCompletionIndexChange?.(
-						nextCompletionIndex(activeIndex, filteredItems.length, "next"),
-					);
-				case "menu-dismiss":
-					return props.onDismissCompletion;
-				case "menu-accept": {
-					const chosen = filteredItems[activeIndex];
-					if (chosen === undefined || trigger === null || props.onSelectCompletion === undefined) {
-						return undefined;
-					}
-					const applied = applyCompletionSelection(props.value, caret, trigger, chosen);
-					return props.onSelectCompletion(chosen, applied.value, applied.caret);
-				}
-				case "submit":
-					return props.onSubmit?.(effectiveWhenBusy);
+			if (action === "menu-prev")
+				return props.onCompletionIndexChange?.(
+					nextCompletionIndex(activeIndex, filteredItems.length, "prev"),
+				);
+			if (action === "menu-next")
+				return props.onCompletionIndexChange?.(
+					nextCompletionIndex(activeIndex, filteredItems.length, "next"),
+				);
+			if (action === "menu-dismiss") return props.onDismissCompletion;
+			if (action === "menu-accept") {
+				const chosen = filteredItems[activeIndex];
+				if (!chosen || !trigger || !props.onSelectCompletion) return undefined;
+				const applied = applyCompletionSelection(props.value, caret, trigger, chosen);
+				return props.onSelectCompletion(chosen, applied.value, applied.caret);
 			}
+			if (action === "queue")
+				return canSubmit ? (props.onQueueTurn ?? props.onSubmit?.("followUp")) : undefined;
+			if (action === "ghost-accept") return props.onAcceptGhost;
+			if (action === "submit") return props.onSubmit?.(effectiveWhenBusy);
+			return undefined;
 		},
 		{ preventDefault: true },
 	);
@@ -506,82 +446,58 @@ export function ComposerSurface<Msg>(h: Html.H<Msg>, props: ComposerSurfaceProps
 			"paste",
 			(payload) => {
 				const classified = classifyComposerPaste(payload);
-				if (classified.kind === "files") {
-					return onPasteFiles?.(classified.files);
-				}
-				return onPasteText?.(classified.text);
+				return classified.kind === "files"
+					? onPasteFiles?.(classified.files)
+					: onPasteText?.(classified.text);
 			},
 			{ preventDefault: true },
 		);
 	}
 
-	const inputRow = h.div.key("composer-row").attr("data-slot", "composer-row");
-	return root.children(
-		props.dropActive === true
-			? h.div
-					.attrs({
-						"data-slot": "composer-drop-overlay",
-						role: "status",
-					})
-					.children(
-						renderIcon(h, "upload", { size: 18 }),
-						h.span.children("Drop files or images to attach"),
-					)
-			: null,
-		queuedInputs.length > 0
-			? h.div
-					.attrs({
-						"data-slot": "composer-queued-strip",
-						"aria-label": "Queued messages",
-					})
+	const qBtn = (
+		variant: "ghost" | "secondary" | "destructive" | "outline",
+		children: string,
+		onPress?: Msg,
+		extra?: { readonly icon?: "trash" | "stop"; readonly ariaLabel?: string },
+	) => Button(h, { variant, size: "sm", ...extra, onPress, children });
+	const queuedStrip =
+		queuedInputs.length === 0
+			? null
+			: h.div
+					.attrs({ "data-slot": "composer-queued-strip", "aria-label": "Queued messages" })
 					.children(
 						queuedInputs.map((item) =>
 							h.div
 								.key(item.requestId)
 								.attrs({
 									"data-slot": "queued-input-row",
+									"data-after-turn-row": "true",
 									"data-queued-id": item.requestId,
 								})
 								.children(
 									Badge(h, { variant: "secondary", children: "Queued" }),
 									h.span.attr("data-slot", "queued-input-text").children(item.text),
 									item.attachments.length > 0
-										? Badge(h, {
-												variant: "outline",
-												children: `${item.attachments.length} files`,
-											})
+										? Badge(h, { variant: "outline", children: `${item.attachments.length} files` })
 										: null,
 									ButtonGroup(h, {
 										ariaLabel: "Queued message actions",
 										children: [
-											Button(h, {
-												variant: "ghost",
-												size: "sm",
-												onPress: props.onEditQueued?.(item.requestId),
-												children: "Edit",
-											}),
-											Button(h, {
-												variant: "secondary",
-												size: "sm",
-												onPress: props.onSendQueuedNow?.(item.requestId),
-												children: "Send now",
-											}),
-											Button(h, {
-												variant: "ghost",
-												size: "sm",
+											qBtn("ghost", "Edit", props.onEditQueued?.(item.requestId)),
+											qBtn("secondary", "Send now", props.onSendQueuedNow?.(item.requestId)),
+											qBtn("ghost", "Withdraw", props.onWithdrawQueued?.(item.requestId), {
 												icon: "trash",
 												ariaLabel: "Withdraw queued message",
-												onPress: props.onWithdrawQueued?.(item.requestId),
-												children: "Withdraw",
 											}),
 										],
 									}),
 								),
 						),
-					)
-			: null,
-		props.attachments.length > 0
-			? h.div
+					);
+	const attTray =
+		props.attachments.length === 0
+			? null
+			: h.div
 					.attrs({
 						"data-slot": "composer-attachment-tray",
 						role: "list",
@@ -625,8 +541,8 @@ export function ComposerSurface<Msg>(h: Html.H<Msg>, props: ComposerSurfaceProps
 									}),
 								),
 						),
-					)
-			: null,
+					);
+	const completionMenu =
 		menuOpen && trigger !== null
 			? h.ul
 					.attrs({
@@ -646,11 +562,11 @@ export function ComposerSurface<Msg>(h: Html.H<Msg>, props: ComposerSurfaceProps
 											? `${item.label}, ${item.description}`
 											: item.label,
 									"data-slot": "composer-completion-item",
-									"data-active": idx === activeIndex ? "true" : "false",
-									"aria-selected": idx === activeIndex ? "true" : "false",
+									"data-active": String(idx === activeIndex),
+									"aria-selected": `${idx === activeIndex}`,
 								})
 								.on("click", () => {
-									if (props.onSelectCompletion === undefined) return undefined;
+									if (!props.onSelectCompletion) return undefined;
 									const applied = applyCompletionSelection(props.value, caret, trigger, item);
 									return props.onSelectCompletion(item, applied.value, applied.caret);
 								})
@@ -665,124 +581,166 @@ export function ComposerSurface<Msg>(h: Html.H<Msg>, props: ComposerSurfaceProps
 								),
 						),
 					)
-			: null,
-		inputRow.children(
-			props.onAttachFiles !== undefined
-				? h.label
-						.class("hudson-composer-attach")
-						.attrs({ "data-slot": "composer-attach", title: "Attach files" })
-						.children(
-							renderIcon(h, "plus", { size: 16 }),
-							h.input
-								.attrs({
-									type: "file",
-									multiple: "",
-									"aria-label": "Attach files",
-									"data-slot": "composer-attach-input",
-									style: "position:absolute;width:1px;height:1px;opacity:0;overflow:hidden",
-									...(props.disabled === true ? { disabled: "" } : {}),
-								})
-								.on("change", (payload) =>
-									payload.files.length > 0 ? props.onAttachFiles?.(payload.files) : undefined,
-								),
-						)
-				: null,
-			textarea,
-			props.fast ? FastReply(h, props.fast) : null,
-			props.voice !== undefined
-				? h.div
+			: null;
+	const attachLabel = props.onAttachFiles
+		? h.label
+				.class("hudson-composer-attach")
+				.attrs({ "data-slot": "composer-attach", title: "Attach files" })
+				.children(
+					renderIcon(h, "plus", { size: 16 }),
+					h.input
 						.attrs({
-							"data-slot": "composer-voice-controls",
-							"data-recording": props.voice.recording ? "true" : "false",
-							"data-cloud-consent": props.voice.cloudConsent,
+							type: "file",
+							multiple: "",
+							"aria-label": "Attach files",
+							"data-slot": "composer-attach-input",
+							style: "position:absolute;width:1px;height:1px;opacity:0;overflow:hidden",
+							...(props.disabled === true ? { disabled: "" } : {}),
 						})
-						.children(
-							Button(h, {
-								variant: props.voice.recording ? "destructive" : "ghost",
-								size: "icon",
-								icon: "mic",
-								disabled: !props.voice.supported,
-								ariaLabel: props.voice.recording ? "Stop dictation" : "Start dictation",
-								onPress:
-									props.voice.cloudConsent === "cloud-required" &&
-									props.onGrantVoiceCloudConsent !== undefined
-										? props.onGrantVoiceCloudConsent
-										: props.onToggleVoice,
-							}).attr("title", props.voice.recording ? "Stop dictation" : "Voice input"),
-						)
-				: null,
-			props.busy === true && !canSubmit && props.onStopRun !== undefined
-				? Button(h, {
-						variant: "destructive",
-						size: "icon",
-						icon: "stop",
-						ariaLabel: "Stop",
-						onPress: props.onStopRun,
-					}).attr("title", "Stop")
-				: Button(h, {
-						variant: "default",
-						size: "icon",
-						icon: "arrow-up",
-						disabled: !canSubmit,
-						ariaLabel: "Send message",
-						onPress: props.onSubmit?.(effectiveWhenBusy),
-					}).attr("title", "Send message"),
-		),
-		props.busy === true ||
-			props.voice?.recording === true ||
-			props.voice?.transcriptPreview !== undefined ||
-			props.voice?.autoStopReason !== undefined
-			? h.div.attr("data-slot", "composer-toolbar").children(
-					props.busy === true
-						? ButtonGroup(h, {
-								ariaLabel: "Busy delivery mode",
-								children: [
-									h.button
-										.attrs({
-											type: "button",
-											"data-slot": "when-busy-steer",
-											"data-active": effectiveWhenBusy === "steer" ? "true" : "false",
-											...(imageAttached
-												? {
-														disabled: "",
-														"data-locked-reason": "image-attachment",
-														title: "Image attachments must be sent as follow-up",
-													}
-												: {}),
-										})
-										.on("click", () =>
-											!imageAttached ? props.onSetWhenBusy?.("steer") : undefined,
-										)
-										.children("Steer"),
-									h.button
-										.attrs({
-											type: "button",
-											"data-slot": "when-busy-followup",
-											"data-active": effectiveWhenBusy === "followUp" ? "true" : "false",
-										})
-										.on("click", () => props.onSetWhenBusy?.("followUp"))
-										.children("Follow up"),
-								],
-							})
-						: null,
-					props.voice?.transcriptPreview !== undefined
-						? h.span
-								.attrs({ "data-slot": "voice-preview", "aria-live": "polite" })
-								.children(props.voice.transcriptPreview)
-						: null,
-					props.voice?.autoStopReason !== undefined
-						? h.span.attr("data-slot", "voice-auto-stop").children(props.voice.autoStopReason)
-						: null,
-					props.busy === true && canSubmit && props.onStopRun !== undefined
-						? Button(h, {
-								variant: "destructive",
-								size: "sm",
-								icon: "stop",
-								onPress: props.onStopRun,
-								children: "Stop",
-							})
-						: null,
+						.on("change", (p) => (p.files.length > 0 ? props.onAttachFiles?.(p.files) : undefined)),
 				)
-			: null,
+		: null;
+	const v = props.voice;
+	const voiceCtrl = v
+		? h.div
+				.attrs({
+					"data-slot": "composer-voice-controls",
+					"data-recording": String(v.recording),
+					"data-cloud-consent": v.cloudConsent,
+				})
+				.children(
+					Button(h, {
+						variant: v.recording ? "destructive" : "ghost",
+						size: "icon",
+						icon: "mic",
+						disabled: !v.supported,
+						ariaLabel: v.recording ? "Stop dictation" : "Start dictation",
+						onPress:
+							v.cloudConsent === "cloud-required" && props.onGrantVoiceCloudConsent
+								? props.onGrantVoiceCloudConsent
+								: props.onToggleVoice,
+					}).attr("title", v.recording ? "Stop dictation" : "Voice input"),
+				)
+		: null;
+	const canStopPrimary = props.busy === true && !canSubmit && props.onStopRun !== undefined;
+	const primaryBtn = Button(
+		h,
+		canStopPrimary
+			? {
+					variant: "destructive",
+					size: "icon",
+					icon: "stop",
+					ariaLabel: "Stop",
+					onPress: props.onStopRun,
+				}
+			: {
+					variant: "default",
+					size: "icon",
+					icon: "arrow-up",
+					disabled: !canSubmit,
+					ariaLabel: "Send message",
+					onPress: props.onSubmit?.(effectiveWhenBusy),
+				},
+	).attr("title", canStopPrimary ? "Stop" : "Send message");
+	const showToolbar =
+		props.busy === true ||
+		v?.recording === true ||
+		v?.transcriptPreview !== undefined ||
+		v?.autoStopReason !== undefined ||
+		props.contextBreakdown !== undefined;
+	const stopTiers =
+		props.busy === true && props.onStopRun !== undefined
+			? h.div
+					.attr("data-slot", "composer-stop-tiers")
+					.children(
+						canSubmit ? qBtn("destructive", "Stop", props.onStopRun, { icon: "stop" }) : null,
+						props.killConfirmOpen
+							? [
+									qBtn("destructive", "Confirm Kill", props.onConfirmKill),
+									qBtn("ghost", "Cancel", props.onCancelKill),
+								]
+							: props.onRequestKill
+								? qBtn("outline", "Kill…", props.onRequestKill)
+								: null,
+						(props.runningThreadCount ?? 0) > 1 && props.onStopAll
+							? qBtn("destructive", `Stop All (${props.runningThreadCount})`, props.onStopAll)
+							: null,
+					)
+			: null;
+	const busyBtn = (mode: ComposerWhenBusy, label: string, locked: boolean) =>
+		h.button
+			.attrs({
+				type: "button",
+				"data-slot": mode === "steer" ? "when-busy-steer" : "when-busy-followup",
+				"data-active": String(effectiveWhenBusy === mode),
+				...(locked ? { disabled: "", "data-locked-reason": "image-attachment" } : {}),
+			})
+			.on("click", () => (!locked ? props.onSetWhenBusy?.(mode) : undefined))
+			.children(label);
+	const toolbar = showToolbar
+		? h.div.attr("data-slot", "composer-toolbar").children(
+				props.busy === true
+					? ButtonGroup(h, {
+							ariaLabel: "Busy delivery mode",
+							children: [
+								busyBtn("steer", "Steer", imageAttached),
+								busyBtn("followUp", "Follow up", false),
+							],
+						})
+					: null,
+				props.ghostSuggestion && props.value.length === 0
+					? h.span
+							.attr("data-slot", "composer-ghost-hint")
+							.children(`Tab / →: ${props.ghostSuggestion}`)
+					: null,
+				v?.transcriptPreview !== undefined
+					? h.span
+							.attrs({ "data-slot": "voice-preview", "aria-live": "polite" })
+							.children(v.transcriptPreview)
+					: null,
+				v?.autoStopReason !== undefined
+					? h.span.attr("data-slot", "voice-auto-stop").children(v.autoStopReason)
+					: null,
+				stopTiers,
+			)
+		: null;
+	const dropOverlay = props.dropActive
+		? h.div
+				.attrs({ "data-slot": "composer-drop-overlay", role: "status" })
+				.children(
+					renderIcon(h, "upload", { size: 18 }),
+					h.span.children("Drop files or images to attach"),
+				)
+		: null;
+	if (props.contextBreakdown && !loadedContextRing)
+		void import("./quote-selection.ts").then((m) => {
+			loadedContextRing = m.renderContextRing;
+		});
+	const ring =
+		props.contextBreakdown && loadedContextRing
+			? loadedContextRing(
+					h,
+					props.contextBreakdown,
+					props.contextPopoverOpen === true,
+					props.onToggleContextPopover,
+				)
+			: null;
+	return root.children(
+		dropOverlay,
+		queuedStrip,
+		attTray,
+		completionMenu,
+		h.div
+			.key("composer-row")
+			.attr("data-slot", "composer-row")
+			.children(
+				attachLabel,
+				textarea,
+				props.fast ? FastReply(h, props.fast) : null,
+				ring,
+				voiceCtrl,
+				primaryBtn,
+			),
+		toolbar,
 	);
 }

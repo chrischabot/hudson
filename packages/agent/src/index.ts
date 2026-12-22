@@ -1,7 +1,9 @@
 export * from "./catalogues.ts";
 export * from "./codemode.ts";
 export * from "./compaction.ts";
+export * from "./compaction-ride.ts";
 export * from "./context.ts";
+export * from "./context-snapshot.ts";
 export * from "./discovery.ts";
 export * from "./images.ts";
 export * from "./layout.ts";
@@ -9,5 +11,6 @@ export * from "./prompts.ts";
 export * from "./result.ts";
 export * from "./scm.ts";
 export * from "./skills.ts";
+export * from "./skills-discovery.ts";
 export * from "./tools.ts";
 export * from "./types.ts";

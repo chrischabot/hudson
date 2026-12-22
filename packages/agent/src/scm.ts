@@ -1,5 +1,5 @@
 import { chmod, lstat, mkdir, readdir, realpath, rm, unlink, writeFile } from "node:fs/promises";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { hexEncode, randomBytes, sha256 } from "@hudson/protocol/crypto";
 import { boundOutput } from "@hudson/shared/output";
@@ -8,7 +8,20 @@ import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import {
+	DIFF_MAX_FILE_BYTES,
+	DIFF_MAX_FILES,
+	DIFF_MAX_TOTAL_BYTES,
+	inspectBoundedWorkspaceDiff,
+} from "./scm-diff.ts";
+import {
+	assertInCheckoutSafe,
+	hasForbiddenGitSegment,
+	prepareSafeGitCommand,
+} from "./scm-safety.ts";
 import { ScmError } from "./types.ts";
+
+export { DIFF_MAX_FILE_BYTES, DIFF_MAX_FILES, DIFF_MAX_TOTAL_BYTES };
 
 const DEFAULT_GIT_MAX_STDOUT_BYTES = 32 * 1024 * 1024;
 const DEFAULT_GIT_MAX_STDERR_BYTES = 64 * 1024;
@@ -31,6 +44,7 @@ interface GitCommandOptions {
 	readonly env?: Readonly<Record<string, string>>;
 	readonly maxStdoutBytes?: number;
 	readonly maxStderrBytes?: number;
+	readonly allowStdoutTruncation?: boolean;
 	readonly signal?: AbortSignal;
 }
 
@@ -86,6 +100,9 @@ interface WorkspaceDiffOptions {
 	readonly baseCommit?: string;
 	readonly paths?: readonly string[];
 	readonly statOnly?: boolean;
+	readonly maxFiles?: number;
+	readonly maxFileBytes?: number;
+	readonly maxTotalBytes?: number;
 	readonly signal?: AbortSignal;
 }
 
@@ -287,90 +304,15 @@ function isErrnoCode(error: unknown, ...codes: readonly string[]): boolean {
 	);
 }
 
-function toPosixRelative(rawRelative: string): string {
-	return rawRelative.split(sep).join("/");
-}
-
 function hasGitInternalSegment(relativePosixPath: string): boolean {
-	if (relativePosixPath.length === 0) return false;
-	return relativePosixPath.split("/").some((segment) => segment.toLowerCase() === ".git");
-}
-
-async function resolveCanonicalWithMissingTail(targetPath: string): Promise<string> {
-	const resolved = resolve(targetPath);
-	const trailing: string[] = [];
-	let cursor = resolved;
-	for (;;) {
-		try {
-			const canonical = await realpath(cursor);
-			return trailing.length === 0 ? canonical : join(canonical, ...trailing.reverse());
-		} catch (error) {
-			if (!isErrnoCode(error, "ENOENT", "ENOTDIR")) throw error;
-			const parent = dirname(cursor);
-			if (parent === cursor) {
-				return trailing.length === 0 ? cursor : join(cursor, ...trailing.reverse());
-			}
-			trailing.push(cursor.slice(parent.length).replace(/^[/\\]+/u, ""));
-			cursor = parent;
-		}
-	}
+	return hasForbiddenGitSegment(relativePosixPath);
 }
 
 export function assertInCheckout(
 	checkout: string,
 	targetPath: string,
 ): Effect.Effect<NormalizedWorkspacePath, ScmError> {
-	return Effect.tryPromise({
-		try: async () => {
-			if (checkout.length === 0 || checkout.includes("\0")) {
-				throw new ScmError({
-					code: "outside_checkout",
-					message: "Checkout path is invalid.",
-				});
-			}
-			if (targetPath.length === 0 || targetPath.includes("\0")) {
-				throw new ScmError({
-					code: "outside_checkout",
-					message: "Target path must be non-empty and must not contain NUL bytes.",
-				});
-			}
-			const checkoutRoot = await realpath(checkout);
-			const candidate = isAbsolute(targetPath) ? targetPath : resolve(checkoutRoot, targetPath);
-			const canonicalTarget = await resolveCanonicalWithMissingTail(candidate);
-			const rel = relative(checkoutRoot, canonicalTarget);
-			if (
-				isAbsolute(rel) ||
-				rel === ".." ||
-				rel.startsWith(`..${sep}`) ||
-				rel.startsWith("../") ||
-				rel.startsWith("..\\")
-			) {
-				throw new ScmError({
-					code: "outside_checkout",
-					message: `Path escapes checkout root: ${targetPath}`,
-				});
-			}
-			const relativePath = toPosixRelative(rel);
-			if (hasGitInternalSegment(relativePath)) {
-				throw new ScmError({
-					code: "git_internals_forbidden",
-					message: `Access to Git internal directory is forbidden: ${targetPath}`,
-				});
-			}
-			return {
-				checkoutRoot,
-				absolutePath: canonicalTarget,
-				relativePath,
-			};
-		},
-		catch: (error): ScmError =>
-			error instanceof ScmError
-				? error
-				: new ScmError({
-						code: "outside_checkout",
-						message: error instanceof Error ? error.message : String(error),
-					}),
-	});
+	return assertInCheckoutSafe(checkout, targetPath);
 }
 
 async function readBoundedStream(
@@ -427,25 +369,13 @@ export function runGitCommand(
 			}
 			const maxStdoutBytes = options.maxStdoutBytes ?? DEFAULT_GIT_MAX_STDOUT_BYTES;
 			const maxStderrBytes = options.maxStderrBytes ?? DEFAULT_GIT_MAX_STDERR_BYTES;
-			const argv = [
-				"git",
-				"--no-pager",
-				"--literal-pathspecs",
-				"-c",
-				"core.quotePath=false",
-				...args,
-			];
-			const env: Record<string, string> = {
-				PATH: process.env.PATH ?? "/usr/bin:/bin:/usr/local/bin",
-				LC_ALL: "C",
-				GIT_TERMINAL_PROMPT: "0",
-				GIT_NO_LAZY_FETCH: "1",
-				GIT_OPTIONAL_LOCKS: "0",
-				...options.env,
-			};
+			const { argv, env } = prepareSafeGitCommand(args, {
+				cwd: options.cwd,
+				...(options.env !== undefined ? { env: options.env } : {}),
+			});
 
 			const detached = process.platform !== "win32";
-			const proc = Bun.spawn(argv, {
+			const proc = Bun.spawn([...argv], {
 				cwd: options.cwd,
 				env,
 				stdin: "ignore",
@@ -498,7 +428,7 @@ export function runGitCommand(
 				if (abortedBySignal || combinedSignal.aborted) {
 					throw new ScmError({ code: "command_failed", message: "Git command was aborted." });
 				}
-				if (exceededStdout || stdoutCapture.exceeded) {
+				if ((exceededStdout || stdoutCapture.exceeded) && !options.allowStdoutTruncation) {
 					throw new ScmError({
 						code: "command_failed",
 						message: `Git stdout exceeded maximum capture size (${maxStdoutBytes} bytes).`,
@@ -510,8 +440,10 @@ export function runGitCommand(
 						message: `Git stderr exceeded maximum capture size (${maxStderrBytes} bytes).`,
 					});
 				}
+				const abortedByLimit =
+					(exceededStdout || stdoutCapture.exceeded) && options.allowStdoutTruncation;
 				return {
-					exitCode,
+					exitCode: abortedByLimit ? 0 : exitCode,
 					stdout: utf8Decoder.decode(stdoutCapture.bytes),
 					stderr: utf8Decoder.decode(stderrCapture.bytes),
 					stdoutBytes: stdoutCapture.bytes,
@@ -530,11 +462,9 @@ export function runGitCommand(
 	});
 }
 
-function assertGitSuccess(
-	result: GitCommandOutput,
-	context: string,
-	allowDiffExitOne = false,
-): Effect.Effect<GitCommandOutput, ScmError> {
+function assertGitSuccess<
+	T extends { readonly exitCode: number; readonly stdout: string; readonly stderr: string },
+>(result: T, context: string, allowDiffExitOne = false): Effect.Effect<T, ScmError> {
 	if (result.exitCode === 0) return Effect.succeed(result);
 	if (allowDiffExitOne && result.exitCode === 1 && !/^(?:fatal|error):/mu.test(result.stderr)) {
 		return Effect.succeed(result);
@@ -553,9 +483,8 @@ function assertGitSuccess(
 
 function mapPorcelainStatusLabel(staged: string, unstaged: string, untracked: boolean): string {
 	if (untracked) return "untracked";
-	if (staged === "U" || unstaged === "U" || (staged === "A" && unstaged === "A")) {
+	if (staged === "U" || unstaged === "U" || (staged === "A" && unstaged === "A"))
 		return "conflicted";
-	}
 	if (staged === "R" || unstaged === "R") return "renamed";
 	if (staged === "C" || unstaged === "C") return "copied";
 	if (staged === "A") return "added";
@@ -816,121 +745,17 @@ export function inspectWorkspaceDiff(
 	scope: WorkspaceDiffScope,
 	options?: WorkspaceDiffOptions,
 ): Effect.Effect<string, ScmError> {
-	return Effect.gen(function* () {
-		const root = yield* Effect.tryPromise({
-			try: () => realpath(checkout),
-			catch: (error) =>
-				new ScmError({
-					code: "not_a_repo",
-					message: error instanceof Error ? error.message : String(error),
-				}),
-		});
-		const safePaths: string[] = [];
-		for (const rawPath of options?.paths ?? []) {
-			const checked = yield* assertInCheckout(root, rawPath);
-			safePaths.push(checked.relativePath);
-		}
-		const formatArgs = [
-			options?.statOnly ? "--stat" : "--patch",
-			"--no-color",
-			"--no-ext-diff",
-			"--no-textconv",
-		];
-		const pathArgs = safePaths.length > 0 ? ["--", ...safePaths] : [];
-		const gitOpts: GitCommandOptions = {
-			cwd: root,
-			...(options?.signal !== undefined ? { signal: options.signal } : {}),
-		};
-
-		if (typeof scope === "object" && "commit" in scope) {
-			const verified = yield* runGitCommand(
-				["rev-parse", "--verify", "--quiet", "--end-of-options", `${scope.commit}^{commit}`],
-				gitOpts,
-			).pipe(Effect.flatMap((res) => assertGitSuccess(res, `resolve commit ${scope.commit}`)));
-			const show = yield* runGitCommand(
-				[
-					"show",
-					"--format=",
-					"--first-parent",
-					"--root",
-					...formatArgs,
-					verified.stdout.trim(),
-					...pathArgs,
-				],
-				gitOpts,
-			).pipe(Effect.flatMap((res) => assertGitSuccess(res, "git show")));
-			return show.stdout;
-		}
-
-		if (typeof scope === "object" && "from" in scope) {
-			const diff = yield* runGitCommand(
-				["diff", ...formatArgs, scope.from, scope.to, ...pathArgs],
-				gitOpts,
-			).pipe(Effect.flatMap((res) => assertGitSuccess(res, "git diff range")));
-			return diff.stdout;
-		}
-
-		if (scope === "staged") {
-			const diff = yield* runGitCommand(
-				["diff", "--cached", ...formatArgs, ...pathArgs],
-				gitOpts,
-			).pipe(Effect.flatMap((res) => assertGitSuccess(res, "git diff --cached")));
-			return diff.stdout;
-		}
-
-		if (scope === "branch") {
-			const status = yield* inspectWorkspaceStatus(root, {
-				...(options?.baseCommit !== undefined ? { baseRef: options.baseCommit } : {}),
-				...(options?.signal !== undefined ? { signal: options.signal } : {}),
-			});
-			const baseCommit = options?.baseCommit ?? status.base?.commit;
-			if (!baseCommit || !status.head) {
-				return yield* Effect.fail(
-					new ScmError({
-						code: "command_failed",
-						message: "Workspace has no branch base and head to compare.",
-					}),
-				);
-			}
-			const diff = yield* runGitCommand(
-				["diff", ...formatArgs, `${baseCommit}...${status.head}`, ...pathArgs],
-				gitOpts,
-			).pipe(Effect.flatMap((res) => assertGitSuccess(res, "git diff branch")));
-			return diff.stdout;
-		}
-
-		const headCheck = yield* runGitCommand(
-			["rev-parse", "--verify", "--quiet", "--end-of-options", "HEAD"],
-			gitOpts,
-		);
-		let baseRef = headCheck.exitCode === 0 ? headCheck.stdout.trim() : "";
-		if (baseRef.length === 0) {
-			const emptyTree = yield* runGitCommand(
-				["hash-object", "-t", "tree", "/dev/null"],
-				gitOpts,
-			).pipe(Effect.flatMap((res) => assertGitSuccess(res, "git hash-object empty tree")));
-			baseRef = emptyTree.stdout.trim();
-		}
-
-		const tracked = yield* runGitCommand(
-			["diff", ...formatArgs, baseRef, ...pathArgs],
-			gitOpts,
-		).pipe(Effect.flatMap((res) => assertGitSuccess(res, "git diff working")));
-		const untracked = yield* runGitCommand(
-			["ls-files", "--others", "--exclude-standard", "-z", ...pathArgs],
-			gitOpts,
-		).pipe(Effect.flatMap((res) => assertGitSuccess(res, "git ls-files untracked")));
-
-		const patches = [tracked.stdout];
-		for (const file of untracked.stdout.split("\0").filter((item) => item.length > 0)) {
-			const patch = yield* runGitCommand(
-				["diff", "--no-index", ...formatArgs, "--", "/dev/null", file],
-				gitOpts,
-			).pipe(Effect.flatMap((res) => assertGitSuccess(res, `git diff untracked ${file}`, true)));
-			patches.push(patch.stdout);
-		}
-		return patches.join("");
-	});
+	return inspectBoundedWorkspaceDiff(
+		{
+			runGit: runGitCommand,
+			assertSuccess: assertGitSuccess,
+			assertInCheckout,
+			inspectBranchBase: inspectWorkspaceStatus,
+		},
+		checkout,
+		scope,
+		options,
+	);
 }
 
 export function readTreeSha(

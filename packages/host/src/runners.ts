@@ -16,7 +16,7 @@ import { encodeFramedEnvelope, FrameDecoder } from "@hudson/protocol/frame";
 import { RP1_WIRE_LIMITS } from "@hudson/protocol/limits";
 import { type RpRunnerMode, rpLimits } from "@hudson/protocol/rp";
 import { RingQueue } from "@hudson/shared/ring";
-import { assertPrivateDirectorySync, readProcessIdentitySync } from "@hudson/store/fs";
+import { assertPrivateDirectorySync } from "@hudson/store/fs";
 import { makeIsolatedReaderService } from "@hudson/store/reader-child";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -36,6 +36,11 @@ import { issueToolsTokenTx, revokeToolsTokensForThreadTx } from "./environments.
 import { HostCallError, HostStoreError } from "./errors.ts";
 import { hostErrorFromRunnerFault } from "./runner-fault.ts";
 import { verifyRunnerProcessIdentity } from "./runner-identity.ts";
+import {
+	awaitRunnerOsExit,
+	defaultProcessSpawner,
+	signalProcessOrGroupSync,
+} from "./runner-process.ts";
 import { flushSocketWrites, type SocketWriteState, writeControlFrame } from "./socket-write.ts";
 import { type HostStoreWorkerService, kvPrefixBounds } from "./store.ts";
 
@@ -46,7 +51,8 @@ const RUNNER_REST_ON_SHUTDOWN_MS = 2_000;
 const RUNNER_CRASH_BACKOFF_MS: readonly [number, number, number] = [1_000, 5_000, 30_000];
 const RUNNER_CRASH_WINDOW_MS = 600_000;
 const RUNNER_CRASH_SUSPEND_THRESHOLD = 3;
-const RUNNER_STDERR_TAIL_BYTES = 4_096;
+
+export { defaultProcessSpawner };
 
 const utf8Encoder = new TextEncoder();
 
@@ -88,64 +94,6 @@ const awaitProcessExit = (proc: SpawnedProcess): Effect.Effect<void> =>
 			active = false;
 		});
 	});
-
-export function defaultProcessSpawner(
-	spec: ProcessSpawnSpec,
-): Effect.Effect<SpawnedProcess, HostStoreError> {
-	return Effect.try({
-		try: () => {
-			// invariant(R12/runners): spawn child with narrow clean environment (never inheriting ambient secrets) and retain only last 4 KiB of stderr.
-			const proc = Bun.spawn([spec.executable, ...spec.args], {
-				...(spec.cwd !== undefined ? { cwd: spec.cwd } : {}),
-				env: { ...spec.env },
-				stdin: spec.stdin === undefined ? "ignore" : new Blob([spec.stdin]),
-				stdout: "ignore",
-				stderr: "pipe",
-			});
-			const ident = readProcessIdentitySync(proc.pid);
-			let stderrBuf = "";
-			let alive = true;
-			void (async () => {
-				try {
-					const reader = proc.stderr.getReader();
-					const decoder = new TextDecoder();
-					while (true) {
-						const step = await reader.read();
-						if (step.done) break;
-						stderrBuf += decoder.decode(step.value, { stream: true });
-						if (stderrBuf.length > RUNNER_STDERR_TAIL_BYTES) {
-							stderrBuf = stderrBuf.slice(stderrBuf.length - RUNNER_STDERR_TAIL_BYTES);
-						}
-					}
-				} catch {}
-			})();
-			const exited = proc.exited.then((code) => {
-				alive = false;
-				return code;
-			});
-			return {
-				pid: proc.pid,
-				bootId: ident.bootId,
-				processStart: ident.processStart,
-				exited,
-				stderrTail: () => stderrBuf,
-				exitSignal: () => proc.signalCode,
-				kill: (signal) => {
-					try {
-						proc.kill(signal);
-					} catch {}
-				},
-				isAlive: () => alive,
-			};
-		},
-		catch: (error) =>
-			new HostStoreError({
-				code: "io",
-				message: `Failed spawning OS process ${spec.executable}: ${error instanceof Error ? error.message : String(error)}`,
-				cause: error,
-			}),
-	});
-}
 
 interface RunnerRecord {
 	readonly runner_instance_id: string;
@@ -1112,22 +1060,12 @@ export function makeRunnerSupervisor(options: RunnerSupervisorOptions): RunnerSu
 				const proc = liveProcesses.get(row.runner_instance_id);
 				if (termAt === undefined) {
 					termSentAtMonoMs.set(row.runner_instance_id, monoMs);
-					if (proc) {
-						proc.kill("SIGTERM");
-					} else {
-						try {
-							process.kill(row.pid, "SIGTERM");
-						} catch {}
-					}
+					if (proc) proc.kill("SIGTERM");
+					else signalProcessOrGroupSync(row.pid, "SIGTERM");
 					terminated.push(row.runner_instance_id);
 				} else if (monoMs - termAt >= sigkillDelayMs) {
-					if (proc) {
-						proc.kill("SIGKILL");
-					} else {
-						try {
-							process.kill(row.pid, "SIGKILL");
-						} catch {}
-					}
+					if (proc) proc.kill("SIGKILL");
+					else signalProcessOrGroupSync(row.pid, "SIGKILL");
 					killed.push(row.runner_instance_id);
 					liveProcesses.delete(row.runner_instance_id);
 					detachedAtMonoMs.delete(row.runner_instance_id);
@@ -1211,18 +1149,12 @@ export function makeRunnerSupervisor(options: RunnerSupervisorOptions): RunnerSu
 				} else if (row.pid > 0) {
 					const id = verifyIdentity(row.pid);
 					if (id.alive && id.bootId === row.boot_id && id.processStart === row.process_start) {
-						let killed = true;
-						try {
-							process.kill(row.pid, "SIGKILL");
-						} catch (error) {
-							if (error instanceof Error && "code" in error && error.code === "ESRCH") {
-								killed = false;
-							} else {
-								throw error;
-							}
-						}
-						if (!killed) {
+						if (!signalProcessOrGroupSync(row.pid, "SIGKILL")) {
 							yield* handleRunnerExit(row.runner_instance_id, 1);
+							continue;
+						}
+						if (!options.verifyProcessIdentity) {
+							yield* awaitRunnerOsExit(row.pid, 200);
 							continue;
 						}
 					} else {

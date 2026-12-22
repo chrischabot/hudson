@@ -113,7 +113,7 @@ test("The owner previews a scoped project, confirms twice and reopens the single
 	await room.page.getByText("Verified supervised answer.", { exact: false }).first().waitFor();
 	const trigger = room.page.getByRole("button", { name: /specialists? active/ });
 	await trigger.click();
-	const drawer = room.page.getByRole("complementary", { name: "Backstage Drawer" });
+	const drawer = room.page.getByRole("complementary", { name: "Team & Plan Drawer" });
 	for (const role of ["Support lead", "Reviewer"]) {
 		const staff = drawer
 			.locator("div")

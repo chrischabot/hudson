@@ -3,12 +3,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use base64::Engine as _;
 use browse_core::{
     ImageFormat, KeyEvent, Modifiers, MouseButton, PageEvent, PointerEvent, ScreencastFrame, ScreencastOptions,
     Screenshot, ScreenshotArea, TabDriver,
 };
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
@@ -18,12 +20,14 @@ use crate::rlog;
 
 const DEFAULT_MAX_FPS: u32 = 10;
 const DEFAULT_QUALITY: u32 = 65;
+const BROWSER_FRAME_BYTES_FEATURE: &str = "browser-frame-bytes.v1";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StreamOptions {
     pub max_fps: u32,
     pub quality: u32,
     pub max_width: Option<u32>,
+    pub binary_frames: bool,
 }
 
 impl Default for StreamOptions {
@@ -32,6 +36,7 @@ impl Default for StreamOptions {
             max_fps: DEFAULT_MAX_FPS,
             quality: DEFAULT_QUALITY,
             max_width: None,
+            binary_frames: true,
         }
     }
 }
@@ -57,6 +62,13 @@ impl StreamOptions {
                         opts.max_width = Some(n.clamp(160, 3840));
                     }
                 }
+                "codec" => {
+                    if v == "inline-base64" {
+                        opts.binary_frames = false;
+                    } else if v == BROWSER_FRAME_BYTES_FEATURE {
+                        opts.binary_frames = true;
+                    }
+                }
                 _ => {}
             }
         }
@@ -77,6 +89,12 @@ impl StreamOptions {
             } else if let Some(n) = w.as_u64() {
                 self.max_width = Some((n.min(3840) as u32).max(160));
             }
+        }
+        if let Some(features) = value.get("features").and_then(Value::as_array) {
+            self.binary_frames = features
+                .iter()
+                .filter_map(Value::as_str)
+                .any(|f| f == BROWSER_FRAME_BYTES_FEATURE);
         }
         *self != prev
     }
@@ -188,6 +206,7 @@ impl TabStreamHub {
             max_fps,
             quality,
             max_width,
+            binary_frames: true,
         })
     }
 
@@ -548,6 +567,33 @@ impl Relay {
     }
 }
 
+fn build_frame_header(
+    seq: u64,
+    tab: i64,
+    url: &str,
+    title: &str,
+    control_state: &str,
+    frame: &CapturedFrame,
+) -> Value {
+    json!({
+        "codec": BROWSER_FRAME_BYTES_FEATURE,
+        "seq": seq,
+        "frameSeq": seq,
+        "tab": tab,
+        "tabId": tab.to_string(),
+        "url": url,
+        "title": title,
+        "width": frame.width.max(1),
+        "height": frame.height.max(1),
+        "mime": "image/jpeg",
+        "mimeType": "image/jpeg",
+        "timestampMs": frame.timestamp_ms,
+        "capturedAtMs": frame.timestamp_ms,
+        "byteLength": frame.jpeg.len(),
+        "controlState": control_state,
+    })
+}
+
 fn encode_frame_packet(
     seq: u64,
     tab: i64,
@@ -556,23 +602,42 @@ fn encode_frame_packet(
     control_state: &str,
     frame: &CapturedFrame,
 ) -> Vec<u8> {
-    let header = json!({
-        "seq": seq,
-        "tab": tab,
-        "url": url,
-        "title": title,
-        "width": frame.width,
-        "height": frame.height,
-        "timestampMs": frame.timestamp_ms,
-        "controlState": control_state,
-    })
-    .to_string();
+    let header = build_frame_header(seq, tab, url, title, control_state, frame).to_string();
     let header_bytes = header.as_bytes();
     let mut out = Vec::with_capacity(4 + header_bytes.len() + frame.jpeg.len());
     out.extend_from_slice(&(header_bytes.len() as u32).to_be_bytes());
     out.extend_from_slice(header_bytes);
     out.extend_from_slice(&frame.jpeg);
     out
+}
+
+fn encode_inline_base64_frame(
+    seq: u64,
+    tab: i64,
+    url: &str,
+    title: &str,
+    control_state: &str,
+    frame: &CapturedFrame,
+) -> Message {
+    let header = build_frame_header(seq, tab, url, title, control_state, frame);
+    let digest = Sha256::digest(&*frame.jpeg);
+    let mut sha_hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(sha_hex, "{byte:02x}");
+    }
+    let data_base64 = base64::engine::general_purpose::STANDARD.encode(&*frame.jpeg);
+    Message::Text(
+        json!({
+            "type": "frame",
+            "mode": "legacy",
+            "header": header,
+            "sha256": sha_hex,
+            "dataBase64": data_base64,
+        })
+        .to_string()
+        .into(),
+    )
 }
 
 fn state_message(tab: i64, url: &str, title: &str, control_state: &str, handoff_message: Option<&str>) -> Message {
@@ -652,8 +717,14 @@ where
             if ready && let Some(frame) = latest.take() {
                 seq_counter += 1;
                 let (url, title, control, _) = hub.snapshot_meta();
-                let packet = encode_frame_packet(seq_counter, tab, &url, &title, control, &frame);
-                if sink.send(Message::Binary(packet.into())).await.is_err() {
+                let outbound = if opts.binary_frames {
+                    Message::Binary(
+                        encode_frame_packet(seq_counter, tab, &url, &title, control, &frame).into(),
+                    )
+                } else {
+                    encode_inline_base64_frame(seq_counter, tab, &url, &title, control, &frame)
+                };
+                if sink.send(outbound).await.is_err() {
                     break;
                 }
                 in_flight_seq = Some(seq_counter);

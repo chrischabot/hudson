@@ -200,6 +200,7 @@ export const BUNDLED_SKILL_NAMES = [
 	"self-awareness",
 	"deliverable-verification",
 	"wide-research",
+	"team-composition",
 	"skill-creator",
 ] as const;
 

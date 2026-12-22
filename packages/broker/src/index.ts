@@ -29,6 +29,7 @@ import {
 } from "./computer.ts";
 import type { BrokerFault, ProfileLeaseError } from "./errors.ts";
 import { type BrokerLedgerService, makeBrokerLedger } from "./ledger.ts";
+import { type LiveViewHub, makeLiveViewHub } from "./live-view.ts";
 import { type McpManagerOptions, type McpManagerService, makeMcpManager } from "./mcp.ts";
 import {
 	makeProfileVault,
@@ -40,6 +41,11 @@ import {
 	makeCompositeSecretProvider,
 	type SecretProviderService,
 } from "./secrets.ts";
+import {
+	makeSimulatorEngine,
+	type SimulatorEngineOptions,
+	type SimulatorEngineService,
+} from "./simulator/index.ts";
 import {
 	type BrokerDispatchServices,
 	type BrokerServerOptions,
@@ -66,6 +72,7 @@ export * from "./mcp.ts";
 export * from "./page-facts.ts";
 export * from "./profile-vault.ts";
 export * from "./secrets.ts";
+export * from "./simulator/index.ts";
 export * from "./transport.ts";
 export * from "./website.ts";
 
@@ -84,6 +91,7 @@ interface BrokerRuntimeOptions {
 	readonly commerce?: CommerceEngineOptions;
 	readonly websiteExecutor?: WebsiteExecutorPort;
 	readonly capabilities?: CapabilitiesOptions;
+	readonly simulator?: Omit<SimulatorEngineOptions, "dataDir" | "liveView">;
 	readonly server?: Pick<
 		BrokerServerOptions,
 		"verifyPeer" | "verifyPlacementEpoch" | "onSecretBodyZeroed"
@@ -102,6 +110,8 @@ export interface BrokerRuntime {
 	readonly commerce: CommerceEngineService;
 	readonly website: WebsiteEngineService;
 	readonly capabilities: CapabilitiesServicePort;
+	readonly liveView: LiveViewHub;
+	readonly simulator: SimulatorEngineService;
 	readonly server: BrokerServerService;
 	readonly brokerEpoch: number;
 	readonly masterKey: Uint8Array<ArrayBuffer>;
@@ -152,6 +162,12 @@ export function makeBrokerRuntime(
 			options.capabilities,
 			mcp.webSearch,
 		);
+		const liveView = yield* makeLiveViewHub();
+		const simulator = yield* makeSimulatorEngine({
+			dataDir: options.dataDir,
+			liveView,
+			...(options.simulator ?? {}),
+		});
 
 		const handlers = createFullBrokerHandlers({
 			ledger,
@@ -163,6 +179,7 @@ export function makeBrokerRuntime(
 			commerce,
 			website,
 			capabilities,
+			simulator,
 			...(options.overrides !== undefined ? { overrides: options.overrides } : {}),
 		});
 
@@ -212,6 +229,8 @@ export function makeBrokerRuntime(
 			commerce,
 			website,
 			capabilities,
+			liveView,
+			simulator,
 			server,
 			brokerEpoch,
 			masterKey,

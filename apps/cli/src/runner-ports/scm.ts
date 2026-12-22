@@ -2,6 +2,9 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
 	checkBeforePublish,
+	DIFF_MAX_FILE_BYTES,
+	DIFF_MAX_FILES,
+	DIFF_MAX_TOTAL_BYTES,
 	inspectWorkspaceDiff,
 	inspectWorkspaceStatus,
 	type ReviewPolicy,
@@ -569,6 +572,9 @@ export const mountScmPorts: RunnerPortMount = (context) => {
 					{
 						...(paths ? { paths } : {}),
 						statOnly,
+						maxFiles: DIFF_MAX_FILES,
+						maxFileBytes: DIFF_MAX_FILE_BYTES,
+						maxTotalBytes: DIFF_MAX_TOTAL_BYTES,
 					},
 				);
 				return text(patch || "The last commit has no changes.", { scope });
@@ -576,7 +582,13 @@ export const mountScmPorts: RunnerPortMount = (context) => {
 			const patch = yield* inspectWorkspaceDiff(
 				context.workspace,
 				scope === "branch" ? "branch" : "working",
-				{ ...(paths ? { paths } : {}), statOnly },
+				{
+					...(paths ? { paths } : {}),
+					statOnly,
+					maxFiles: DIFF_MAX_FILES,
+					maxFileBytes: DIFF_MAX_FILE_BYTES,
+					maxTotalBytes: DIFF_MAX_TOTAL_BYTES,
+				},
 			);
 			return text(patch || "No changes.", { scope });
 		}).pipe(Effect.mapError(asToolError(toolName)));

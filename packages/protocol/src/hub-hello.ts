@@ -2,6 +2,7 @@ import { hubCloseCodes, hubLimits, hubPlanLimits } from "./hub.ts";
 import { negotiateMinor, sspMajor, sspMinMinor, sspMinor } from "./version.ts";
 
 const HUB_PROTOCOL_VERSION = 1;
+export const HUB_MIN_RECORD_BYTES = 128;
 
 interface HubHelloVersion {
 	readonly hub: number;
@@ -75,7 +76,8 @@ export function negotiateHubHello(
 	const maxRoutes = positive(limits.maxRoutes);
 	const maxMailItem = positive(limits.maxMailItem);
 	const keepaliveMs = positive(limits.keepaliveMs);
-	if (!maxRecord || !maxRoutes || !maxMailItem || !keepaliveMs) return protocolError;
+	if (!maxRecord || maxRecord < HUB_MIN_RECORD_BYTES || !maxRoutes || !maxMailItem || !keepaliveMs)
+		return protocolError;
 	return {
 		account: expectedAccount,
 		nonce: header.nonce,

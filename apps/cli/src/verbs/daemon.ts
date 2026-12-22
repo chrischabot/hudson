@@ -3,10 +3,12 @@ import { readUplinkConfig } from "@hudson/host/enrollment";
 import { resolveHostLayout } from "@hudson/host/layout";
 import { processExitCodes } from "@hudson/protocol/exit-codes";
 import type { TrialJournalEntry } from "@hudson/protocol/release";
+import { readProcessIdentitySync } from "@hudson/store/fs";
 import { scrubHomePaths } from "@hudson/telemetry/redact";
 import * as Effect from "effect/Effect";
 import { pingLocalDaemon } from "../daemon-ping.ts";
 import { usageText } from "../usage.ts";
+import { DaemonUnavailable, OwnerRefusal, ownerCall } from "./audit.ts";
 import {
 	emitOutput,
 	readFlagValue,
@@ -16,13 +18,37 @@ import {
 } from "./support.ts";
 
 const liveDaemonPid = (daemonJson: string): boolean => {
-	const pid = readJsonStateFile<{ readonly pid?: number } | null>(daemonJson, null)?.pid;
-	if (typeof pid !== "number" || pid === process.pid) return false;
+	const discovery = readJsonStateFile<{
+		readonly pid?: number;
+		readonly bootId?: string;
+		readonly processStart?: string;
+	} | null>(daemonJson, null);
+	const pid = discovery?.pid;
+	if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0 || pid === process.pid) {
+		return false;
+	}
 	try {
 		process.kill(pid, 0);
-		return true;
 	} catch (error) {
-		return (error as NodeJS.ErrnoException).code === "EPERM";
+		if ((error as NodeJS.ErrnoException).code !== "EPERM") return false;
+	}
+	if (typeof discovery?.bootId !== "string" && typeof discovery?.processStart !== "string") {
+		return true;
+	}
+	try {
+		const observed = readProcessIdentitySync(pid);
+		if (typeof discovery?.bootId === "string" && observed.bootId !== discovery.bootId) {
+			return false;
+		}
+		if (
+			typeof discovery?.processStart === "string" &&
+			observed.processStart !== discovery.processStart
+		) {
+			return false;
+		}
+		return true;
+	} catch {
+		return false;
 	}
 };
 export const daemonVerbs = {
@@ -58,6 +84,33 @@ export const daemonVerbs = {
 						: "Daemon is not running.",
 			);
 			return running ? processExitCodes.clean : processExitCodes.serviceUnavailable;
+		}
+		if (sub === "drain") {
+			const reason = readFlagValue(args, "--reason") ?? "cli_drain";
+			const toHost = readFlagValue(args, "--to-host");
+			try {
+				const result = (await ownerCall(
+					targetLayout,
+					"host.drain",
+					{ reason, ...(toHost !== undefined ? { toHost } : {}) },
+					20_000,
+				)) as Record<string, unknown>;
+				emitOutput(
+					io,
+					json,
+					result,
+					`Daemon draining (reason=${String(result.reason ?? reason)}, activeRunners=${String(result.activeRunners ?? 0)}).`,
+				);
+				return processExitCodes.clean;
+			} catch (error) {
+				if (error instanceof DaemonUnavailable || error instanceof OwnerRefusal) {
+					writeErrLine(io, error.message);
+					return error instanceof DaemonUnavailable
+						? processExitCodes.serviceUnavailable
+						: processExitCodes.failed;
+				}
+				throw error;
+			}
 		}
 		if (sub === "run") {
 			const existing = readJsonStateFile<{

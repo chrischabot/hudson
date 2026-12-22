@@ -178,3 +178,24 @@ export class ParagraphTail {
 		};
 	}
 }
+
+export const SEAL_MIN_NODES = 127;
+const REF_DEF_RE = /^\s*\[[^\]]+\]:\s+/m;
+const ISSUE_OR_SHA_RE = /(?:^|[\s(])(?:#\d+|[0-9a-f]{7,40})\b/i;
+
+interface SealedMarkdownPartition {
+	readonly sealed: readonly string[];
+	readonly tail: string;
+	readonly bypassed: boolean;
+}
+
+export function splitSealedMarkdownBlocks(
+	markdown: string,
+	minNodes: number = SEAL_MIN_NODES,
+): SealedMarkdownPartition {
+	if (REF_DEF_RE.test(markdown) || ISSUE_OR_SHA_RE.test(markdown))
+		return { sealed: [], tail: markdown, bypassed: true };
+	const blocks = markdown.split(/\n{2,}/);
+	if (blocks.length <= minNodes) return { sealed: [], tail: markdown, bypassed: false };
+	return { sealed: blocks.slice(0, -1), tail: blocks.at(-1) ?? "", bypassed: false };
+}

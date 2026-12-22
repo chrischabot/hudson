@@ -2,6 +2,7 @@ import type { ConversationId } from "@hudson/protocol/ids";
 import type { JournalOp, ThreadSubmissionRow, ThreadTaskRow } from "@hudson/store/journal";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import {
 	RunnerError,
 	type TurnDrainCheckpoint,
@@ -10,7 +11,19 @@ import {
 	type TurnYieldCheckpoint,
 } from "../types.ts";
 import { placeQueuedSteersAtBoundary } from "./journal-ops.ts";
-import { mapJournalError } from "./parsing.ts";
+import { mapJournalError, parseJsonObject } from "./parsing.ts";
+import {
+	countTrailingStalledTruncations,
+	MAX_STALLED_TRUNCATIONS,
+	TRUNCATED_NOTE,
+} from "./prompt-history.ts";
+import {
+	CompletionVerifierRegistry,
+	CompletionVerifierRegistryLive,
+	evaluateStructuralNudgeAtYield,
+	makeStructuralNudgeProbeLayer,
+	StructuralNudgeProbe,
+} from "./structural-nudge.ts";
 import type { TurnExecutionResult, TurnRunMemo, TurnSchedulerContext } from "./types.ts";
 
 export function stepYieldPhase(
@@ -74,19 +87,143 @@ export function stepYieldPhase(
 				)
 				.pipe(Effect.mapError(mapJournalError));
 		} else {
+			const truncatedInfo =
+				memo.turnsExecuted < maxTurns && resolvedAnswerEntryId > 0
+					? yield* deps.journal
+							.read((tx) => {
+								const row = tx.get<{ readonly payload_json: string }>(
+									"SELECT payload_json FROM thread_entries WHERE id = ?",
+									resolvedAnswerEntryId,
+								);
+								if (!row) return undefined;
+								const payload = parseJsonObject(row.payload_json);
+								const toolCalls = Array.isArray(payload.toolCalls) ? payload.toolCalls : [];
+								if (payload.stopReason !== "length" || toolCalls.length > 0) return undefined;
+								return {
+									stalledCount: countTrailingStalledTruncations(tx, conversationId),
+								};
+							})
+							.pipe(Effect.mapError(mapJournalError))
+					: undefined;
+
+			if (truncatedInfo !== undefined && truncatedInfo.stalledCount < MAX_STALLED_TRUNCATIONS) {
+				const nextCount = truncatedInfo.stalledCount + 1;
+				const nextPrepare: TurnPrepareCheckpoint = {
+					phase: "prepare",
+					attempt: 1,
+				};
+				yield* deps.journal
+					.commitBatch(
+						[
+							{
+								_tag: "AppendEntry",
+								conversationId,
+								kind: "user",
+								turnId: task.id,
+								byTaskId: task.id,
+								createdMs: nowMs,
+								payloadJson: JSON.stringify({
+									v: 1,
+									kind: "user",
+									truncatedContinuation: true,
+									truncatedCount: nextCount,
+									text: TRUNCATED_NOTE,
+								}),
+								searchText: TRUNCATED_NOTE,
+							},
+							{
+								_tag: "TransitionTask",
+								taskId: task.id,
+								status: "running",
+								phase: "prepare",
+								checkpointJson: JSON.stringify(nextPrepare),
+								memoJson: JSON.stringify({
+									...memo,
+									...(resolvedAnswerEntryId > 0 ? { answerEntryId: resolvedAnswerEntryId } : {}),
+								}),
+								updatedMs: nowMs,
+							},
+						],
+						() => undefined,
+					)
+					.pipe(Effect.mapError(mapJournalError));
+				return undefined;
+			}
+
+			const nudgeDecision =
+				memo.turnsExecuted < maxTurns &&
+				!(truncatedInfo !== undefined && truncatedInfo.stalledCount >= MAX_STALLED_TRUNCATIONS)
+					? yield* Effect.gen(function* () {
+							const hasProbe = Option.isSome(yield* Effect.serviceOption(StructuralNudgeProbe));
+							const hasRegistry = Option.isSome(
+								yield* Effect.serviceOption(CompletionVerifierRegistry),
+							);
+							const base = evaluateStructuralNudgeAtYield(ctx, {
+								conversationId,
+								taskId: task.id,
+								nowMs,
+							});
+							const withProbe = hasProbe
+								? base
+								: base.pipe(
+										Effect.provide(makeStructuralNudgeProbeLayer({ journal: deps.journal })),
+									);
+							return yield* hasRegistry
+								? withProbe
+								: withProbe.pipe(Effect.provide(CompletionVerifierRegistryLive));
+						})
+					: ({ action: "none" } as const);
+
+			if (nudgeDecision.action === "nudge") {
+				const nextPrepare: TurnPrepareCheckpoint = {
+					phase: "prepare",
+					attempt: 1,
+				};
+				yield* deps.journal
+					.commitBatch(
+						[
+							...nudgeDecision.ops,
+							{
+								_tag: "TransitionTask",
+								taskId: task.id,
+								status: "running",
+								phase: "prepare",
+								checkpointJson: JSON.stringify(nextPrepare),
+								memoJson: JSON.stringify({
+									...memo,
+									...(resolvedAnswerEntryId > 0 ? { answerEntryId: resolvedAnswerEntryId } : {}),
+								}),
+								updatedMs: nowMs,
+							},
+						],
+						() => undefined,
+					)
+					.pipe(Effect.mapError(mapJournalError));
+				return undefined;
+			}
+
+			const reason =
+				truncatedInfo !== undefined && truncatedInfo.stalledCount >= MAX_STALLED_TRUNCATIONS
+					? "max_truncated_continuations"
+					: nudgeDecision.action === "escalate_blocker"
+						? "structural_blocker_escalated"
+						: undefined;
 			const finishCheckpoint: TurnFinishCheckpoint = {
 				phase: "finish",
 				...(resolvedAnswerEntryId > 0 ? { answerEntryId: resolvedAnswerEntryId } : {}),
 				outcome: "done",
+				...(reason !== undefined ? { reason } : {}),
 			};
 			memo = {
 				...memo,
 				...(resolvedAnswerEntryId > 0 ? { answerEntryId: resolvedAnswerEntryId } : {}),
 				outcome: "done",
+				...(reason !== undefined ? { reason } : {}),
 			};
 			yield* deps.journal
 				.commitBatch(
 					[
+						...(nudgeDecision.action === "escalate_blocker" ? nudgeDecision.ops : []),
 						{
 							_tag: "TransitionTask",
 							taskId: task.id,

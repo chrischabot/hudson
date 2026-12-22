@@ -25,6 +25,7 @@ import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
+import { resolvePointer, sanitizeToolSchema } from "./schema-hygiene.ts";
 import {
 	ALL_FIXED_TOOL_NAMES,
 	DISCOVERED_TOOLS_MAX_FUNCTIONS,
@@ -324,10 +325,6 @@ function encodePointerSegment(segment: string): string {
 	return segment.replaceAll("~", "~0").replaceAll("/", "~1");
 }
 
-function decodePointerSegment(segment: string): string {
-	return segment.replaceAll("~1", "/").replaceAll("~0", "~");
-}
-
 function canonicalizeLocalPointer(ref: string): string | undefined {
 	if (ref === "#") return "#";
 	if (!ref.startsWith("#/")) return undefined;
@@ -336,7 +333,7 @@ function canonicalizeLocalPointer(ref: string): string | undefined {
 	for (const raw of rawSegments) {
 		let decoded: string;
 		try {
-			decoded = decodePointerSegment(decodeURIComponent(raw));
+			decoded = decodeURIComponent(raw).replaceAll("~1", "/").replaceAll("~0", "~");
 		} catch {
 			return undefined;
 		}
@@ -348,31 +345,6 @@ function canonicalizeLocalPointer(ref: string): string | undefined {
 function appendPointerSegment(parentPointer: string, segment: string): string {
 	const encoded = encodePointerSegment(segment);
 	return parentPointer === "#" ? `#/${encoded}` : `${parentPointer}/${encoded}`;
-}
-
-function resolveLocalPointer(root: unknown, ref: string): unknown {
-	if (ref === "#") return root;
-	const encoded = ref.slice(2);
-	const rawSegments = encoded.split("/");
-	let current: unknown = root;
-	for (const raw of rawSegments) {
-		let decoded: string;
-		try {
-			decoded = decodePointerSegment(decodeURIComponent(raw));
-		} catch {
-			return undefined;
-		}
-		if (Array.isArray(current)) {
-			const idx = Number(decoded);
-			if (!Number.isSafeInteger(idx) || idx < 0 || idx >= current.length) return undefined;
-			current = current[idx];
-		} else if (isPlainRecord(current) && Object.hasOwn(current, decoded)) {
-			current = current[decoded];
-		} else {
-			return undefined;
-		}
-	}
-	return current;
 }
 
 function inspectUntrustedSchemaTree(
@@ -461,7 +433,7 @@ function inspectUntrustedSchemaTree(
 						});
 					}
 					const canonicalTarget = canonicalizeLocalPointer(refVal);
-					if (canonicalTarget === undefined || resolveLocalPointer(root, refVal) === undefined) {
+					if (canonicalTarget === undefined || resolvePointer(root, refVal) === undefined) {
 						ancestors.delete(node);
 						return new ToolDiscoveryError({
 							code: "invalid_mcp_declaration",
@@ -619,8 +591,17 @@ export function validateMcpToolDeclaration(
 
 		// invariant(07 §4): reject external $refs, circular graphs, and deep trees before compiling untrusted remote MCP schemas
 		yield* inspectUntrustedSchemaTree(declaration.inputSchema, maxDepth, exposedName);
+		const sanitizedInput = sanitizeToolSchema(declaration.inputSchema, { maxDepth });
+		if (sanitizedInput.unsafePattern !== undefined) {
+			return yield* new ToolDiscoveryError({
+				code: "invalid_mcp_declaration",
+				toolName: exposedName,
+				message: `MCP tool "${exposedName}" has unsafe patternProperties regex "${sanitizedInput.unsafePattern}"`,
+			});
+		}
+		const cleanInputSchema = sanitizedInput.schema;
 
-		const compiledInput = compileJsonSchema(declaration.inputSchema, { maxDepth });
+		const compiledInput = compileJsonSchema(cleanInputSchema, { maxDepth });
 		if (!compiledInput.ok) {
 			return yield* new ToolDiscoveryError({
 				code: "invalid_mcp_declaration",
@@ -631,7 +612,7 @@ export function validateMcpToolDeclaration(
 		}
 
 		const inputBytes = yield* Effect.try({
-			try: () => utf8ByteLength(canonicalJson(declaration.inputSchema)),
+			try: () => utf8ByteLength(canonicalJson(cleanInputSchema)),
 			catch: (error) =>
 				new ToolDiscoveryError({
 					code: "invalid_mcp_declaration",
@@ -657,7 +638,15 @@ export function validateMcpToolDeclaration(
 				});
 			}
 			yield* inspectUntrustedSchemaTree(declaration.outputSchema, maxDepth, exposedName);
-			const compiledOutput = compileJsonSchema(declaration.outputSchema, { maxDepth });
+			const sanitizedOutput = sanitizeToolSchema(declaration.outputSchema, { maxDepth });
+			if (sanitizedOutput.unsafePattern !== undefined) {
+				return yield* new ToolDiscoveryError({
+					code: "invalid_mcp_declaration",
+					toolName: exposedName,
+					message: `MCP tool "${exposedName}" outputSchema has unsafe patternProperties regex "${sanitizedOutput.unsafePattern}"`,
+				});
+			}
+			const compiledOutput = compileJsonSchema(sanitizedOutput.schema, { maxDepth });
 			if (!compiledOutput.ok) {
 				return yield* new ToolDiscoveryError({
 					code: "invalid_mcp_declaration",
@@ -666,7 +655,7 @@ export function validateMcpToolDeclaration(
 					issues: compiledOutput.schemaIssues,
 				});
 			}
-			validatedOutputSchema = declaration.outputSchema;
+			validatedOutputSchema = sanitizedOutput.schema;
 		}
 
 		const { description, truncated: descriptionTruncated } = capDescription(
@@ -683,7 +672,7 @@ export function validateMcpToolDeclaration(
 						exposedName,
 						revision,
 						description,
-						inputSchema: declaration.inputSchema,
+						inputSchema: cleanInputSchema,
 						...(validatedOutputSchema !== undefined ? { outputSchema: validatedOutputSchema } : {}),
 						...(declaration.annotations !== undefined
 							? { annotations: declaration.annotations }
@@ -715,12 +704,12 @@ export function validateMcpToolDeclaration(
 			kind: "function",
 			name: exposedName,
 			description,
-			parameters: declaration.inputSchema,
+			parameters: cleanInputSchema,
 			strict: false,
 		};
 
-		const parameterText = isPlainRecord(declaration.inputSchema.properties)
-			? Object.keys(declaration.inputSchema.properties).join(" ")
+		const parameterText = isPlainRecord(cleanInputSchema.properties)
+			? Object.keys(cleanInputSchema.properties).join(" ")
 			: undefined;
 
 		const card: DiscoverableToolCard = {
@@ -751,7 +740,7 @@ export function validateMcpToolDeclaration(
 			declarationDigest,
 			description,
 			descriptionTruncated,
-			inputSchema: declaration.inputSchema,
+			inputSchema: cleanInputSchema,
 			...(validatedOutputSchema !== undefined ? { outputSchema: validatedOutputSchema } : {}),
 			card,
 		};

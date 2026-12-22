@@ -656,7 +656,10 @@ test("mid-turn memory_write(forget) invalidates assigned_staff forgetWatermark a
 				return [{ name: "list_files", id: "pre-forget-list", args: {} }];
 			}
 			if (staffRound === 2) {
-				const staffThreadId = role.match(/thr_[0-9A-Za-z]+/)?.[0] ?? opsThreadId;
+				const staffThreadId =
+					role.match(/thr_[0-9A-Za-z]+/)?.[0] ??
+					JSON.stringify(body.input).match(/thr_[0-9A-Za-z]+/)?.[0] ??
+					opsThreadId;
 				return [
 					{
 						name: "history_search",

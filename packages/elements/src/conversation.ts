@@ -1,4 +1,5 @@
 import type * as Html from "@effect/ui/html/Html";
+import * as Mount from "@effect/ui/Mount";
 import type * as View from "@effect/ui/View";
 import type {
 	Block,
@@ -32,6 +33,7 @@ import {
 	type ThemeMode,
 	type UiNode,
 } from "@hudson/ui";
+import * as Effect from "effect/Effect";
 import { renderAttachmentSummary } from "./attachment-thumbnail.ts";
 import { HowThisRan } from "./how-this-ran.ts";
 import {
@@ -43,6 +45,7 @@ import {
 	markdownToPlainText,
 	resolveCachedMarkdownSnapshot,
 } from "./markdown.ts";
+import { SEAL_MIN_NODES, splitSealedMarkdownBlocks } from "./markdown-tail.ts";
 import { ToolStepGroupView } from "./tool-steps.ts";
 import { renderHtmlBodyRef, renderHudsonUiSpec, renderHudsonUiSpecRef } from "./ui-spec.ts";
 import {
@@ -53,6 +56,23 @@ import {
 	McpAppViewer,
 } from "./viewers.ts";
 
+export interface WorkBlockTiming {
+	readonly delayMs: number;
+	readonly actionDwellMs: number;
+}
+export const WORK_BLOCK_DELAY_MS = 180;
+export const ACTION_LINE_DWELL_MS = 600;
+const sanitizeFormulaCopy = (t: string) =>
+	t
+		.split("\n")
+		.map((l) =>
+			l
+				.split("\t")
+				.map((c) => (/^[=+\-@\t\r]/.test(c) ? `'${c}` : c))
+				.join("\t"),
+		)
+		.join("\n");
+
 export interface AnswerTextOptions {
 	readonly includeUser?: boolean | undefined;
 	readonly includeToolOutput?: boolean | undefined;
@@ -60,14 +80,9 @@ export interface AnswerTextOptions {
 }
 
 function extractBlockAnswerText(block: Block): string {
-	switch (block.kind) {
-		case "text":
-			return markdownToPlainText(block.markdown);
-		case "plan-doc":
-			return markdownToPlainText(block.markdown);
-		default:
-			return "";
-	}
+	return block.kind === "text" || block.kind === "plan-doc"
+		? markdownToPlainText(block.markdown)
+		: "";
 }
 
 export function answerTextFromRows(
@@ -78,55 +93,24 @@ export function answerTextFromRows(
 	const includeToolOutput = options.includeToolOutput ?? false;
 	const includeNotices = options.includeNotices ?? false;
 	const segments: string[] = [];
-
 	for (const row of rows) {
-		switch (row.kind) {
-			case "user": {
-				if (includeUser && row.text.trim().length > 0) {
-					segments.push(row.text.trim());
-				}
-				break;
+		if (row.kind === "user" && includeUser && row.text.trim()) segments.push(row.text.trim());
+		else if (row.kind === "response") {
+			const footerText = row.footer?.copyText.trim();
+			if (footerText) segments.push(footerText);
+			else {
+				const parts = row.blocks.map((b) => extractBlockAnswerText(b).trim()).filter(Boolean);
+				if (parts.length > 0) segments.push(parts.join("\n\n"));
 			}
-			case "response": {
-				const footerText = row.footer?.copyText.trim();
-				if (footerText !== undefined && footerText.length > 0) {
-					segments.push(footerText);
-				} else {
-					const blockParts: string[] = [];
-					for (const block of row.blocks) {
-						const extracted = extractBlockAnswerText(block).trim();
-						if (extracted.length > 0) {
-							blockParts.push(extracted);
-						}
-					}
-					if (blockParts.length > 0) {
-						segments.push(blockParts.join("\n\n"));
-					}
-				}
-				break;
+		} else if (row.kind === "tool-group" && includeToolOutput) {
+			for (const s of row.steps) {
+				const out = s.result?.text.trim() ?? s.live?.output.trim() ?? "";
+				if (out) segments.push(out);
 			}
-			case "tool-group": {
-				if (includeToolOutput) {
-					for (const step of row.steps) {
-						const output = step.result?.text.trim() ?? step.live?.output.trim() ?? "";
-						if (output.length > 0) {
-							segments.push(output);
-						}
-					}
-				}
-				break;
-			}
-			case "notice": {
-				if (includeNotices && row.text.trim().length > 0) {
-					segments.push(row.text.trim());
-				}
-				break;
-			}
-			default:
-				break;
+		} else if (row.kind === "notice" && includeNotices && row.text.trim()) {
+			segments.push(row.text.trim());
 		}
 	}
-
 	return segments.join("\n\n");
 }
 
@@ -158,18 +142,13 @@ export interface PlanCardViewProps<Msg> {
 	readonly className?: string | undefined;
 }
 
-function planStepBadgeVariant(status: PlanStepStatus): BadgeVariant {
-	switch (status) {
-		case "completed":
-			return "default";
-		case "in_progress":
-			return "warning";
-		case "blocked":
-			return "destructive";
-		case "pending":
-			return "secondary";
-	}
-}
+const PLAN_STEP_VARIANTS: Record<PlanStepStatus, BadgeVariant> = {
+	completed: "default",
+	in_progress: "warning",
+	blocked: "destructive",
+	pending: "secondary",
+};
+const planStepBadgeVariant = (status: PlanStepStatus): BadgeVariant => PLAN_STEP_VARIANTS[status];
 
 export function PlanCardView<Msg>(h: Html.H<Msg>, props: PlanCardViewProps<Msg>) {
 	const canDecide = props.canDecide ?? true;
@@ -288,34 +267,22 @@ export interface ReportCardViewProps<Msg> {
 	readonly className?: string | undefined;
 }
 
-function acceptanceBadgeVariant(status: OwnerAcceptanceStatus): BadgeVariant {
-	switch (status) {
-		case "delivered":
-			return "secondary";
-		case "already_accepted":
-			return "default";
-		case "stale_acceptance":
-		case "queued":
-			return "warning";
-		case "failed":
-			return "destructive";
-	}
-}
-
-function acceptanceStatusLabel(status: OwnerAcceptanceStatus): string {
-	switch (status) {
-		case "delivered":
-			return "Delivered";
-		case "stale_acceptance":
-			return "Stale acceptance";
-		case "already_accepted":
-			return "Already accepted";
-		case "queued":
-			return "Queued";
-		case "failed":
-			return "Failed";
-	}
-}
+const ACCEPTANCE_VARIANTS: Record<OwnerAcceptanceStatus, BadgeVariant> = {
+	delivered: "secondary",
+	already_accepted: "default",
+	stale_acceptance: "warning",
+	queued: "warning",
+	failed: "destructive",
+};
+const ACCEPTANCE_LABELS: Record<OwnerAcceptanceStatus, string> = {
+	delivered: "Delivered",
+	stale_acceptance: "Stale acceptance",
+	already_accepted: "Already accepted",
+	queued: "Queued",
+	failed: "Failed",
+};
+const acceptanceBadgeVariant = (s: OwnerAcceptanceStatus): BadgeVariant => ACCEPTANCE_VARIANTS[s];
+const acceptanceStatusLabel = (s: OwnerAcceptanceStatus): string => ACCEPTANCE_LABELS[s];
 
 const VERIFICATION_LABELS: Readonly<Record<ReportVerificationStatus, string>> = {
 	verified: "Verified",
@@ -323,18 +290,14 @@ const VERIFICATION_LABELS: Readonly<Record<ReportVerificationStatus, string>> = 
 	failed: "Failed",
 	unverified: "Not verified",
 };
-
-function verificationBadgeVariant(status: ReportVerificationStatus): BadgeVariant {
-	switch (status) {
-		case "verified":
-			return "default";
-		case "partial":
-		case "unverified":
-			return "warning";
-		case "failed":
-			return "destructive";
-	}
-}
+const VERIFICATION_VARIANTS: Record<ReportVerificationStatus, BadgeVariant> = {
+	verified: "default",
+	partial: "warning",
+	unverified: "warning",
+	failed: "destructive",
+};
+const verificationBadgeVariant = (s: ReportVerificationStatus): BadgeVariant =>
+	VERIFICATION_VARIANTS[s];
 
 export function ReportCardView<Msg>(h: Html.H<Msg>, props: ReportCardViewProps<Msg>) {
 	const acceptDisabled =
@@ -914,17 +877,14 @@ export interface ConversationRowViewProps<Msg> {
 	readonly className?: string | undefined;
 }
 
-function formatRunPhase(phase: RunPhase | null): string {
-	if (phase === null) return "idle";
-	switch (phase.kind) {
-		case "tools":
-			return phase.title ?? "running tools";
-		case "retrying":
-			return `retrying: ${phase.error}`;
-		default:
-			return phase.kind;
-	}
-}
+const formatRunPhase = (phase: RunPhase | null): string =>
+	phase === null
+		? "idle"
+		: phase.kind === "tools"
+			? (phase.title ?? "running tools")
+			: phase.kind === "retrying"
+				? `retrying: ${phase.error}`
+				: phase.kind;
 
 function formatAuthorLabel(author: UserTranscriptRow["author"]): string {
 	switch (author.kind) {
@@ -953,6 +913,7 @@ function renderUserRow<Msg>(
 			"data-row-kind": "user",
 			"data-row-key": row.key,
 			"data-status": row.status,
+			"data-quote-source": "User message",
 			...(row.dimmed === true ? { "data-dimmed": "true" } : {}),
 		})
 		.children(
@@ -1036,14 +997,14 @@ function renderWakeRow<Msg>(h: Html.H<Msg>, row: WakeTranscriptRow) {
 				? h.ul
 						.attr("data-slot", "wake-groups")
 						.children(
-							row.groups.map((group) =>
+							row.groups.map((g) =>
 								h.li
-									.key(group.id)
+									.key(g.id)
 									.children(
-										group.source !== "system"
-											? Badge(h, { variant: "outline", children: group.source })
+										g.source !== "system"
+											? Badge(h, { variant: "outline", children: g.source })
 											: null,
-										h.span.children(group.title),
+										h.span.children(g.title),
 									),
 							),
 						)
@@ -1073,19 +1034,24 @@ function renderResponseRow<Msg>(
 	const renderedBlocks = row.blocks.map((block) => {
 		switch (block.kind) {
 			case "text": {
+				const sealed =
+					block.state === "streaming"
+						? splitSealedMarkdownBlocks(block.markdown, SEAL_MIN_NODES)
+						: null;
 				const snapshot = resolveCachedMarkdownSnapshot(
 					`${row.key}:${block.key}`,
 					block.markdown,
 					block.state === "streaming",
 				);
-				if (needsFallbackCopyText) {
-					resolvedMarkdownSnapshots.push(snapshot);
-				}
+				if (needsFallbackCopyText) resolvedMarkdownSnapshots.push(snapshot);
 				return h.div
 					.key(block.key)
 					.attrs({
 						"data-slot": "response-text-block",
 						...(block.phase !== undefined ? { "data-phase": block.phase } : {}),
+						...(sealed && sealed.sealed.length > 0
+							? { "data-sealed-blocks": String(sealed.sealed.length) }
+							: {}),
 					})
 					.children(
 						MarkdownView(h, {
@@ -1099,18 +1065,25 @@ function renderResponseRow<Msg>(
 					);
 			}
 			case "steps":
-				return h.div.key(block.key).children(
-					ToolStepGroupView(h, {
-						groupId: block.key,
-						steps: block.steps,
-						collapsed: collapsedToolGroups?.has(block.key) === true,
-						expandedOutputKeys: expandedToolOutputs,
-						onToggleCollapse: callbacks?.onToggleToolGroup,
-						onToggleOutputExpand: callbacks?.onToggleToolOutput,
-						onOpenDiff: callbacks?.onOpenDiff,
-						onOpenLog: callbacks?.onOpenLog,
-					}),
-				);
+				return h.div
+					.key(block.key)
+					.attrs({
+						"data-slot": "work-block",
+						"data-work-block-delay": String(WORK_BLOCK_DELAY_MS),
+						"data-action-line-dwell": String(ACTION_LINE_DWELL_MS),
+					})
+					.children(
+						ToolStepGroupView(h, {
+							groupId: block.key,
+							steps: block.steps,
+							collapsed: collapsedToolGroups?.has(block.key) === true,
+							expandedOutputKeys: expandedToolOutputs,
+							onToggleCollapse: callbacks?.onToggleToolGroup,
+							onToggleOutputExpand: callbacks?.onToggleToolOutput,
+							onOpenDiff: callbacks?.onOpenDiff,
+							onOpenLog: callbacks?.onOpenLog,
+						}),
+					);
 			case "files":
 				return h.div.key(block.key).children(renderAttachmentSummary(h, block.attachments));
 			case "plan-doc": {
@@ -1248,7 +1221,7 @@ function renderResponseRow<Msg>(
 		return null;
 	});
 
-	const copyText =
+	const rawCopyText =
 		row.footer !== undefined && callbacks?.onCopyAnswer !== undefined
 			? row.footer.copyText && row.footer.copyText.length > 0
 				? row.footer.copyText
@@ -1257,6 +1230,7 @@ function renderResponseRow<Msg>(
 						.filter((part) => part.length > 0)
 						.join("\n\n")
 			: "";
+	const copyText = rawCopyText.length > 0 ? sanitizeFormulaCopy(rawCopyText) : "";
 
 	return h.article
 		.key(row.key)
@@ -1266,6 +1240,7 @@ function renderResponseRow<Msg>(
 			"data-row-key": row.key,
 			"data-streaming": row.streaming ? "true" : "false",
 			"data-model": row.model,
+			"data-quote-source": "Assistant response",
 			...(row.dimmed === true ? { "data-dimmed": "true" } : {}),
 		})
 		.children(
@@ -1368,6 +1343,26 @@ function renderResponseRow<Msg>(
 		);
 }
 
+const RunningWorkTimer = Mount.make("HudsonRunningWorkTimer", { args: {} }, (node: HTMLElement) => {
+	let s = 0;
+	return Effect.sync(() => {
+		if (node.isConnected) node.textContent = `${s++}s`;
+	}).pipe(Effect.andThen(Effect.sleep(1000)), Effect.forever);
+});
+
+export function RunningWorkIndicator<Msg>(h: Html.H<Msg>, activeCount: number) {
+	if (activeCount <= 0) return null;
+	return h.div
+		.attrs({ "data-slot": "running-work", role: "status" })
+		.children(
+			h.span.attr("data-slot", "running-work-label").children(`Running (${activeCount})`),
+			h.span
+				.attrs({ "data-slot": "running-work-elapsed" })
+				.onMount(RunningWorkTimer({}))
+				.children("0s"),
+		);
+}
+
 function renderToolGroupRow<Msg>(
 	h: Html.H<Msg>,
 	row: ToolGroupTranscriptRow,
@@ -1382,8 +1377,11 @@ function renderToolGroupRow<Msg>(
 			"data-slot": "conversation-row",
 			"data-row-kind": "tool-group",
 			"data-row-key": row.key,
+			"data-work-block-delay": String(WORK_BLOCK_DELAY_MS),
+			"data-action-line-dwell": String(ACTION_LINE_DWELL_MS),
 		})
 		.children(
+			RunningWorkIndicator(h, row.activeCount),
 			ToolStepGroupView(h, {
 				groupId: row.groupId,
 				steps: row.steps,
@@ -1416,13 +1414,13 @@ function renderTurnHeadRow<Msg>(h: Html.H<Msg>, row: TurnHeadTranscriptRow) {
 			row.errorCount > 0
 				? Badge(h, { variant: "destructive", children: `${row.errorCount} errors` })
 				: null,
-			row.outward !== undefined && row.outward.sent > 0
+			row.outward && row.outward.sent > 0
 				? Badge(h, { variant: "outline", children: `${row.outward.sent} sent` })
 				: null,
-			row.outward !== undefined && row.outward.public > 0
+			row.outward && row.outward.public > 0
 				? Badge(h, { variant: "warning", children: `${row.outward.public} public` })
 				: null,
-			row.outward !== undefined && row.outward.paid > 0
+			row.outward && row.outward.paid > 0
 				? Badge(h, { variant: "warning", children: `${row.outward.paid} paid` })
 				: null,
 		);
@@ -1442,8 +1440,7 @@ function renderDayDividerRow<Msg>(h: Html.H<Msg>, row: DayDividerTranscriptRow) 
 }
 
 function renderUnreadMarkerRow<Msg>(h: Html.H<Msg>, row: UnreadMarkerTranscriptRow) {
-	const label =
-		row.unreadCount !== undefined && row.unreadCount > 0 ? `${row.unreadCount} unread` : "Unread";
+	const label = row.unreadCount && row.unreadCount > 0 ? `${row.unreadCount} unread` : "Unread";
 	return h.div
 		.key(row.key)
 		.attrs({
@@ -1476,14 +1473,10 @@ function renderCompactionRow<Msg>(h: Html.H<Msg>, row: CompactionTranscriptRow) 
 function renderResetRow<Msg>(h: Html.H<Msg>, row: ResetTranscriptRow) {
 	return h.div
 		.key(row.key)
-		.attrs({
-			role: "separator",
-			"data-slot": "conversation-row",
-			"data-row-kind": "reset",
-		})
+		.attrs({ role: "separator", "data-slot": "conversation-row", "data-row-kind": "reset" })
 		.children(
 			Badge(h, { variant: "outline", children: "Context reset" }),
-			row.handoff !== undefined ? h.span.children(row.handoff) : null,
+			row.handoff ? h.span.children(row.handoff) : null,
 		);
 }
 
@@ -1497,8 +1490,8 @@ function renderGapRow<Msg>(
 		.attrs({
 			"data-slot": "conversation-row",
 			"data-row-kind": "gap",
-			"data-loading": row.loading ? "true" : "false",
-			...(row.offline === true ? { "data-offline": "true" } : {}),
+			"data-loading": String(row.loading),
+			...(row.offline ? { "data-offline": "true" } : {}),
 		})
 		.children(
 			Button(h, {
@@ -1508,7 +1501,7 @@ function renderGapRow<Msg>(
 				onPress: callbacks?.onLoadGap?.(row.key),
 				children: row.loading
 					? "Loading missing messages…"
-					: row.offline === true
+					: row.offline
 						? "Offline — gap unavailable"
 						: "Load missing messages",
 			}),
@@ -1526,7 +1519,7 @@ function renderHistoryLoaderRow<Msg>(
 		.attrs({
 			"data-slot": "conversation-row",
 			"data-row-kind": row.kind,
-			"data-loading": row.loading ? "true" : "false",
+			"data-loading": String(row.loading),
 		})
 		.children(
 			row.hasMore
@@ -1565,7 +1558,7 @@ function renderNoticeRow<Msg>(
 		.children(
 			renderIcon(h, row.tone === "info" ? "info" : "warning", { size: 14 }),
 			h.span.attr("data-slot", "notice-text").children(row.text),
-			row.canContinue === true && callbacks?.onContinue !== undefined
+			row.canContinue && callbacks?.onContinue
 				? Button(h, {
 						variant: "outline",
 						size: "sm",
@@ -1574,9 +1567,7 @@ function renderNoticeRow<Msg>(
 						children: "Try again",
 					})
 				: null,
-			row.canRestore === true &&
-				row.checkpointId !== undefined &&
-				callbacks?.onRestoreCheckpoint !== undefined
+			row.canRestore && row.checkpointId && callbacks?.onRestoreCheckpoint
 				? Button(h, {
 						variant: "outline",
 						size: "sm",
@@ -1651,26 +1642,9 @@ export function isSettledConversationRow(row: TranscriptRow): boolean {
 }
 
 export function ConversationRowView<Msg>(h: Html.H<Msg>, props: ConversationRowViewProps<Msg>) {
-	const theme = props.theme ?? "dark";
-	if (isSettledConversationRow(props.row)) {
-		return h.lazy(
-			renderConversationRowInner,
-			props.row,
-			theme,
-			props.collapsedToolGroups,
-			props.expandedToolOutputs,
-			props.highlightedBlocks,
-			props.sandboxOrigin,
-			props.htmlControllers,
-			props.mcpAppControllers,
-			props.bodySource,
-			props.callbacks,
-		);
-	}
-	return renderConversationRowInner(
-		h,
+	const args = [
 		props.row,
-		theme,
+		props.theme ?? "dark",
 		props.collapsedToolGroups,
 		props.expandedToolOutputs,
 		props.highlightedBlocks,
@@ -1679,5 +1653,8 @@ export function ConversationRowView<Msg>(h: Html.H<Msg>, props: ConversationRowV
 		props.mcpAppControllers,
 		props.bodySource,
 		props.callbacks,
-	);
+	] as const;
+	return isSettledConversationRow(props.row)
+		? h.lazy(renderConversationRowInner, ...args)
+		: renderConversationRowInner(h, ...args);
 }

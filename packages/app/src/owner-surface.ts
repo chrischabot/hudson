@@ -14,7 +14,6 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
-import * as SubscriptionRef from "effect/SubscriptionRef";
 import {
 	registerAttachmentUploader,
 	registerElementsRoomBridge,
@@ -22,6 +21,10 @@ import {
 } from "./elements-actions.ts";
 import { roomPresentations } from "./frontstage-view.ts";
 import type { attachHostScreens } from "./host-screens.ts";
+import { bindRoomDeliveryLoop, clearCommittedStreamingTail } from "./owner-surface-delta.ts";
+
+export { followSspStreamingThread } from "./owner-surface-delta.ts";
+
 import { isProfileSignedIn, loadReplySpeed } from "./reply-speed.ts";
 import { followRoomBriefings } from "./room-briefings.ts";
 import {
@@ -1225,12 +1228,9 @@ export function bindOwnerRoom(
 								].slice(-12),
 							},
 						}));
-					await run(
-						controller.ingestThreadEntries(
-							thread,
-							roomTranscriptEntries(event.rows, { missionReportsApart: true }),
-						),
-					);
+					const entries = roomTranscriptEntries(event.rows, { missionReportsApart: true });
+					clearCommittedStreamingTail(controller, thread, entries);
+					await run(controller.ingestThreadEntries(thread, entries));
 					refreshPreauthCards();
 					return;
 				}
@@ -1268,19 +1268,11 @@ export function bindOwnerRoom(
 		const { leases } = controller.services;
 		const holder = `room:${yield* mintUuidv7}`;
 		yield* leases.acquire(room.info.hostId, thread, holder, "focused");
-		let events: Fiber.Fiber<unknown, unknown> | undefined = yield* follow(room.events, onEvent);
-		yield* follow(SubscriptionRef.changes(leases.leases), async (current) => {
-			const delivery = current.get(thread)?.delivery;
-			const delivering = delivery !== undefined && delivery !== "none";
-			if (!delivering && events) {
-				const stopped = events;
-				events = undefined;
-				await run(Fiber.interrupt(stopped));
-			} else if (delivering && !events) events = await run(follow(room.events, onEvent));
-		});
-		listen("visibilitychange", () => {
-			void run(leases.setVisibility(doc.visibilityState === "visible"));
-		});
+		yield* bindRoomDeliveryLoop(room, controller, thread, appScope, signal, onEvent);
+		listen(
+			"visibilitychange",
+			() => void run(leases.setVisibility(doc.visibilityState === "visible")),
+		);
 		cleanups.push(() => void Effect.runFork(leases.release(thread, holder)));
 		listen("online", () => void restoreReceipt().catch(() => undefined), win);
 

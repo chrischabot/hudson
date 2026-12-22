@@ -1,4 +1,19 @@
-import type { InferenceRequest, ModelCapabilities } from "./types.ts";
+import { canonicalJson, sha256Hex } from "@hudson/protocol/canonical";
+import type {
+	InferenceContentPart,
+	InferenceMessage,
+	InferenceRequest,
+	ModelCapabilities,
+} from "./types.ts";
+
+type LeftOutReason = "image_exceeded" | "image_dropped" | "image_upload_stalled";
+
+export interface LeftOutMemo {
+	readonly throughIndex: number;
+	readonly prefixFingerprint: string;
+	readonly reason: LeftOutReason;
+	readonly omittedImages: number;
+}
 
 type Retention = NonNullable<InferenceRequest["promptCacheTtl"]>;
 
@@ -76,4 +91,114 @@ export function markDeveloperBreakpoints<T>(
 		if (index < prefixEnd || !isDeveloper(item)) return item;
 		return attachContentBreakpoint(item, index === prefixEnd ? leadBreakpoint : midBreakpoint);
 	});
+}
+
+function messageHasImage(message: InferenceMessage): boolean {
+	if (!Array.isArray(message.content)) return false;
+	return message.content.some((part) => part.type === "image");
+}
+
+function countImagesInMessages(messages: readonly InferenceMessage[], maxIndex: number): number {
+	let count = 0;
+	for (let i = 0; i <= maxIndex && i < messages.length; i++) {
+		const msg = messages[i];
+		if (!msg || !Array.isArray(msg.content)) continue;
+		for (const part of msg.content) {
+			if (part.type === "image") count++;
+		}
+	}
+	return count;
+}
+
+function fingerprintLeftOutPrefix(
+	messages: readonly InferenceMessage[],
+	throughIndex: number,
+): string {
+	const slice = messages.slice(0, Math.min(messages.length, throughIndex + 1)).map((msg) => ({
+		role: msg.role,
+		name: msg.name ?? null,
+		callId: msg.callId ?? null,
+		content:
+			typeof msg.content === "string"
+				? msg.content
+				: msg.content.map((part) =>
+						part.type === "image"
+							? { type: "image", mediaType: part.mediaType }
+							: part.type === "text"
+								? { type: "text", text: part.text }
+								: part,
+					),
+	}));
+	return sha256Hex(canonicalJson(slice));
+}
+
+export function recordLeftOutMemo(
+	messages: readonly InferenceMessage[],
+	reason: LeftOutReason,
+): LeftOutMemo | undefined {
+	let lastImageIdx = -1;
+	for (let i = 0; i < messages.length; i++) {
+		const msg = messages[i];
+		if (msg && messageHasImage(msg)) lastImageIdx = i;
+	}
+	if (lastImageIdx < 0) return undefined;
+	return {
+		throughIndex: lastImageIdx,
+		prefixFingerprint: fingerprintLeftOutPrefix(messages, lastImageIdx),
+		reason,
+		omittedImages: countImagesInMessages(messages, lastImageIdx),
+	};
+}
+
+export function applyLeftOutToMessages(request: InferenceRequest): {
+	readonly messages: readonly InferenceMessage[];
+	readonly memo: LeftOutMemo | undefined;
+	readonly omittedImages: number;
+} {
+	const memo = request.omitImages
+		? recordLeftOutMemo(request.messages, "image_dropped")
+		: request.leftOut &&
+				request.leftOut.throughIndex >= 0 &&
+				request.leftOut.throughIndex < request.messages.length &&
+				fingerprintLeftOutPrefix(request.messages, request.leftOut.throughIndex) ===
+					request.leftOut.prefixFingerprint
+			? request.leftOut
+			: undefined;
+
+	if (!memo) {
+		return { messages: request.messages, memo: undefined, omittedImages: 0 };
+	}
+
+	let omittedImages = 0;
+	const reason = memo.reason;
+	const rewritten: InferenceMessage[] = request.messages.map((msg, index) => {
+		if (index > memo.throughIndex || !Array.isArray(msg.content) || !messageHasImage(msg)) {
+			return msg;
+		}
+		const nextParts: InferenceContentPart[] = [];
+		for (const part of msg.content) {
+			if (part.type === "image") {
+				omittedImages++;
+				nextParts.push({
+					type: "text",
+					text: `[Left out image (${part.mediaType}) due to ${reason}]`,
+				});
+			} else {
+				nextParts.push(part);
+			}
+		}
+		return {
+			...msg,
+			content: nextParts,
+		};
+	});
+
+	return {
+		messages: rewritten,
+		memo: {
+			...memo,
+			omittedImages,
+		},
+		omittedImages,
+	};
 }

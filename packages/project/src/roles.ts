@@ -74,19 +74,19 @@ interface AuthoredRoleProfile {
 
 export const MANAGER_PRELOAD_TOOLS = [
 	"project_snapshot",
-	"project_apply",
-	"events_read",
-	"agent_message",
-	"status_update",
+	"decision_propose",
+	"events_ack",
+	"work_message",
+	"owner_status_update",
 	"memory_write",
 ] as const;
 
 export const CHIEF_PRELOAD_TOOLS = [
 	"account_snapshot",
-	"project_apply",
-	"events_read",
-	"agent_message",
-	"errand_start",
+	"decision_propose",
+	"events_ack",
+	"work_message",
+	"mission_dispatch",
 	"memory_write",
 	"ui_render",
 ] as const;

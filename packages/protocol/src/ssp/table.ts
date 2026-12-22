@@ -2,6 +2,7 @@ import type * as Schema from "effect/Schema";
 import { agentContracts } from "./agents.ts";
 import { auditContracts } from "./audit.ts";
 import { backupsContracts } from "./backups.ts";
+import { briefContracts } from "./brief.ts";
 import { browserContracts } from "./browser.ts";
 import { capabilityContracts } from "./capability.ts";
 import { channelsContracts } from "./channels.ts";
@@ -14,36 +15,51 @@ import { diagnosticsContracts } from "./diagnostics.ts";
 import { documentContracts } from "./document.ts";
 import { environmentsContracts } from "./environments.ts";
 import { eventsContracts } from "./events.ts";
+import { externalShareContracts } from "./external-share.ts";
 import { harnessContracts } from "./harness.ts";
 import { hostContracts } from "./host.ts";
+import { hostHistoryContracts } from "./host-history.ts";
 import { inboxContracts } from "./inbox.ts";
 import { inferenceContracts } from "./inference.ts";
 import { instructionContracts } from "./instruction.ts";
+import { mediaContracts } from "./media.ts";
 import { membershipContracts } from "./membership.ts";
 import { memoryContracts } from "./memory.ts";
 import { modelPolicyContracts } from "./model-policy.ts";
+import { onboardingContracts } from "./onboarding.ts";
+import { pagesContracts } from "./pages.ts";
 import { personalContracts } from "./personal.ts";
+import { placementContracts } from "./placement.ts";
 import { policyContracts } from "./policy.ts";
+import { prDashboardContracts } from "./pr-dashboard.ts";
 import {
 	type SspMethodContract,
 	type SspMethodDomain,
+	type SspReplayClass,
 	sspDeviceMailMethods,
 	sspHostMailMethods,
 } from "./primitives.ts";
 import { projectContracts } from "./project.ts";
+import { proposalContracts } from "./proposal.ts";
 import { reviewContracts } from "./review.ts";
 import { secretsContracts } from "./secrets.ts";
 import { settingsContracts } from "./settings.ts";
 import { sharedContracts } from "./shared.ts";
+import { simulatorContracts } from "./simulator.ts";
 import { spacesContracts } from "./spaces.ts";
 import { studioContracts } from "./studio.ts";
+import { teamSharingContracts } from "./team-sharing.ts";
 import { threadContracts } from "./thread.ts";
+import { threadDiffContracts } from "./thread-diff.ts";
+import { threadForkContracts } from "./thread-fork.ts";
+import { threadTurnsContracts } from "./thread-turns.ts";
 import { workspaceContracts } from "./workspace.ts";
 
 const sspMethodContracts = {
 	...agentContracts,
 	...auditContracts,
 	...backupsContracts,
+	...briefContracts,
 	...browserContracts,
 	...capabilityContracts,
 	...channelsContracts,
@@ -54,25 +70,38 @@ const sspMethodContracts = {
 	...diagnosticsContracts,
 	...environmentsContracts,
 	...eventsContracts,
+	...externalShareContracts,
 	...harnessContracts,
 	...hostContracts,
+	...hostHistoryContracts,
 	...inboxContracts,
 	...inferenceContracts,
+	...mediaContracts,
 	...membershipContracts,
 	...memoryContracts,
 	...modelPolicyContracts,
+	...onboardingContracts,
+	...pagesContracts,
 	...personalContracts,
+	...placementContracts,
 	...policyContracts,
+	...prDashboardContracts,
 	...projectContracts,
+	...proposalContracts,
 	...reviewContracts,
 	...secretsContracts,
 	...settingsContracts,
 	...sharedContracts,
+	...simulatorContracts,
 	...spacesContracts,
 	...studioContracts,
+	...teamSharingContracts,
 	...documentContracts,
 	...instructionContracts,
 	...threadContracts,
+	...threadDiffContracts,
+	...threadForkContracts,
+	...threadTurnsContracts,
 	...workspaceContracts,
 } satisfies Readonly<Record<string, SspMethodContract>>;
 
@@ -124,6 +153,9 @@ const sspHostAndClientSet = new Set<string>([
 	"harness.thread.create",
 	"thread.submit",
 	"thread.entries",
+	"thread.turns",
+	"thread.forkToHost",
+	"thread.forkToHost.pull",
 	"thread.configure",
 	"thread.interrupt",
 	"thread.archive",
@@ -201,6 +233,7 @@ export interface SspMethodDescriptor {
 	readonly name: SspMethodName;
 	readonly domain: SspMethodDomain;
 	readonly mutation: boolean;
+	readonly replay: SspReplayClass;
 	readonly sinceMinor: number;
 	readonly feature?: string;
 	readonly directLocalOnly?: boolean;
@@ -226,14 +259,18 @@ function inferDomain(name: SspMethodName): SspMethodDomain {
 		return "backups";
 	}
 	if (name.startsWith("thread.move") || name.startsWith("move.")) return "moves";
-	if (name.startsWith("thread.")) return "threads";
+	if (name.startsWith("thread.") || name === "media.openStream") return "threads";
 	if (name.startsWith("interaction.")) return "interactions";
 	if (name.startsWith("account.memory.") || name.startsWith("project.memory.")) return "memory";
 	if (
 		name.startsWith("project.") ||
+		name.startsWith("proposal.") ||
 		name.startsWith("account.") ||
 		name.startsWith("chief.") ||
 		name.startsWith("inbox.") ||
+		name.startsWith("brief.") ||
+		name.startsWith("pr.") ||
+		name === "page.reply" ||
 		name.startsWith("review.") ||
 		name.startsWith("studio.") ||
 		name.startsWith("shared.") ||
@@ -271,6 +308,7 @@ function inferDomain(name: SspMethodName): SspMethodDomain {
 		name.startsWith("capability.") ||
 		name.startsWith("secrets.") ||
 		name.startsWith("mcp.") ||
+		name.startsWith("simulator.") ||
 		name === "apps.request" ||
 		name === "speech.transcribe"
 	) {
@@ -292,6 +330,7 @@ function buildMethodDescriptor(name: SspMethodName): SspMethodDescriptor {
 		name,
 		domain: inferDomain(name),
 		mutation: contract.mutation,
+		replay: contract.replay,
 		sinceMinor: contract.sinceMinor ?? 0,
 		...(contract.feature !== undefined ? { feature: contract.feature } : {}),
 		...(contract.directLocalOnly ? { directLocalOnly: true } : {}),

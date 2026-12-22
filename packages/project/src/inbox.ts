@@ -1,10 +1,17 @@
 import type { AgentHold } from "@hudson/protocol/agents";
+import { canonicalJson, sha256Hex } from "@hudson/protocol/canonical";
 import type { DecisionCard } from "@hudson/protocol/decision-card";
 import {
 	type DisplayedDecision,
 	decisionViewRef,
+	isUuidv7AskId,
 	type RoomSeat,
+	type UnifiedAsk,
+	type UnifiedAskPriority,
+	unifyDecisionToAsk,
 } from "@hudson/protocol/decisions-executive";
+import type { AccountId, ProjectId } from "@hudson/protocol/ids";
+import { formatUuidv7 } from "@hudson/shared/identity";
 import type { SqliteReadSyncTx } from "@hudson/store/sqlite";
 import {
 	type ApprovedEffect,
@@ -30,6 +37,7 @@ const CLOSED_WINDOW_MS = 30 * 86_400_000;
 
 export interface HomeDecision {
 	readonly id: string;
+	readonly askKey?: string;
 	readonly version: number;
 	readonly question: string;
 	readonly options: readonly string[];
@@ -53,6 +61,54 @@ export interface HomeDecision {
 	readonly instruction: InstructionUse | null;
 	readonly effect: ApprovedEffect | null;
 	readonly asks: RequestedEffect | null;
+	readonly unifiedAsk?: UnifiedAsk;
+}
+
+function deriveUnifiedAskUuidv7(timestampMs: number, scope: string, rawId: string): string {
+	if (isUuidv7AskId(rawId)) return rawId;
+	const ts = BigInt(Math.max(0, Math.min(2 ** 48 - 1, Math.floor(timestampMs))));
+	const digest = sha256Hex(canonicalJson(["hudson/unified-ask/v1", scope, rawId]));
+	const rand74 = BigInt(`0x${digest.slice(0, 20)}`) >> 6n;
+	return formatUuidv7(ts, rand74);
+}
+
+function toUnifiedAskFromDecision(
+	scope: string,
+	decision: Pick<
+		HomeDecision,
+		| "id"
+		| "version"
+		| "question"
+		| "options"
+		| "recommendation"
+		| "createdAt"
+		| "waiters"
+		| "card"
+		| "support"
+		| "askerId"
+	>,
+): UnifiedAsk {
+	const askId = deriveUnifiedAskUuidv7(decision.createdAt, scope, decision.id);
+	const approval = decision.card?.approval ?? null;
+	const priority: UnifiedAskPriority =
+		approval !== null || decision.waiters >= 2 ? "p1" : decision.waiters > 0 ? "p2" : "p3";
+	const threadId =
+		approval?.terms.thread ?? (decision.askerId.startsWith("thr_") ? decision.askerId : null);
+	return unifyDecisionToAsk({
+		askId,
+		scope: scope as typeof AccountId.Type | typeof ProjectId.Type,
+		threadId,
+		version: Math.max(1, decision.version),
+		question: decision.question,
+		options: decision.options.length > 0 ? decision.options : ["Continue"],
+		recommendation: decision.recommendation,
+		context: decision.support?.context ?? [],
+		blockedOn: decision.support?.waiting ?? null,
+		priority,
+		approval,
+		...(decision.card?.basis !== undefined ? { basis: decision.card.basis } : {}),
+		createdAt: decision.createdAt,
+	});
 }
 
 export interface HomeMission {
@@ -182,8 +238,10 @@ function decisionsOf(tx: SqliteReadSyncTx, scope: string, now: number): HomeDeci
 		.map((row) => {
 			const options = strings(row.options_json);
 			const { card, facts, support } = shownDecision(tx, scope, row, now);
-			return {
+			const askKey = deriveUnifiedAskUuidv7(row.created_at, scope, row.id);
+			const base: HomeDecision = {
 				id: row.id,
+				askKey,
 				version: row.version,
 				question: row.question,
 				options,
@@ -207,6 +265,10 @@ function decisionsOf(tx: SqliteReadSyncTx, scope: string, now: number): HomeDeci
 				instruction: instructionUse(tx, row.id, now),
 				effect: approvedEffect(tx, scope, row),
 				asks: requestedEffect(row.effect_approval),
+			};
+			return {
+				...base,
+				unifiedAsk: toUnifiedAskFromDecision(scope, base),
 			};
 		});
 }

@@ -33,7 +33,7 @@ export function buildCoreAndWorkspaceToolSpecs(
 			replay: "reattachable",
 			deferred: false,
 			description:
-				"Run a shell command. Returns an output preview (full saved) or session_id. Exit notifies. Use await, avoid polling.",
+				"Run shell command; returns output preview or session_id (exit notifies; use await, do not poll).",
 			parameters: closedObject(
 				{
 					cmd: STR,
@@ -59,7 +59,7 @@ export function buildCoreAndWorkspaceToolSpecs(
 			replay: "read",
 			resolveReplay: resolveWriteStdinReplay,
 			deferred: false,
-			description: "Send stdin and read output. Empty chars waits. terminate stops.",
+			description: "Write stdin / read output (empty waits; terminate stops).",
 			parameters: closedObject(
 				{
 					session_id: POS_INT,
@@ -81,8 +81,7 @@ export function buildCoreAndWorkspaceToolSpecs(
 			deferred: false,
 			kind: "custom",
 			grammar: APPLY_PATCH_LARK_GRAMMAR,
-			description:
-				"Atomic V4A edits (*** Begin/End Patch, Add|Update|Delete File, @@, -/+). Keeps BOM/EOL.",
+			description: "V4A patch (Begin/End Patch, Add|Update|Delete File, @@, -/+). Keeps BOM/EOL.",
 			parameters: closedObject({ input: STR }, ["input"]),
 			signature: "apply_patch(args: { input: string }): Promise<PatchResult>;",
 			tags: ["files", "edit", "patch", "diff"],
@@ -93,11 +92,11 @@ export function buildCoreAndWorkspaceToolSpecs(
 			replay: "read",
 			readOnly: true,
 			deferred: false,
-			description:
-				"Read files, dirs, images or PDF info. 1-based offset (negative from end) and Unicode column.",
+			description: "Read files/dirs/images/PDFs; 1-based offset/column or byte_offset.",
 			parameters: closedObject({
 				path: STR,
 				offset: INT,
+				byte_offset: NON_NEG_INT,
 				column: POS_INT,
 				limit: { type: "integer", minimum: 1, maximum: 2_000 },
 				ranges: {
@@ -108,6 +107,7 @@ export function buildCoreAndWorkspaceToolSpecs(
 						{
 							path: STR,
 							offset: INT,
+							byte_offset: NON_NEG_INT,
 							limit: { type: "integer", minimum: 1, maximum: 2_000 },
 						},
 						["path"],
@@ -115,7 +115,7 @@ export function buildCoreAndWorkspaceToolSpecs(
 				},
 			}),
 			signature:
-				"read(args: { path?: string; offset?: number; column?: number; limit?: number; ranges?: Array<{ path: string; offset?: number; limit?: number }> }): Promise<ReadResult>;",
+				"read(args: { path?: string; offset?: number; byte_offset?: number; column?: number; limit?: number; ranges?: Array<{ path: string; offset?: number; byte_offset?: number; limit?: number }> }): Promise<ReadResult>;",
 			tags: ["files", "read", "directory", "image", "pdf"],
 		},
 		grep: {
@@ -124,7 +124,7 @@ export function buildCoreAndWorkspaceToolSpecs(
 			replay: "read",
 			readOnly: true,
 			deferred: false,
-			description: "Ripgrep up to 8 patterns respecting .gitignore. Returns path:line:text.",
+			description: "Ripgrep <=8 patterns (.gitignore) -> path:line:text.",
 			parameters: closedObject({
 				pattern: STR,
 				patterns: { type: "array", items: STR, minItems: 1, maxItems: 8 },
@@ -137,9 +137,10 @@ export function buildCoreAndWorkspaceToolSpecs(
 				files_with_matches: BOOL,
 				max_count: POS_INT,
 				hidden: BOOL,
+				timeout_s: { type: "integer", minimum: 1, maximum: 60 },
 			}),
 			signature:
-				"grep(args: { pattern?: string; patterns?: string[]; path?: string; glob?: string; fixed_strings?: boolean; ignore_case?: boolean; context?: number; max_count?: number; offset?: number; files_with_matches?: boolean; hidden?: boolean }): Promise<GrepResult>;",
+				"grep(args: { pattern?: string; patterns?: string[]; path?: string; glob?: string; fixed_strings?: boolean; ignore_case?: boolean; context?: number; max_count?: number; offset?: number; files_with_matches?: boolean; hidden?: boolean; timeout_s?: number }): Promise<GrepResult>;",
 			tags: ["files", "search", "grep", "ripgrep"],
 		},
 		tool_search: {
@@ -148,7 +149,7 @@ export function buildCoreAndWorkspaceToolSpecs(
 			replay: "idempotent",
 			readOnly: true,
 			deferred: false,
-			description: 'Find tools by keyword, "+required" or "select:a,b". Continue with next_offset.',
+			description: 'Find tools by query, "+req" or "select:a,b"; next_offset pages.',
 			parameters: closedObject({ query: STR, offset: NON_NEG_INT, limit: searchLimit, part: STR }, [
 				"query",
 			]),
@@ -207,7 +208,7 @@ export function buildCoreAndWorkspaceToolSpecs(
 			namespace: "coordination",
 			replay: "keyed",
 			deferred: false,
-			description: "Ask 1-4 owner questions; wait:false continues non-blocking.",
+			description: "Ask 1-4 owner questions (wait:false non-blocking).",
 			parameters: closedObject(
 				{
 					context: STR,
@@ -246,7 +247,7 @@ export function buildCoreAndWorkspaceToolSpecs(
 			replay: "keyed",
 			deferred: false,
 			description:
-				"Sleep until targets (exec sessions, helpers, wait:false questions) finish, timeout (default 24h; aborts unfinished Mission targets), or message arrives. Re-await remainder after any/n.",
+				"Wait on targets/messages or sleep; 24h default aborts unfinished Mission targets. Re-await after any/n.",
 			parameters: closedObject({
 				targets: STR_ARRAY,
 				mode: { type: "string", enum: ["any", "all", "n", "sleep"] },
@@ -298,7 +299,7 @@ export function buildCoreAndWorkspaceToolSpecs(
 			namespace: "threads",
 			replay: "keyed",
 			deferred: false,
-			description: "Message a helper to steer/continue (interrupt:true preempts).",
+			description: "Steer helper (interrupt:true preempts).",
 			parameters: closedObject(
 				{
 					target: STR,

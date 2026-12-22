@@ -1,36 +1,9 @@
 import type * as Html from "@effect/ui/html/Html";
 import { Badge, Button, Card, Empty } from "@hudson/ui";
-import { renderB1Placeholder } from "./placeholder.ts";
-import type {
-	AppWorkspaceData,
-	HostScreenItem,
-	HostScreensView,
-	HostScreenTarget,
-	WorkspaceViewCallbacks,
-} from "./types.ts";
+import { hostDisplayName, liveScreen, renderB1Placeholder } from "./placeholder.ts";
+import type { HostScreenItem, WorkspaceViewCallbacks } from "./types.ts";
 
-export const hostDisplayName = (
-	data: Pick<AppWorkspaceData, "directory" | "hosts" | "settings">,
-	hostId: string,
-) =>
-	data.directory.hosts.get(hostId)?.name ??
-	data.hosts.find((item) => item.host.hostId === hostId)?.host.name ??
-	(hostId === "host_local" || hostId === data.settings.hostId
-		? "This computer"
-		: "Another computer");
-
-export function liveScreen<Msg>(
-	h: Html.H<Msg>,
-	target: HostScreenTarget,
-	live: unknown,
-	hostScreensRenderer?: HostScreensView,
-) {
-	return hostScreensRenderer?.replaces(target)
-		? hostScreensRenderer.render(h, target, live)
-		: h.p
-				.attrs({ role: "status", "data-slot": "host-screen-loading" })
-				.children("Loading from the host…");
-}
+export { hostDisplayName, liveScreen };
 
 export function HostsScreenView<Msg>(
 	h: Html.H<Msg>,
@@ -65,6 +38,15 @@ export function HostsScreenView<Msg>(
 					children: "Pair a device",
 					onPress: options.callbacks.onNavigate("/pair"),
 				}),
+				Button(h, {
+					variant: "secondary",
+					size: "sm",
+					icon: "radio",
+					children: "Team sharing",
+					onPress: options.callbacks.onTeamSharingEvent
+						? options.callbacks.onTeamSharingEvent({ kind: "open" })
+						: options.callbacks.onNavigate("/hosts#team-sharing"),
+				}).attr("data-slot", "team-sharing-trigger"),
 				options.callbacks.onAccountHalt !== undefined &&
 					options.activeHostId === undefined &&
 					filtered.length > 0

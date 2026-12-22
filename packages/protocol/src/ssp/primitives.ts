@@ -213,8 +213,11 @@ export const sspHostMailMethods = [
 	"sandbox.provider.replica",
 ] as const;
 
+export type SspReplayClass = "safe" | "idempotent_receipt" | "unsafe_no_retry";
+
 export interface SspMethodContract {
 	readonly mutation: boolean;
+	readonly replay: SspReplayClass;
 	readonly sinceMinor?: number;
 	readonly feature?: string;
 	readonly directLocalOnly?: boolean;

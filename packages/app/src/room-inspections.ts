@@ -1,4 +1,5 @@
 import { Backstage, InspectorPage, SetupState } from "@hudson/protocol/frontstage";
+import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { followRoomIntents } from "./shell/room-intents.ts";
 import type { MountedHudsonApp } from "./shell.ts";
@@ -181,9 +182,29 @@ export function attachRoomInspections(
 		await setupState({ action: "preview", goal });
 	};
 	const openRoom = async (id: string, path?: string) => {
-		const url = new URL((await post("setup", { action: "open", id })).url);
+		const workspace = mounted.controller.getState().workspace;
+		const url = new URL((await post("setup", { action: "open", id })).url, doc.location?.href);
 		if (path) url.pathname = path;
-		doc.location.assign(url.href);
+		update({ setupOpen: false, setupError: "" });
+		if (doc.location && url.origin !== doc.location.origin) {
+			doc.location.assign(url.href);
+			return;
+		}
+		const fromCard = setup?.card.id === id ? setup.card : undefined;
+		const projectId = id === "chief" ? undefined : (fromCard?.projectId ?? id);
+		if (projectId?.startsWith("proj_")) {
+			const dirProject = workspace.directory.projects.get(projectId);
+			const setupEntry = workspace.project.setupDirectory?.find((entry) => entry.id === projectId);
+			const projectName = dirProject?.name ?? setupEntry?.name ?? fromCard?.name;
+			const projectStatus =
+				dirProject?.status ?? setupEntry?.status ?? (fromCard ? "active" : undefined);
+			update({
+				projectId,
+				...(projectName ? { projectName } : {}),
+				...(projectStatus ? { projectStatus } : {}),
+			});
+		}
+		await Effect.runPromise(mounted.controller.navigate(`${url.pathname}${url.search}${url.hash}`));
 	};
 	const lifecycle = (op: string, id: string) =>
 		setupState({ action: "lifecycle", id, op, requestId: crypto.randomUUID() });

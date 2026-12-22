@@ -98,11 +98,13 @@ export function makeHostOutbox(
 		[HOOK_DELETE, { send: (item) => call(item, "DELETE"), reconcile: absent }],
 	]);
 	const scrub = store
-		.write((tx) =>
-			tx.run(
-				`UPDATE host_outbox SET payload_json='{}' WHERE effect IN (${EFFECTS.map(() => "?").join(",")}) AND state IN ('done','failed','abandoned') AND payload_json<>'{}'`,
-				...EFFECTS,
-			),
+		.write(
+			(tx) =>
+				tx.run(
+					`UPDATE host_outbox SET payload_json='{}' WHERE effect IN (${EFFECTS.map(() => "?").join(",")}) AND state IN ('done','failed','abandoned') AND payload_json<>'{}'`,
+					...EFFECTS,
+				),
+			{ durable: true },
 		)
 		.pipe(Effect.mapError(mapStoreErr));
 	const dispatch = dispatchOutboxDue(port, {

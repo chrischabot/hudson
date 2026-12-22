@@ -266,6 +266,7 @@ export function makePushTransports(config: PushProviderConfig): PushTransportPor
 			if (!provider) return yield* Effect.fail(notConfigured("APNs"));
 			const nowMs = yield* Clock.currentTimeMillis;
 			const jwt = yield* apnsAuthorization(provider);
+			const expiresAt = Math.floor(nowMs / 1000) + payload.ttlSeconds;
 			const body = fitting((sealed) => {
 				const { title, body: text, badge, ...rest } = presentation(payload, sealed);
 				return {
@@ -276,7 +277,7 @@ export function makePushTransports(config: PushProviderConfig): PushTransportPor
 						...(payload.urgency === "urgent" ? { sound: "default" } : {}),
 						...(payload.threadId !== undefined ? { "thread-id": payload.threadId } : {}),
 					},
-					hudson: rest,
+					hudson: { ...rest, exp: expiresAt },
 				};
 			}, APNS_MAX_PAYLOAD);
 			const headers: Record<string, string> = {

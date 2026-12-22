@@ -5,6 +5,7 @@ import { type Emit, iconButton } from "../inbox/rows.ts";
 import { glyph } from "../review/glyphs.ts";
 import { PreviewFrameMount, PreviewStageMount } from "../review/link.ts";
 import { encodeReview } from "../review/model.ts";
+import { creativeCanvasBar } from "./creative-canvas.ts";
 import {
 	type BoardView,
 	frameKey,
@@ -310,6 +311,11 @@ export function boardView<Msg>(h: Html.H<Msg>, board: BoardView, emit: Emit<Msg>
 			),
 		),
 		message ? h.p.attrs({ role: "alert", "data-slot": "board-quiet" }).children(message) : null,
+		creativeCanvasBar(h, {
+			mode: "board",
+			itemCount: shown.length + loose.length,
+			statusLabel: picturesLeft > 0 ? `${picturesLeft} left` : undefined,
+		}),
 		h.ol
 			.attrs({ "data-slot": "board-tiles", "aria-label": "On the board" })
 			.children(shown.map((mark, index) => tile(h, board, mark, index, act, emit))),

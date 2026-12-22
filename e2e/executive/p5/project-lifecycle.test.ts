@@ -208,7 +208,7 @@ test("A settled mission reaches the manager as a readable notice and report, wit
 	expect(await page.getByRole("region", { name: "Mission briefings" }).count()).toBe(0);
 	await page.getByRole("button", { name: /specialists? active/ }).click();
 	const earlier = page
-		.getByRole("complementary", { name: "Backstage Drawer" })
+		.getByRole("complementary", { name: "Team & Plan Drawer" })
 		.getByRole("region", { name: "Earlier briefings" });
 	await earlier.getByText(summary, { exact: true }).waitFor();
 	expect(await earlier.getByRole("button", { name: /^Dismiss/u }).count()).toBe(0);
@@ -279,7 +279,7 @@ test("The owner reads a hired specialist's charter and the project plan in the a
 	expect(refusal).toContain("is at version 3, not 0");
 	await room.page.getByText("Hired a Price researcher", { exact: true }).first().waitFor();
 	await room.page.getByRole("button", { name: /specialists? active/ }).click();
-	const drawer = room.page.getByRole("complementary", { name: "Backstage Drawer" });
+	const drawer = room.page.getByRole("complementary", { name: "Team & Plan Drawer" });
 	const researcher = drawer.locator('[data-slot="drawer-roster-row"]', {
 		hasText: "Price researcher",
 	});

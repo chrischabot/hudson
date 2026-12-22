@@ -3,9 +3,28 @@ import type { Development, RecapEntry } from "@hudson/protocol/ssp/inbox";
 import { gapText } from "../inbox/coverage.ts";
 import type { InboxViewData } from "../inbox/model.ts";
 import { type Emit, historyButtons } from "../inbox/rows.ts";
+import type { BriefViewExtras } from "./bar.ts";
 import { developmentView, link } from "./entry.ts";
 import { type BriefView, briefHref, EVERYWHERE, nobodyTried } from "./model.ts";
 import { placeView } from "./place-view.ts";
+
+let loadedBriefBar: typeof import("./bar.ts") | undefined;
+let briefBarPending: Promise<unknown> | undefined;
+
+function renderBriefBarExtras<Msg>(
+	h: Html.H<Msg>,
+	brief: BriefView,
+	emit: Emit<Msg>,
+	extras?: BriefViewExtras,
+) {
+	if (!extras) return null;
+	if (!loadedBriefBar && !briefBarPending) {
+		briefBarPending = import("./bar.ts").then((m) => {
+			loadedBriefBar = m;
+		});
+	}
+	return loadedBriefBar ? loadedBriefBar.briefBarExtras(h, brief, emit, extras) : null;
+}
 
 const at = (entry: RecapEntry) => entry.occurredAt ?? entry.receivedAt;
 const inZone = (zone: string, ms: number, options: Intl.DateTimeFormatOptions) =>
@@ -183,6 +202,7 @@ export function briefView<Msg>(
 	data: InboxViewData,
 	brief: BriefView,
 	emit: Emit<Msg>,
+	extras?: BriefViewExtras,
 ) {
 	const { address, place, status } = brief;
 	const urgent = data.urgent ?? data.shown.find(({ priority }) => priority.level === 4) ?? null;
@@ -191,6 +211,7 @@ export function briefView<Msg>(
 		h.header.attrs({ "data-slot": "inbox-header", "data-detail": "true" }).children(
 			historyButtons(h, data, emit),
 			crumbs(h, brief, data, emit),
+			renderBriefBarExtras(h, brief, emit, extras),
 			urgent
 				? h.div.attrs({ "data-slot": "inbox-arrival", role: "status" }).children(
 						h.span.children(urgent.ask),
@@ -264,5 +285,46 @@ export function leadView<Msg>(h: Html.H<Msg>, data: InboxViewData, emit: Emit<Ms
 						quiet: true,
 					})
 				: null,
+		);
+}
+
+export interface DailyBriefHousekeeping {
+	readonly summary: string;
+	readonly items: readonly string[];
+}
+
+export function DailyBriefScreenView<Msg>(
+	h: Html.H<Msg>,
+	options: {
+		readonly data: InboxViewData;
+		readonly brief: BriefView;
+		readonly emit: Emit<Msg>;
+		readonly housekeeping?: DailyBriefHousekeeping | undefined;
+	},
+) {
+	return h.section
+		.attrs({ "data-slot": "daily-brief-screen", "aria-label": "Daily Brief" })
+		.children(
+			h.header
+				.attr("data-slot", "daily-brief-header")
+				.children(
+					h.h1.children("Daily Brief"),
+					options.housekeeping
+						? h.aside
+								.attrs({ "data-slot": "housekeeping-digest", "aria-label": "Housekeeping" })
+								.children(
+									h.strong.children("Housekeeping"),
+									h.p.children(options.housekeeping.summary),
+									options.housekeeping.items.length > 0
+										? h.ul.children(
+												options.housekeeping.items.map((item, idx) =>
+													h.li.key(String(idx)).children(item),
+												),
+											)
+										: null,
+								)
+						: null,
+				),
+			...briefView(h, options.data, options.brief, options.emit),
 		);
 }

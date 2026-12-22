@@ -14,6 +14,7 @@ import type { SqliteReadSyncTx, SqliteSyncTx } from "@hudson/store/sqlite";
 import * as Schema from "effect/Schema";
 import { findModel, namesText, readAgentName } from "./agent-match.ts";
 import { openOrFoldDecisionSync } from "./decisions.ts";
+import { validateStageDag } from "./frontstage.ts";
 import { RefusalSignal } from "./refusals.ts";
 
 const Target = Schema.Struct({ hostId: HostId, agent: AgentRef, name: Schema.NonEmptyString });
@@ -186,7 +187,18 @@ function resolveStage(
 	return { ...open(offered.length === 1 ? "approve" : "choose"), candidates: offered };
 }
 
-const TASK: Readonly<Record<StageKind, string>> = { build: "build this", review: "review this" };
+const TASK: Readonly<Record<StageKind, string>> = {
+	research: "research this",
+	plan: "plan this",
+	design: "design this",
+	build: "build this",
+	write: "write this",
+	analyze: "analyze this",
+	ops: "operate this",
+	integrate: "integrate this",
+	review: "review this",
+	verify: "verify this",
+};
 
 function askAboutStage(
 	tx: SqliteSyncTx,
@@ -275,6 +287,14 @@ export function planTeam(
 	const kinds = team.stages.map((stage) => stage.stage);
 	if (new Set(kinds).size !== kinds.length)
 		refuse("Give each kind of work one entry with its count.");
+	if (team.stages.some((stage) => stage.dependsOn && stage.dependsOn.length > 0)) {
+		validateStageDag(
+			team.stages.map((stage) => ({
+				stage: stage.stage,
+				dependsOn: stage.dependsOn ?? [],
+			})),
+		);
+	}
 	savePlan(
 		tx,
 		mission.id,
@@ -346,8 +366,8 @@ export function assignStage(
 	const stage = plan?.stages.find((entry) => entry.asked.stage === kind);
 	if (!stage) return given;
 	const reviewing = kind === "review";
-	if ((given.role === "reviewer") !== reviewing)
-		refuse(reviewing ? "A review needs agent_type reviewer." : "A reviewer cannot build.");
+	if (reviewing && given.role !== "reviewer") refuse("A review needs agent_type reviewer.");
+	if (kind === "build" && given.role === "reviewer") refuse("A reviewer cannot build.");
 	const version = given.inputs?.[0];
 	if (reviewing && given.inputs?.length !== 1)
 		refuse("Give a reviewer the digest of the one combined version it should check in inputs.");
@@ -522,6 +542,21 @@ export function revokeAgent(
 	);
 }
 
+function ensureWideStageChoicesTable(tx: SqliteSyncTx): void {
+	const existing = tx.get<{ sql: string }>(
+		"SELECT sql FROM sqlite_schema WHERE type='table' AND name='project_agent_choices'",
+	);
+	if (!existing || existing.sql.includes("'research'")) return;
+	tx.run(
+		"CREATE TABLE project_agent_choices_v2(stage TEXT NOT NULL CHECK(stage IN ('research','plan','design','build','write','analyze','ops','integrate','review','verify')),family TEXT NOT NULL,host_id TEXT NOT NULL,harness TEXT NOT NULL,profile_id TEXT NOT NULL,updated_ms INTEGER NOT NULL,PRIMARY KEY(stage,family)) STRICT, WITHOUT ROWID",
+	);
+	tx.run(
+		"INSERT OR IGNORE INTO project_agent_choices_v2(stage,family,host_id,harness,profile_id,updated_ms) SELECT stage,family,host_id,harness,profile_id,updated_ms FROM project_agent_choices",
+	);
+	tx.run("DROP TABLE project_agent_choices");
+	tx.run("ALTER TABLE project_agent_choices_v2 RENAME TO project_agent_choices");
+}
+
 function chooseAgent(
 	tx: SqliteSyncTx,
 	stage: StageKind,
@@ -529,6 +564,7 @@ function chooseAgent(
 	agent: Pick<AgentRef, "harness" | "profileId"> & { readonly hostId: string },
 	now: number,
 ): void {
+	ensureWideStageChoicesTable(tx);
 	tx.run(
 		"INSERT INTO project_agent_choices(stage,family,host_id,harness,profile_id,updated_ms) VALUES(?,?,?,?,?,?) ON CONFLICT(stage,family) DO UPDATE SET host_id=excluded.host_id,harness=excluded.harness,profile_id=excluded.profile_id,updated_ms=excluded.updated_ms",
 		stage,

@@ -48,11 +48,13 @@ const scope = { projectId: Schema.optionalKey(ProjectIdString) };
 export const modelPolicyContracts = {
 	"inference.policy.get": {
 		mutation: false,
+		replay: "safe",
 		params: args(scope),
 		result: PolicyView,
 	},
 	"inference.policy.set": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			...scope,
 			revision: NonNegInt,

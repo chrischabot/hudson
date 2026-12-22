@@ -11,6 +11,7 @@ import * as Redacted from "effect/Redacted";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import { isPlainRecord, textEncoder } from "./providers/common.ts";
+import { createWebSocketUploadError } from "./transport.ts";
 import {
 	EVENT_IDLE_TIMEOUT_MS,
 	type ModelCapabilities,
@@ -756,10 +757,9 @@ export function createResponsesWebSocket(
 									}),
 								);
 
+								const frameJson = JSON.stringify(frame);
 								yield* Effect.try({
-									try: () => {
-										activeSocket.send(JSON.stringify(frame));
-									},
+									try: () => activeSocket.send(frameJson),
 									catch: (error) => {
 										activeTurns.delete(streamId);
 										turn.settled = true;
@@ -772,10 +772,7 @@ export function createResponsesWebSocket(
 											reason: "websocket_closed",
 											message: msg,
 										});
-										return new TransportError({
-											code: "websocket_closed",
-											message: msg,
-										});
+										return createWebSocketUploadError(msg, frameJson.length);
 									},
 								});
 							}),

@@ -1,6 +1,8 @@
+import AVFoundation
 import Capacitor
 import CryptoKit
 import Foundation
+import Speech
 import UIKit
 import UserNotifications
 
@@ -142,7 +144,9 @@ final class HudsonShellPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerP
         CAPPluginMethod(name: "acknowledgeCapture", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "listenForCallback", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "receiveCallback", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "closeCallback", returnType: CAPPluginReturnPromise)
+        CAPPluginMethod(name: "closeCallback", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "startDictation", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "stopDictation", returnType: CAPPluginReturnPromise)
     ]
 
     private static let approvalCategoryIdentifier = "HUDSON_APPROVAL"
@@ -157,6 +161,10 @@ final class HudsonShellPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerP
     @MainActor private var pushTokenHex: String?
     @MainActor private var pendingPushRegistrations: [CAPPluginCall] = []
     @MainActor var onRoomEvent: ((String, [String: Any]) -> Void)?
+    @MainActor private var speechEngine: AVAudioEngine?
+    @MainActor private var speechRequest: SFSpeechAudioBufferRecognitionRequest?
+    @MainActor private var speechTask: SFSpeechRecognitionTask?
+    @MainActor private var speechRecognizer: SFSpeechRecognizer?
     @MainActor private static var registeredCategories: Set<UNNotificationCategory> = []
     @MainActor private static var notificationGeneration: UInt64 = 0
     private let notificationCenter = UNUserNotificationCenter.current()
@@ -763,5 +771,152 @@ extension HudsonShellPlugin: UIDocumentPickerDelegate {
 
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
         finishExport(saved: false)
+    }
+}
+
+extension HudsonShellPlugin {
+    @objc func startDictation(_ call: sending CAPPluginCall) {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let onDeviceOnly = call.getBool("onDeviceOnly") ?? true
+            let localeId = call.getString("locale") ?? Locale.current.identifier
+            let authStatus = await withCheckedContinuation { continuation in
+                SFSpeechRecognizer.requestAuthorization { status in
+                    continuation.resume(returning: status)
+                }
+            }
+            guard authStatus == .authorized else {
+                call.reject("Speech recognition permission denied")
+                return
+            }
+            do {
+                try self.beginSpeechSession(localeId: localeId, onDeviceOnly: onDeviceOnly)
+                call.resolve(["started": true, "onDeviceOnly": onDeviceOnly])
+            } catch {
+                call.reject("Failed to start on-device dictation")
+            }
+        }
+    }
+
+    @objc func stopDictation(_ call: sending CAPPluginCall) {
+        Task { @MainActor [weak self] in
+            let cancel = call.getBool("cancel") ?? false
+            self?.endSpeechSession(cancel: cancel)
+            call.resolve(["stopped": true, "cancelled": cancel])
+        }
+    }
+
+    @MainActor
+    private func beginSpeechSession(localeId: String, onDeviceOnly: Bool) throws {
+        endSpeechSession(cancel: true)
+        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: localeId)),
+              recognizer.isAvailable else {
+            throw CocoaError(.featureUnsupported)
+        }
+        let request = SFSpeechAudioBufferRecognitionRequest()
+        request.shouldReportPartialResults = true
+        if #available(iOS 13.0, *) {
+            request.requiresOnDeviceRecognition = onDeviceOnly && recognizer.supportsOnDeviceRecognition
+        }
+        let audioSession = AVAudioSession.sharedInstance()
+        try audioSession.setCategory(.record, mode: .measurement, options: .duckOthers)
+        try audioSession.setActive(true, options: .notifyOthersOnDeactivation)
+
+        let engine = AVAudioEngine()
+        let inputNode = engine.inputNode
+        let format = inputNode.outputFormat(forBus: 0)
+        inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak request] buffer, _ in
+            request?.append(buffer)
+        }
+        engine.prepare()
+        try engine.start()
+
+        self.speechRecognizer = recognizer
+        self.speechRequest = request
+        self.speechEngine = engine
+        self.speechTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if let result {
+                    let transcript = result.bestTranscription.formattedString
+                    self.notifyListeners("dictationResult", data: [
+                        "text": transcript,
+                        "isFinal": result.isFinal
+                    ])
+                    if result.isFinal {
+                        self.endSpeechSession(cancel: false)
+                    }
+                } else if let error {
+                    self.notifyListeners("dictationResult", data: [
+                        "text": "",
+                        "isFinal": true,
+                        "error": error.localizedDescription
+                    ])
+                    self.endSpeechSession(cancel: true)
+                }
+            }
+        }
+    }
+
+    @MainActor
+    private func endSpeechSession(cancel: Bool) {
+        if let engine = speechEngine {
+            if engine.isRunning {
+                engine.stop()
+            }
+            engine.inputNode.removeTap(onBus: 0)
+        }
+        speechRequest?.endAudio()
+        if cancel {
+            speechTask?.cancel()
+        } else {
+            speechTask?.finish()
+        }
+        speechEngine = nil
+        speechRequest = nil
+        speechTask = nil
+        speechRecognizer = nil
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
+    @MainActor
+    @objc func hardwareKeyCommands() -> [UIKeyCommand] {
+        [
+            UIKeyCommand(input: "k", modifierFlags: .command, action: #selector(handleHardwareCommandPalette)),
+            UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(handleHardwareEscape)),
+            UIKeyCommand(input: "[", modifierFlags: .command, action: #selector(handleHardwarePrevTab)),
+            UIKeyCommand(input: "]", modifierFlags: .command, action: #selector(handleHardwareNextTab)),
+            UIKeyCommand(input: "\r", modifierFlags: .command, action: #selector(handleHardwareApprove))
+        ]
+    }
+
+    @objc private func handleHardwareCommandPalette() {
+        Task { @MainActor [weak self] in
+            self?.notifyListeners("hardwareKey", data: ["action": "command-palette"])
+        }
+    }
+
+    @objc private func handleHardwareEscape() {
+        Task { @MainActor [weak self] in
+            self?.notifyListeners("hardwareKey", data: ["action": "escape"])
+        }
+    }
+
+    @objc private func handleHardwarePrevTab() {
+        Task { @MainActor [weak self] in
+            self?.notifyListeners("hardwareKey", data: ["action": "prev-item"])
+        }
+    }
+
+    @objc private func handleHardwareNextTab() {
+        Task { @MainActor [weak self] in
+            self?.notifyListeners("hardwareKey", data: ["action": "next-item"])
+        }
+    }
+
+    @objc private func handleHardwareApprove() {
+        Task { @MainActor [weak self] in
+            self?.notifyListeners("hardwareKey", data: ["action": "submit"])
+        }
     }
 }

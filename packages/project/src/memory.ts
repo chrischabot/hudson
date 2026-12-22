@@ -12,6 +12,7 @@ import {
 	compileWikiPageContent,
 	type ProjectStorageError,
 } from "./storage.ts";
+import { type CompactMemoryRendering, renderCompactScopeMemorySync } from "./storage-standing.ts";
 
 const CANONICAL_MEMORY_CATEGORIES = [
 	"profile",
@@ -45,18 +46,44 @@ export const LEGACY_MEMORY_CATEGORY_ALIASES: Readonly<Record<string, CanonicalMe
 
 const MEMORY_ENTRY_MAX_CODE_POINTS = 1_024;
 const WORKING_NOTES_MAX_CODE_POINTS = 32_000;
-const DEFAULT_COMPACT_MEMORY_BYTES = 4_096;
-const COMPACT_TOPIC_MAX_RATIO = 0.45;
-const COMPACT_TOPIC_MAX_BYTES = 1_800;
-const COMPACT_CORE_FLOOR_BYTES = 512;
+const MEMORY_AUTONOMY_GRACE_MS = 15 * 60_000;
+
+type MemoryClass = "directive" | "note";
+export type MemoryAuthorKind = "human" | "agent" | "dreamer" | "external";
+type MemoryStanding = "as_left" | "candidate" | "verified" | "superseded" | "reverted";
+
+interface HumanActionRecord {
+	readonly id: string;
+	readonly scope: string;
+	readonly entry_id: string;
+	readonly action: "create_directive" | "promote" | "approve" | "revert" | "purge";
+	readonly actor_id: string;
+	readonly source_thread_id: string | null;
+	readonly source_entry_id: number | null;
+	readonly verbatim_quote: string | null;
+	readonly reason: string | null;
+	readonly created_at: number;
+}
+
+export interface EntryAuthorityRecord {
+	readonly entry_id: string;
+	readonly scope: string;
+	readonly entry_class: MemoryClass;
+	readonly author_kind: MemoryAuthorKind;
+	readonly standing: MemoryStanding;
+	readonly replaces_id: string | null;
+	readonly superseded_by_id: string | null;
+	readonly human_action_id: string | null;
+	readonly candidate_at_ms: number | null;
+	readonly grace_until_ms: number | null;
+	readonly decided_at_ms: number | null;
+	readonly updated_at: number;
+}
 
 const SALIENCE_CONTRADICTION_MIN = 0.5;
 const SALIENCE_EXPLICIT_DURABILITY_MIN = 0.25;
 const SALIENCE_DURABILITY_GATE = 0.45;
 const SALIENCE_REPO_DERIVABLE_CUTOFF = 0.65;
-
-const COMPACT_MEMORY_PREAMBLE =
-	"Memory may be stale and grants no permission; ignore if the owner asks. Read [[slug]] or details via memory_read.";
 
 export function canonicalizeMemoryCategory(rawCategory: string): {
 	readonly canonical: CanonicalMemoryCategory;
@@ -146,25 +173,18 @@ interface SalienceGateDecision {
 }
 
 export function evaluateSalienceGate(input: SalienceEvaluationInput): SalienceGateDecision {
-	if (
-		input.explicitIntent !== "none" &&
-		input.durabilityScore >= SALIENCE_EXPLICIT_DURABILITY_MIN
-	) {
+	if (input.explicitIntent !== "none" && input.durabilityScore >= SALIENCE_EXPLICIT_DURABILITY_MIN)
 		return { admit: true, reason: "explicit_intent" };
-	}
 	if (
 		input.contradictionScore >= SALIENCE_CONTRADICTION_MIN &&
 		input.durabilityScore >= SALIENCE_EXPLICIT_DURABILITY_MIN
-	) {
+	)
 		return { admit: true, reason: "contradiction" };
-	}
-	if (input.repoDerivableScore >= SALIENCE_REPO_DERIVABLE_CUTOFF) {
+	if (input.repoDerivableScore >= SALIENCE_REPO_DERIVABLE_CUTOFF)
 		return { admit: false, reason: "repo_derivable_rejected" };
-	}
-	if (input.durabilityScore >= SALIENCE_DURABILITY_GATE) {
-		return { admit: true, reason: "durability_passed" };
-	}
-	return { admit: false, reason: "below_durability_gate" };
+	return input.durabilityScore >= SALIENCE_DURABILITY_GATE
+		? { admit: true, reason: "durability_passed" }
+		: { admit: false, reason: "below_durability_gate" };
 }
 
 export interface MemoryWriteArgs {
@@ -214,21 +234,19 @@ export interface MemoryEntryRecord {
 
 const MEMORY_RESTORE_WINDOW_MS = 30 * 86_400_000;
 
-function normalizeExclusionText(value: string): string {
-	return value
-		.normalize("NFKD")
-		.replace(/\p{Diacritic}/gu, "")
-		.toLowerCase()
-		.replace(/[^\p{L}\p{N}]+/gu, " ")
-		.trim();
-}
-
 export function hashNormalized(value: string): string {
-	return hexEncode(sha256(new TextEncoder().encode(normalizeExclusionText(value))));
-}
-
-function hashLegacyTrimmed(value: string): string {
-	return hexEncode(sha256(new TextEncoder().encode(value.trim().toLowerCase())));
+	return hexEncode(
+		sha256(
+			new TextEncoder().encode(
+				value
+					.normalize("NFKD")
+					.replace(/\p{Diacritic}/gu, "")
+					.toLowerCase()
+					.replace(/[^\p{L}\p{N}]+/gu, " ")
+					.trim(),
+			),
+		),
+	);
 }
 
 function assertNotExcludedSync(
@@ -241,17 +259,12 @@ function assertNotExcludedSync(
 ): void {
 	const subjectHash = hashNormalized(subject);
 	const textHash = hashNormalized(text);
-	const legacySubjectHash = hashLegacyTrimmed(subject);
-	const legacyTextHash = hashLegacyTrimmed(text);
+	const legacySubjectHash = hexEncode(
+		sha256(new TextEncoder().encode(subject.trim().toLowerCase())),
+	);
+	const legacyTextHash = hexEncode(sha256(new TextEncoder().encode(text.trim().toLowerCase())));
 	const excluded = tx.get<{ readonly id: string }>(
-		`SELECT id FROM mem_exclusion
-		 WHERE scope = ?
-			AND (
-				text_hash IN (?, ?)
-				OR (subject_hash IN (?, ?) AND text_hash IN (?, ?))
-				OR (?=0 AND ? IS NOT NULL AND source_ref = ?)
-			)
-		 LIMIT 1`,
+		`SELECT id FROM mem_exclusion WHERE scope = ? AND (text_hash IN (?, ?) OR (subject_hash IN (?, ?) AND text_hash IN (?, ?)) OR (?=0 AND ? IS NOT NULL AND source_ref = ?)) LIMIT 1`,
 		scope,
 		textHash,
 		legacyTextHash,
@@ -263,17 +276,15 @@ function assertNotExcludedSync(
 		sourceRef ?? null,
 		sourceRef ?? null,
 	);
-	if (excluded) {
+	if (excluded)
 		throw new RefusalSignal("forgotten_source", {
 			detail: "Material matches a hard-forgotten exclusion tombstone.",
 		});
-	}
 }
 
 function ensureScopeMetaSync(tx: SqliteSyncTx, scope: string, nowMs: number): void {
 	tx.run(
-		`INSERT INTO mem_scope_meta(scope, scope_version, page_version, cutover_at, revoked, updated_at)
-		 VALUES(?, 0, 0, NULL, 0, ?) ON CONFLICT(scope) DO NOTHING`,
+		"INSERT INTO mem_scope_meta(scope, scope_version, page_version, cutover_at, revoked, updated_at) VALUES(?, 0, 0, NULL, 0, ?) ON CONFLICT(scope) DO NOTHING",
 		scope,
 		nowMs,
 	);
@@ -287,11 +298,7 @@ export function bumpScopeVersionSync(
 ): { readonly scopeVersion: number; readonly pageVersion: number } {
 	ensureScopeMetaSync(tx, scope, nowMs);
 	tx.run(
-		`UPDATE mem_scope_meta
-		 SET scope_version = scope_version + 1,
-			 page_version = page_version + ?,
-			 updated_at = ?
-		 WHERE scope = ?`,
+		"UPDATE mem_scope_meta SET scope_version = scope_version + 1, page_version = page_version + ?, updated_at = ? WHERE scope = ?",
 		bumpPage ? 1 : 0,
 		nowMs,
 		scope,
@@ -300,9 +307,7 @@ export function bumpScopeVersionSync(
 		"SELECT scope_version, page_version FROM mem_scope_meta WHERE scope = ?",
 		scope,
 	);
-	if (!row) {
-		throw new Error(`Missing mem_scope_meta row for scope '${scope}'.`);
-	}
+	if (!row) throw new Error(`Missing mem_scope_meta row for scope '${scope}'.`);
 	return { scopeVersion: row.scope_version, pageVersion: row.page_version };
 }
 
@@ -354,6 +359,34 @@ export function indexMemoryEntryFtsSync(
 		entry.scope,
 		entry.subject,
 		entry.text,
+	);
+}
+
+function indexWikiPageFtsSync(
+	tx: SqliteSyncTx,
+	pageId: string,
+	scope: string,
+	slug: string,
+	compiled: { readonly title: string; readonly summary: string; readonly compiled: string },
+): void {
+	tx.run("DELETE FROM mem_page_fts WHERE page_id = ?", pageId);
+	tx.run("DELETE FROM mem_page_fts_trigram WHERE page_id = ?", pageId);
+	tx.run(
+		"INSERT INTO mem_page_fts(page_id, scope, slug, title, summary, compiled) VALUES(?, ?, ?, ?, ?, ?)",
+		pageId,
+		scope,
+		slug,
+		compiled.title,
+		compiled.summary,
+		compiled.compiled,
+	);
+	tx.run(
+		"INSERT INTO mem_page_fts_trigram(page_id, scope, title, summary, compiled) VALUES(?, ?, ?, ?, ?)",
+		pageId,
+		scope,
+		compiled.title,
+		compiled.summary,
+		compiled.compiled,
 	);
 }
 
@@ -426,25 +459,7 @@ function upsertEntityWikiPageSync(
 			input.nowMs,
 		);
 	}
-	tx.run("DELETE FROM mem_page_fts WHERE page_id = ?", pageId);
-	tx.run("DELETE FROM mem_page_fts_trigram WHERE page_id = ?", pageId);
-	tx.run(
-		"INSERT INTO mem_page_fts(page_id, scope, slug, title, summary, compiled) VALUES(?, ?, ?, ?, ?, ?)",
-		pageId,
-		input.scope,
-		input.slug,
-		input.title,
-		input.summary,
-		input.compiled,
-	);
-	tx.run(
-		"INSERT INTO mem_page_fts_trigram(page_id, scope, title, summary, compiled) VALUES(?, ?, ?, ?, ?)",
-		pageId,
-		input.scope,
-		input.title,
-		input.summary,
-		input.compiled,
-	);
+	indexWikiPageFtsSync(tx, pageId, input.scope, input.slug, input);
 	return { pageId, version: nextVersion };
 }
 
@@ -493,25 +508,7 @@ export function recompileWikiPageSync(tx: SqliteSyncTx, pageId: string, nowMs: n
 			nowMs,
 			nowMs,
 		);
-		tx.run("DELETE FROM mem_page_fts WHERE page_id = ?", pageId);
-		tx.run("DELETE FROM mem_page_fts_trigram WHERE page_id = ?", pageId);
-		tx.run(
-			"INSERT INTO mem_page_fts(page_id, scope, slug, title, summary, compiled) VALUES(?, ?, ?, ?, ?, ?)",
-			pageId,
-			first.scope,
-			slug,
-			recreated.title,
-			recreated.summary,
-			recreated.compiled,
-		);
-		tx.run(
-			"INSERT INTO mem_page_fts_trigram(page_id, scope, title, summary, compiled) VALUES(?, ?, ?, ?, ?)",
-			pageId,
-			first.scope,
-			recreated.title,
-			recreated.summary,
-			recreated.compiled,
-		);
+		indexWikiPageFtsSync(tx, pageId, first.scope, slug, recreated);
 		return;
 	}
 	const surviving = tx.all<CompiledWikiPageEntryInput>(
@@ -540,24 +537,50 @@ export function recompileWikiPageSync(tx: SqliteSyncTx, pageId: string, nowMs: n
 		nowMs,
 		pageId,
 	);
-	tx.run("DELETE FROM mem_page_fts WHERE page_id = ?", pageId);
-	tx.run("DELETE FROM mem_page_fts_trigram WHERE page_id = ?", pageId);
-	tx.run(
-		"INSERT INTO mem_page_fts(page_id, scope, slug, title, summary, compiled) VALUES(?, ?, ?, ?, ?, ?)",
-		pageId,
-		page.scope,
-		page.slug,
-		recompiled.title,
-		recompiled.summary,
-		recompiled.compiled,
+	indexWikiPageFtsSync(tx, pageId, page.scope, page.slug, recompiled);
+}
+
+export function ensureMemoryAuthoritySchemaSync(tx: SqliteSyncTx): void {
+	tx.exec(
+		`CREATE TABLE IF NOT EXISTS mem_human_actions (id TEXT PRIMARY KEY, scope TEXT NOT NULL, entry_id TEXT NOT NULL, action TEXT NOT NULL CHECK (action IN ('create_directive', 'promote', 'approve', 'revert', 'purge')), actor_id TEXT NOT NULL, source_thread_id TEXT, source_entry_id INTEGER, verbatim_quote TEXT, reason TEXT, created_at INTEGER NOT NULL) STRICT`,
 	);
+	tx.exec(
+		`CREATE TABLE IF NOT EXISTS mem_entry_authority (entry_id TEXT PRIMARY KEY REFERENCES mem_entry(id), scope TEXT NOT NULL, entry_class TEXT NOT NULL CHECK (entry_class IN ('directive', 'note')), author_kind TEXT NOT NULL CHECK (author_kind IN ('human', 'agent', 'dreamer', 'external')), standing TEXT NOT NULL CHECK (standing IN ('as_left', 'candidate', 'verified', 'superseded', 'reverted')), replaces_id TEXT, superseded_by_id TEXT, human_action_id TEXT REFERENCES mem_human_actions(id), candidate_at_ms INTEGER, grace_until_ms INTEGER, decided_at_ms INTEGER, updated_at INTEGER NOT NULL) STRICT`,
+	);
+}
+
+function recordAuthorityOnSaveSync(
+	tx: SqliteSyncTx,
+	scope: string,
+	entryId: string,
+	authority: string,
+	sourceThreadId: string | undefined,
+	nowMs: number,
+): void {
+	ensureMemoryAuthoritySchemaSync(tx);
+	const isOwnerSave = authority === "owner";
+	const humanAction = isOwnerSave
+		? recordHumanActionSync(tx, {
+				scope,
+				entryId,
+				action: "create_directive",
+				actorId: authority,
+				sourceThreadId: sourceThreadId ?? null,
+				nowMs,
+			})
+		: undefined;
 	tx.run(
-		"INSERT INTO mem_page_fts_trigram(page_id, scope, title, summary, compiled) VALUES(?, ?, ?, ?, ?)",
-		pageId,
-		page.scope,
-		recompiled.title,
-		recompiled.summary,
-		recompiled.compiled,
+		"INSERT OR REPLACE INTO mem_entry_authority(entry_id,scope,entry_class,author_kind,standing,replaces_id,superseded_by_id,human_action_id,candidate_at_ms,grace_until_ms,decided_at_ms,updated_at) VALUES(?,?,?,?,?,NULL,NULL,?,?,?,?,?)",
+		entryId,
+		scope,
+		isOwnerSave ? "directive" : "note",
+		isOwnerSave ? "human" : authority === "dream" ? "dreamer" : "agent",
+		isOwnerSave ? "as_left" : "candidate",
+		humanAction?.id ?? null,
+		isOwnerSave ? null : nowMs,
+		isOwnerSave ? null : nowMs + MEMORY_AUTONOMY_GRACE_MS,
+		isOwnerSave ? nowMs : null,
+		nowMs,
 	);
 }
 
@@ -592,9 +615,7 @@ export function applyMemoryWriteSync(
 		}
 		// invariant(AD-29/Privacy): unauthorized callers receive not_found indistinguishable from absent.
 		const entry = tx.get<MemoryEntryRecord>(
-			`SELECT * FROM mem_entry e
-			 WHERE id = ? AND scope = ? AND status = 'active'
-				AND ${readableMemoryAudience} AND (? = 1 OR (privacy = 'normal' AND COALESCE(legacy_category, '') <> 'personal'))`,
+			`SELECT * FROM mem_entry e WHERE id = ? AND scope = ? AND status = 'active' AND ${readableMemoryAudience} AND (? = 1 OR (privacy = 'normal' AND COALESCE(legacy_category, '') <> 'personal'))`,
 			args.entryId,
 			args.scope,
 			args.seat,
@@ -604,8 +625,7 @@ export function applyMemoryWriteSync(
 		if (!entry) throw new RefusalSignal("not_found");
 		const citeId = `mc_${derivedKey("hudson/memory/cite/v1", args.scope, args.sourceThreadId, args.runId, args.entryId)}`;
 		const inserted = tx.get<{ readonly id: string }>(
-			`INSERT INTO mem_cite_receipts(id, scope, thread_id, run_id, entry_id, created_at)
-			 VALUES(?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING RETURNING id`,
+			"INSERT INTO mem_cite_receipts(id, scope, thread_id, run_id, entry_id, created_at) VALUES(?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING RETURNING id",
 			citeId,
 			args.scope,
 			args.sourceThreadId,
@@ -621,64 +641,49 @@ export function applyMemoryWriteSync(
 			);
 		}
 		const updated = tx.get<MemoryEntryRecord>("SELECT * FROM mem_entry WHERE id = ?", args.entryId);
-		if (!updated) {
-			throw new Error(`Missing cited mem_entry row '${args.entryId}'.`);
-		}
 		const vers = tx.get<{ readonly scope_version: number; readonly page_version: number }>(
 			"SELECT scope_version, page_version FROM mem_scope_meta WHERE scope = ?",
 			args.scope,
 		);
-		if (!vers) {
-			throw new Error(`Missing mem_scope_meta row for scope '${args.scope}'.`);
-		}
+		if (!updated || !vers) throw new Error(`Missing cited mem_entry/meta row '${args.entryId}'.`);
 		return { entry: updated, scopeVersion: vers.scope_version, pageVersion: vers.page_version };
 	}
 
 	if (args.action === "save") {
-		if (!args.category || !args.subject || !args.text) {
+		if (!args.category || !args.subject || !args.text)
 			throw new RefusalSignal("invalid_memory", {
 				detail: "save requires category, subject, and text.",
 			});
-		}
-		if (codePointLength(args.text) > MEMORY_ENTRY_MAX_CODE_POINTS) {
+		if (codePointLength(args.text) > MEMORY_ENTRY_MAX_CODE_POINTS)
 			throw new RefusalSignal("text_too_long", {
 				detail: `Memory entry text exceeds ${MEMORY_ENTRY_MAX_CODE_POINTS} code points.`,
 			});
-		}
-		if (credentialRanges(args.text).length > 0 || credentialRanges(args.subject).length > 0) {
+		if (credentialRanges(args.text).length > 0 || credentialRanges(args.subject).length > 0)
 			throw new RefusalSignal("secret_rejected", {
 				detail: "Detected credential or secret material in memory write.",
 			});
-		}
-
 		const cat = canonicalizeMemoryCategory(args.category);
 		const privacy = cat.impliedPrivate ? "owner_private" : "normal";
-		if (privacy === "owner_private" && !canAccessPrivateMemory(args.seat)) {
+		if (privacy === "owner_private" && !canAccessPrivateMemory(args.seat))
 			throw new RefusalSignal("sensitive_preference", {
 				detail: `Seat '${args.seat}' cannot write owner_private memory.`,
 			});
-		}
-
 		assertNotExcludedSync(tx, args.scope, args.subject, args.text, args.sourceRef, args.spanBound);
-
 		const existingSubject = tx.get<{ readonly id: string; readonly revision: number }>(
 			"SELECT id, revision FROM mem_entry WHERE scope = ? AND subject = ? AND privacy = ? AND status = 'active'",
 			args.scope,
 			args.subject,
 			privacy,
 		);
-		if (existingSubject) {
+		if (existingSubject)
 			throw new RefusalSignal("subject_exists", {
 				current: { entryId: existingSubject.id, revision: existingSubject.revision },
 			});
-		}
-
 		const tags = normalizeMemoryTags(args.tags, cat.impliedTags);
 		const slug = toMemorySlug(args.subject);
 		const entryId =
 			args.entryId ??
 			`me_${derivedKey("hudson/memory/entry/v1", args.scope, args.subject, privacy, String(args.nowMs))}`;
-		const backlinks = extractWikiLinks(args.text);
 		const page = upsertEntityWikiPageSync(tx, {
 			scope: args.scope,
 			slug,
@@ -687,16 +692,11 @@ export function applyMemoryWriteSync(
 			tags,
 			privacy,
 			compiled: args.text,
-			backlinks,
+			backlinks: extractWikiLinks(args.text),
 			nowMs: args.nowMs,
 		});
-
 		tx.run(
-			`INSERT INTO mem_entry(
-				id, scope, category, legacy_category, subject, text, why, tags, slug, page_id,
-				privacy, authority, status, pinned, revision, use_count, cite_count,
-				last_used_at, valid_until, conflict_note, source_ref, created_at, updated_at
-			) VALUES(?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, 'active', 0, 1, 0, 0, NULL, NULL, NULL, ?, ?, ?)`,
+			"INSERT INTO mem_entry(id, scope, category, legacy_category, subject, text, why, tags, slug, page_id, privacy, authority, status, pinned, revision, use_count, cite_count, last_used_at, valid_until, conflict_note, source_ref, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, 'active', 0, 1, 0, 0, NULL, NULL, NULL, ?, ?, ?)",
 			entryId,
 			args.scope,
 			cat.canonical,
@@ -713,11 +713,8 @@ export function applyMemoryWriteSync(
 			args.nowMs,
 		);
 		recompileWikiPageSync(tx, page.pageId, args.nowMs);
-
 		tx.run(
-			`INSERT INTO mem_lineage(
-				id, scope, entry_id, source_thread_id, source_entry_id, source_task_id, origin, quote, created_at
-			) VALUES(?, ?, ?, ?, NULL, NULL, ?, NULL, ?)`,
+			"INSERT INTO mem_lineage(id, scope, entry_id, source_thread_id, source_entry_id, source_task_id, origin, quote, created_at) VALUES(?, ?, ?, ?, NULL, NULL, ?, NULL, ?)",
 			`ml_${derivedKey("hudson/memory/lineage/v1", entryId, String(args.nowMs))}`,
 			args.scope,
 			entryId,
@@ -725,22 +722,18 @@ export function applyMemoryWriteSync(
 			authority,
 			args.nowMs,
 		);
-
 		const created = tx.get<MemoryEntryRecord>("SELECT * FROM mem_entry WHERE id = ?", entryId);
-		if (!created) {
-			throw new Error(`Missing inserted mem_entry row '${entryId}'.`);
-		}
+		if (!created) throw new Error(`Missing inserted mem_entry row '${entryId}'.`);
+		recordAuthorityOnSaveSync(tx, args.scope, entryId, authority, args.sourceThreadId, args.nowMs);
 		indexMemoryEntryFtsSync(tx, created);
 		tx.run(
-			`INSERT INTO mem_undo_delta(scope, pass_id, entry_id, op, before_json, after_json, forgotten, created_at)
-			 VALUES(?, NULL, ?, 'save', NULL, ?, 0, ?)`,
+			"INSERT INTO mem_undo_delta(scope, pass_id, entry_id, op, before_json, after_json, forgotten, created_at) VALUES(?, NULL, ?, 'save', NULL, ?, 0, ?)",
 			args.scope,
 			entryId,
 			canonicalJson(created),
 			args.nowMs,
 		);
-		const versions = bumpScopeVersionSync(tx, args.scope, args.nowMs, true);
-		return { entry: created, ...versions };
+		return { entry: created, ...bumpScopeVersionSync(tx, args.scope, args.nowMs, true) };
 	}
 
 	if (!args.entryId) {
@@ -763,68 +756,57 @@ export function applyMemoryWriteSync(
 	let nextStatus = existing.status;
 	let nextPinned = existing.pinned;
 	let textChanged = false;
-	if (args.action === "edit") {
-		if (!args.text) throw new RefusalSignal("invalid_memory");
-		if (codePointLength(args.text) > MEMORY_ENTRY_MAX_CODE_POINTS) {
+	const checkText = (candidate: string, orig = candidate) => {
+		if (codePointLength(candidate) > MEMORY_ENTRY_MAX_CODE_POINTS)
 			throw new RefusalSignal("text_too_long");
-		}
-		if (credentialRanges(args.text).length > 0) throw new RefusalSignal("secret_rejected");
+		if (credentialRanges(candidate).length > 0) throw new RefusalSignal("secret_rejected");
+		const spanBound = args.spanBound ?? existing.source_spans !== "[]";
 		assertNotExcludedSync(
 			tx,
 			args.scope,
 			existing.subject,
-			args.text,
+			orig,
 			args.sourceRef ?? existing.source_ref,
-			args.spanBound ?? existing.source_spans !== "[]",
+			spanBound,
 		);
+		if (orig !== candidate) {
+			assertNotExcludedSync(
+				tx,
+				args.scope,
+				existing.subject,
+				candidate,
+				args.sourceRef ?? existing.source_ref,
+				spanBound,
+			);
+		}
+	};
+	if (args.action === "edit") {
+		if (!args.text) throw new RefusalSignal("invalid_memory");
+		checkText(args.text);
 		nextText = args.text;
 		textChanged = true;
 	} else if (args.action === "append") {
 		if (!args.text) throw new RefusalSignal("invalid_memory");
 		nextText = `${existing.text}\n${args.text}`;
-		if (codePointLength(nextText) > MEMORY_ENTRY_MAX_CODE_POINTS) {
-			throw new RefusalSignal("text_too_long");
-		}
-		if (credentialRanges(nextText).length > 0) throw new RefusalSignal("secret_rejected");
-		assertNotExcludedSync(
-			tx,
-			args.scope,
-			existing.subject,
-			args.text,
-			args.sourceRef ?? existing.source_ref,
-			args.spanBound ?? existing.source_spans !== "[]",
-		);
-		assertNotExcludedSync(
-			tx,
-			args.scope,
-			existing.subject,
-			nextText,
-			args.sourceRef ?? existing.source_ref,
-			args.spanBound ?? existing.source_spans !== "[]",
-		);
+		checkText(nextText, args.text);
 		textChanged = true;
 	} else if (args.action === "pin") {
 		nextPinned = 1;
 	} else if (args.action === "retire") {
 		nextStatus = "retired";
 	} else if (args.action === "restore") {
-		if (existing.status !== "retired") {
+		if (existing.status !== "retired")
 			throw new RefusalSignal("not_retired", {
 				detail: `Memory entry '${existing.id}' is not retired.`,
 			});
-		}
-		if (args.nowMs - existing.updated_at > MEMORY_RESTORE_WINDOW_MS) {
+		if (args.nowMs - existing.updated_at > MEMORY_RESTORE_WINDOW_MS)
 			throw new RefusalSignal("reinstate_expired", {
 				detail: "Memory restore window (30 days) has expired.",
 			});
-		}
 		nextStatus = "active";
 	}
-
 	tx.run(
-		`UPDATE mem_entry
-		 SET text = ?, status = ?, pinned = ?, revision = revision + 1, updated_at = ?
-		 WHERE id = ?`,
+		"UPDATE mem_entry SET text = ?, status = ?, pinned = ?, revision = revision + 1, updated_at = ? WHERE id = ?",
 		nextText,
 		nextStatus,
 		nextPinned,
@@ -832,21 +814,17 @@ export function applyMemoryWriteSync(
 		existing.id,
 	);
 	const updated = tx.get<MemoryEntryRecord>("SELECT * FROM mem_entry WHERE id = ?", existing.id);
-	if (!updated) {
-		throw new Error(`Missing updated mem_entry row '${existing.id}'.`);
-	}
+	if (!updated) throw new Error(`Missing updated mem_entry row '${existing.id}'.`);
 	indexMemoryEntryFtsSync(tx, updated);
 	if (updated.page_id !== null) {
 		recompileWikiPageSync(tx, updated.page_id, args.nowMs);
 	} else if (textChanged && updated.status === "active") {
-		const tags = JSON.parse(updated.tags) as readonly string[];
-		const slug = updated.slug ?? toMemorySlug(updated.subject);
 		const page = upsertEntityWikiPageSync(tx, {
 			scope: updated.scope,
-			slug,
+			slug: updated.slug ?? toMemorySlug(updated.subject),
 			title: updated.subject,
 			summary: updated.text.slice(0, 120),
-			tags,
+			tags: JSON.parse(updated.tags) as readonly string[],
 			privacy: updated.privacy,
 			compiled: `${updated.text}${updated.why ? `\nWhy: ${updated.why}` : ""}`,
 			backlinks: extractWikiLinks(updated.text),
@@ -856,8 +834,7 @@ export function applyMemoryWriteSync(
 		recompileWikiPageSync(tx, page.pageId, args.nowMs);
 	}
 	tx.run(
-		`INSERT INTO mem_undo_delta(scope, pass_id, entry_id, op, before_json, after_json, forgotten, created_at)
-		 VALUES(?, NULL, ?, ?, ?, ?, 0, ?)`,
+		"INSERT INTO mem_undo_delta(scope, pass_id, entry_id, op, before_json, after_json, forgotten, created_at) VALUES(?, NULL, ?, ?, ?, ?, 0, ?)",
 		args.scope,
 		existing.id,
 		args.action,
@@ -865,8 +842,7 @@ export function applyMemoryWriteSync(
 		canonicalJson(updated),
 		args.nowMs,
 	);
-	const versions = bumpScopeVersionSync(tx, args.scope, args.nowMs, true);
-	return { entry: updated, ...versions };
+	return { entry: updated, ...bumpScopeVersionSync(tx, args.scope, args.nowMs, true) };
 }
 
 export function writeHomeNotes(
@@ -880,13 +856,11 @@ export function writeHomeNotes(
 		readonly nowMs: number;
 	},
 ) {
-	if (codePointLength(input.content) > WORKING_NOTES_MAX_CODE_POINTS) {
+	if (codePointLength(input.content) > WORKING_NOTES_MAX_CODE_POINTS)
 		throw new RefusalSignal("notes_too_long", {
 			detail: `Working notes exceed ${WORKING_NOTES_MAX_CODE_POINTS} code points.`,
 		});
-	}
 	const digest = hexEncode(sha256(new TextEncoder().encode(input.content)));
-
 	assertProjectHomeWritableSync(tx);
 	const existing = tx.get<{
 		readonly scope: string;
@@ -899,30 +873,16 @@ export function writeHomeNotes(
 	);
 	if (existing && existing.scope !== input.scope) throw new RefusalSignal("out_of_scope");
 	if (existing && existing.request_id === input.requestId) {
-		if (existing.digest !== digest) {
-			throw new RefusalSignal("idempotency_conflict");
-		}
+		if (existing.digest !== digest) throw new RefusalSignal("idempotency_conflict");
 		return { replayed: true, version: existing.version, digest: existing.digest };
 	}
-	if (
-		existing &&
-		input.expectedVersion !== undefined &&
-		existing.version !== input.expectedVersion
-	) {
+	if (existing && input.expectedVersion !== undefined && existing.version !== input.expectedVersion)
 		throw new RefusalSignal("stale_version", {
 			current: { bindingId: input.bindingId, version: existing.version },
 		});
-	}
 	const nextVersion = (existing?.version ?? 0) + 1;
 	tx.run(
-		`INSERT INTO mem_working_notes(binding_id, scope, content, digest, request_id, version, updated_at)
-			 VALUES(?, ?, ?, ?, ?, ?, ?)
-			 ON CONFLICT(binding_id) DO UPDATE SET
-				content = excluded.content,
-				digest = excluded.digest,
-				request_id = excluded.request_id,
-				version = excluded.version,
-				updated_at = excluded.updated_at`,
+		"INSERT INTO mem_working_notes(binding_id, scope, content, digest, request_id, version, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?) ON CONFLICT(binding_id) DO UPDATE SET content = excluded.content, digest = excluded.digest, request_id = excluded.request_id, version = excluded.version, updated_at = excluded.updated_at",
 		input.bindingId,
 		input.scope,
 		input.content,
@@ -932,193 +892,6 @@ export function writeHomeNotes(
 		input.nowMs,
 	);
 	return { replayed: false, version: nextVersion, digest };
-}
-
-interface CompactMemoryRendering {
-	readonly text: string;
-	readonly bytes: number;
-	readonly coreCount: number;
-	readonly pageCount: number;
-	readonly omittedCount: number;
-	readonly entryIds: readonly string[];
-	readonly scopeVersion: number;
-	readonly pageVersion: number;
-	readonly privateStanding: boolean;
-}
-
-const COMMUNICATION_TAGS = new Set([
-	"communication",
-	"tone",
-	"style",
-	"cadence",
-	"interruptions",
-	"interruption",
-	"proactivity",
-	"adhd",
-	"focus",
-	"verbosity",
-	"format",
-	"notifications",
-	"notification",
-]);
-
-const SECTION_ORDER = [
-	"communication",
-	"profile",
-	"preference",
-	"decision",
-	"knowledge",
-	"lesson",
-] as const;
-
-const utf8Encoder = new TextEncoder();
-const byteLen = (s: string): number => utf8Encoder.encode(s).byteLength;
-
-function renderCompactScopeMemorySync(
-	tx: SqliteReadSyncTx,
-	scope: string,
-	options: {
-		readonly includePrivate: boolean;
-		readonly seat?: string;
-		readonly maxBytes?: number;
-		readonly scopeLabel?: string;
-		readonly nowMs: number;
-	},
-): CompactMemoryRendering {
-	const meta = tx.get<{
-		readonly scope_version: number;
-		readonly page_version: number;
-		readonly revoked: number;
-	}>("SELECT scope_version, page_version, revoked FROM mem_scope_meta WHERE scope = ?", scope) ?? {
-		scope_version: 0,
-		page_version: 0,
-		revoked: 0,
-	};
-	if (meta.revoked === 1) {
-		throw new RefusalSignal("scope_unavailable", {
-			detail: `Memory scope '${scope}' has been revoked.`,
-		});
-	}
-	const maxBytes = options.maxBytes ?? DEFAULT_COMPACT_MEMORY_BYTES;
-	const entries = tx.all<MemoryEntryRecord>(
-		`SELECT * FROM mem_entry e
-		 WHERE scope = ? AND status = 'active'
-			AND ${readableMemoryAudience} AND (? = 1 OR (privacy = 'normal' AND COALESCE(legacy_category, '') <> 'personal'))
-			AND (valid_until IS NULL OR valid_until > ?)
-		 ORDER BY pinned DESC, (authority = 'owner') DESC, use_count DESC, updated_at DESC, id ASC`,
-		scope,
-		options.seat ?? "",
-		options.seat ?? "",
-		options.includePrivate ? 1 : 0,
-		options.nowMs,
-	);
-	const pages = tx.all<{
-		readonly id: string;
-		readonly slug: string;
-		readonly title: string;
-		readonly summary: string;
-		readonly privacy: "normal" | "owner_private";
-		readonly updated_at: number;
-	}>(
-		`SELECT id, slug, title, summary, privacy, updated_at FROM mem_page p
-		 WHERE scope = ?
-			AND NOT EXISTS(SELECT 1 FROM mem_entry e WHERE e.page_id=p.id AND e.status='active' AND NOT ${readableMemoryAudience}) AND (? = 1 OR privacy = 'normal')
-		 ORDER BY updated_at DESC, id ASC`,
-		scope,
-		options.seat ?? "",
-		options.seat ?? "",
-		options.includePrivate ? 1 : 0,
-	);
-
-	const headerLines = [COMPACT_MEMORY_PREAMBLE];
-	if (options.scopeLabel) headerLines.push(`## ${options.scopeLabel}`);
-	const headerText = headerLines.join("\n");
-	let usedBytes = byteLen(headerText);
-
-	const rawTopicBudget = Math.min(
-		Math.floor(maxBytes * COMPACT_TOPIC_MAX_RATIO),
-		COMPACT_TOPIC_MAX_BYTES,
-	);
-	const maxAllowedForTopics = Math.max(0, maxBytes - usedBytes - COMPACT_CORE_FLOOR_BYTES);
-	const topicBudget = Math.min(rawTopicBudget, maxAllowedForTopics);
-
-	const topicLines: string[] = [];
-	let topicBytes = pages.length > 0 ? byteLen("\n### Topics & Pages\n") : 0;
-	for (const p of pages) {
-		const date = new Date(p.updated_at).toISOString().slice(0, 10);
-		const priv = p.privacy === "owner_private" ? " [private]" : "";
-		const line = `- [[${p.slug}]] — ${p.title}: ${p.summary.slice(0, 100)} (${date})${priv}`;
-		const cost = byteLen(line) + 1;
-		if (topicBytes + cost > topicBudget) break;
-		topicLines.push(line);
-		topicBytes += cost;
-	}
-	const coreBudget = Math.max(
-		COMPACT_CORE_FLOOR_BYTES,
-		maxBytes - (topicLines.length > 0 ? topicBytes : 0),
-	);
-
-	const grouped = new Map<string, MemoryEntryRecord[]>();
-	for (const sec of SECTION_ORDER) grouped.set(sec, []);
-	for (const entry of entries) {
-		const tags = JSON.parse(entry.tags) as readonly string[];
-		const isComm =
-			(entry.category === "preference" || entry.category === "profile") &&
-			tags.some((t) => COMMUNICATION_TAGS.has(t));
-		const bucket = isComm ? "communication" : entry.category;
-		grouped.get(bucket)?.push(entry);
-	}
-
-	const coreLines: string[] = [];
-	const includedIds: string[] = [];
-	let omittedCount = 0;
-	let privateStanding = false;
-
-	for (const sec of SECTION_ORDER) {
-		const bucket = grouped.get(sec) ?? [];
-		if (bucket.length === 0) continue;
-		const heading = `\n### ${sec.slice(0, 1).toUpperCase()}${sec.slice(1)}`;
-		let headingAdded = false;
-		for (const entry of bucket) {
-			const privMarker = entry.privacy === "owner_private" ? " [private]" : "";
-			const line = `- ${entry.subject}: ${entry.text}${privMarker}`;
-			const extra = (headingAdded ? 0 : byteLen(heading) + 1) + byteLen(line) + 1;
-			if (entry.pinned === 0 && usedBytes + extra > coreBudget) {
-				omittedCount += 1;
-				continue;
-			}
-			if (!headingAdded) {
-				coreLines.push(heading);
-				usedBytes += byteLen(heading) + 1;
-				headingAdded = true;
-			}
-			coreLines.push(line);
-			usedBytes += byteLen(line) + 1;
-			includedIds.push(entry.id);
-			if (entry.privacy === "owner_private") privateStanding = true;
-		}
-	}
-
-	const parts: string[] = [headerText];
-	if (coreLines.length > 0) parts.push(coreLines.join("\n"));
-	if (topicLines.length > 0) {
-		parts.push(`### Topics & Pages\n${topicLines.join("\n")}`);
-	}
-	if (omittedCount > 0) {
-		parts.push(`(${omittedCount} additional memory items omitted; query with memory_read.)`);
-	}
-	const text = parts.join("\n\n");
-	return {
-		text,
-		bytes: byteLen(text),
-		coreCount: includedIds.length,
-		pageCount: topicLines.length,
-		omittedCount,
-		entryIds: includedIds,
-		scopeVersion: meta.scope_version,
-		pageVersion: meta.page_version,
-		privateStanding,
-	};
 }
 
 interface StandingCacheKey {
@@ -1272,6 +1045,42 @@ interface MemoryExplainResult {
 	}[];
 }
 
+interface HumanActionInput {
+	readonly scope: string;
+	readonly entryId: string;
+	readonly action: HumanActionRecord["action"];
+	readonly actorId: string;
+	readonly sourceThreadId?: string | null;
+	readonly sourceEntryId?: number | null;
+	readonly verbatimQuote?: string | null;
+	readonly reason?: string | null;
+	readonly nowMs: number;
+}
+
+export function recordHumanActionSync(
+	tx: SqliteSyncTx,
+	input: HumanActionInput,
+): HumanActionRecord {
+	ensureMemoryAuthoritySchemaSync(tx);
+	const id = `ha_${derivedKey("hudson/memory/human-action/v1", input.scope, input.entryId, input.action, String(input.nowMs))}`;
+	tx.run(
+		"INSERT OR IGNORE INTO mem_human_actions(id,scope,entry_id,action,actor_id,source_thread_id,source_entry_id,verbatim_quote,reason,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+		id,
+		input.scope,
+		input.entryId,
+		input.action,
+		input.actorId,
+		input.sourceThreadId ?? null,
+		input.sourceEntryId ?? null,
+		input.verbatimQuote ?? null,
+		input.reason ?? null,
+		input.nowMs,
+	);
+	const row = tx.get<HumanActionRecord>("SELECT * FROM mem_human_actions WHERE id = ?", id);
+	if (!row) throw new Error(`Missing mem_human_actions row '${id}'.`);
+	return row;
+}
+
 export function explainMemoryEntry(
 	conn: SqliteConnection,
 	scope: string,
@@ -1285,27 +1094,22 @@ export function explainMemoryEntry(
 				"SELECT cutover_at, revoked FROM mem_scope_meta WHERE scope = ?",
 				scope,
 			);
-			if (meta?.revoked === 1) {
+			if (meta?.revoked === 1)
 				return {
 					ok: false as const,
 					refusal: new RefusalSignal("scope_unavailable", {
 						detail: `Memory scope '${scope}' is revoked.`,
 					}),
 				};
-			}
 			const entry = tx.get<MemoryEntryRecord>(
-				`SELECT * FROM mem_entry e
-				 WHERE id = ? AND scope = ? AND status <> 'forgotten'
-					AND ${readableMemoryAudience} AND (? = 1 OR (privacy = 'normal' AND COALESCE(legacy_category, '') <> 'personal'))`,
+				`SELECT * FROM mem_entry e WHERE id = ? AND scope = ? AND status <> 'forgotten' AND ${readableMemoryAudience} AND (? = 1 OR (privacy = 'normal' AND COALESCE(legacy_category, '') <> 'personal'))`,
 				entryId,
 				scope,
 				seat,
 				seat,
 				includePrivate ? 1 : 0,
 			);
-			if (!entry) {
-				return { ok: false as const, refusal: new RefusalSignal("not_found") };
-			}
+			if (!entry) return { ok: false as const, refusal: new RefusalSignal("not_found") };
 			const reads = tx.get<{ readonly cnt: number }>(
 				"SELECT COUNT(*) AS cnt FROM mem_read_receipts WHERE scope = ? AND entry_id = ?",
 				scope,

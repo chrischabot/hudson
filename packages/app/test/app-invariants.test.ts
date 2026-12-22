@@ -1807,7 +1807,11 @@ describe("@hudson/app — Ring 5 Wave 5C End-to-End Invariants", () => {
 						content?.querySelectorAll('button, input, textarea, select, [role="switch"]').length ??
 						0;
 					const hostRequired = content?.querySelector('[data-slot="settings-host-required"]');
-					if (["general", "appearance", "notifications", "keyboard", "tools"].includes(slug))
+					if (
+						["general", "appearance", "notifications", "keyboard", "tools", "privacy"].includes(
+							slug,
+						)
+					)
 						expect(interactiveCount).toBeGreaterThan(0);
 					else expect(hostRequired).not.toBeNull();
 				}
@@ -3629,7 +3633,7 @@ describe("@hudson/app — dock panels", () => {
 					const initialRows = Array.from(
 						container.querySelectorAll('[data-slot="sidebar"] [data-slot="directory-row"]'),
 					);
-					expect(initialRows.length).toBe(5);
+					expect(initialRows.length).toBe(25);
 
 					let notifyCount = 0;
 					const unsubscribe = mounted.controller.subscribe(() => {
@@ -3658,7 +3662,7 @@ describe("@hudson/app — dock panels", () => {
 						const afterTypingRows = Array.from(
 							container.querySelectorAll('[data-slot="sidebar"] [data-slot="directory-row"]'),
 						);
-						expect(afterTypingRows.length).toBe(5);
+						expect(afterTypingRows.length).toBe(25);
 						for (let i = 0; i < initialRows.length; i += 1) {
 							expect(afterTypingRows[i]).toBe(initialRows[i]);
 						}

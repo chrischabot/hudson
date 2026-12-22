@@ -13,15 +13,33 @@ const {
 	dialog,
 	systemPreferences,
 } = electron;
-const { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } = require("node:fs");
+const {
+	existsSync,
+	lstatSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	realpathSync,
+	renameSync,
+	unlinkSync,
+	writeFileSync,
+} = require("node:fs");
 const { homedir } = require("node:os");
-const { dirname, join, relative, resolve } = require("node:path");
+const { dirname, isAbsolute, join, relative, resolve, sep } = require("node:path");
 const Effect = require("effect/Effect");
 const { parseHostInvitation } = require("@hudson/protocol/host-invitation");
 const { createDesktopMainCoordinator, DESKTOP_HARDENED_WEB_PREFERENCES } = require("./main.ts");
 const { DESKTOP_IPC_INVOKE_CHANNELS } = require("@hudson/platform/desktop-ipc");
 const { LOCAL_WHITEBOARD_ORIGIN } = require("@hudson/platform/whiteboard");
 const BOARD_PAGE = `${LOCAL_WHITEBOARD_ORIGIN}/`;
+const { sha256Hex } = require("@hudson/protocol/canonical");
+const {
+	ARTIFACT_SCHEME,
+	ARTIFACT_STATE_CAP_BYTES,
+	createArtifactProtocolService,
+} = require("./artifact-protocol.ts");
+const { createBrowserOverlayController } = require("./browser-view.ts");
+const { buildIsolatedPreviewWorldSource } = require("./preview-world.ts");
 const { makeDesktopHostBridge, resolveHudsonCommand } = require("./host-bridge.ts");
 const { createDesktopWindows } = require("./desktop-windows.ts");
 const { createNativeDesktopHandlers } = require("./native-desktop.ts");
@@ -132,6 +150,10 @@ function sanitizeDesktopError(error) {
 
 protocol.registerSchemesAsPrivileged([
 	{ scheme: "hudson-desktop", privileges: { standard: true, secure: true, supportFetchAPI: true } },
+	{
+		scheme: ARTIFACT_SCHEME,
+		privileges: { standard: true, secure: true, supportFetchAPI: true },
+	},
 ]);
 
 const trial = process.argv.find((value) => value.startsWith("--hudson-update-trial="));
@@ -585,6 +607,269 @@ async function ready(lifecycle) {
 				}
 			: undefined;
 
+	const pageStorageRoot = join(userData, "page-storage");
+	const ensureCanonicalPageStorageDir = () => {
+		mkdirSync(pageStorageRoot, { recursive: true, mode: 0o700 });
+		const st = lstatSync(pageStorageRoot);
+		if (st.isSymbolicLink() || !st.isDirectory()) {
+			throw new Error("Invalid page-storage directory (symlink rejected).");
+		}
+		return realpathSync(pageStorageRoot);
+	};
+	const isInsideCanonicalDir = (candidate, rootDir) => {
+		const rel = relative(rootDir, candidate);
+		return rel === "" || (!rel.startsWith(`..${sep}`) && rel !== ".." && !isAbsolute(rel));
+	};
+	const resolveConfinedScopeDoc = (scope) => {
+		if (!scope?.threadId || !scope?.documentPath || scope.documentPath.includes("\0")) {
+			throw new Error("Invalid page-storage scope.");
+		}
+		const baseDir = scope.allowedRoot ? realpathSync(resolve(scope.allowedRoot)) : undefined;
+		const resolvedDoc = baseDir
+			? resolve(baseDir, scope.documentPath)
+			: resolve(scope.documentPath);
+		if (baseDir && !isInsideCanonicalDir(resolvedDoc, baseDir)) {
+			throw new Error("Page-storage documentPath escapes allowedRoot.");
+		}
+		const existingDoc = lstatSync(resolvedDoc, { throwIfNoEntry: false });
+		if (existingDoc) {
+			const realDoc = realpathSync(resolvedDoc);
+			if (baseDir && !isInsideCanonicalDir(realDoc, baseDir)) {
+				throw new Error("Page-storage document symlink escapes allowedRoot.");
+			}
+			return realDoc;
+		}
+		return resolvedDoc;
+	};
+	const pageStorageFile = (scope, createDir) => {
+		const storageDir = createDir
+			? ensureCanonicalPageStorageDir()
+			: existsSync(pageStorageRoot)
+				? realpathSync(pageStorageRoot)
+				: undefined;
+		if (!storageDir) return undefined;
+		const canonicalDoc = resolveConfinedScopeDoc(scope);
+		const threadTag = sha256Hex(scope.threadId).slice(0, 16);
+		const scopeHash = sha256Hex(JSON.stringify([scope.hostId, scope.threadId, canonicalDoc]));
+		const file = join(storageDir, `${threadTag}_${scopeHash}.json`);
+		if (!isInsideCanonicalDir(file, storageDir)) {
+			throw new Error("Page-storage file path escaped storage directory.");
+		}
+		const existing = lstatSync(file, { throwIfNoEntry: false });
+		if (existing) {
+			if (existing.isSymbolicLink() || !existing.isFile()) {
+				throw new Error("Invalid page-storage entry (symlink rejected).");
+			}
+			const realFile = realpathSync(file);
+			if (!isInsideCanonicalDir(realFile, storageDir)) {
+				throw new Error("Page-storage entry symlink escapes storage directory.");
+			}
+		}
+		return { storageDir, file, scopeKey: scopeHash };
+	};
+	const pageStoragePort = {
+		getState: (scope) =>
+			Effect.try({
+				try: () => {
+					const targetFile = pageStorageFile(scope, false);
+					if (!targetFile || !existsSync(targetFile.file)) return {};
+					const parsed = JSON.parse(readFileSync(targetFile.file, "utf8"));
+					return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+				},
+				catch: () => new Error("Failed to read page-storage entry."),
+			}).pipe(Effect.catch(() => Effect.succeed({}))),
+		setState: (scope, nextState) =>
+			Effect.try({
+				try: () => {
+					const targetFile = pageStorageFile(scope, true);
+					if (!targetFile) throw new Error("Page-storage directory unavailable.");
+					const serialized = JSON.stringify(nextState);
+					const bytes = Buffer.byteLength(serialized, "utf8");
+					if (bytes > ARTIFACT_STATE_CAP_BYTES) {
+						throw new Error(
+							`413 PageStorage Quota exceeded (${bytes} > ${ARTIFACT_STATE_CAP_BYTES})`,
+						);
+					}
+					writeFileAtomic(targetFile.file, serialized);
+					return { scopeKey: targetFile.scopeKey, bytes };
+				},
+				catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+			}),
+		deleteByThread: (threadId) =>
+			Effect.sync(() => {
+				if (typeof threadId !== "string" || threadId.length === 0 || !existsSync(pageStorageRoot)) {
+					return 0;
+				}
+				const storageDir = realpathSync(pageStorageRoot);
+				const prefix = `${sha256Hex(threadId).slice(0, 16)}_`;
+				let removed = 0;
+				for (const name of readdirSync(storageDir)) {
+					if (!name.startsWith(prefix) || !name.endsWith(".json")) continue;
+					const candidate = join(storageDir, name);
+					const st = lstatSync(candidate, { throwIfNoEntry: false });
+					if (!st || st.isSymbolicLink() || !st.isFile()) continue;
+					if (!isInsideCanonicalDir(realpathSync(candidate), storageDir)) continue;
+					unlinkSync(candidate);
+					removed += 1;
+				}
+				return removed;
+			}),
+	};
+	const artifactProtocol = await run(createArtifactProtocolService({ storage: pageStoragePort }));
+
+	const artifactViews = new Map();
+	const previewBrowserDriver = {
+		show: async (id, bounds) => {
+			const entry = artifactViews.get(id);
+			if (!entry || entry.view.isDestroyed?.()) return;
+			const owner = windows.window(entry.owner);
+			const zoom = owner?.webContents.getZoomFactor() ?? 1;
+			entry.view.setBounds({
+				x: Math.round(bounds.left * zoom),
+				y: Math.round(bounds.top * zoom),
+				width: Math.max(0, Math.round(bounds.width * zoom)),
+				height: Math.max(0, Math.round(bounds.height * zoom)),
+			});
+			entry.view.setVisible(true);
+		},
+		hide: async (id) => {
+			const entry = artifactViews.get(id);
+			if (entry && !entry.view.isDestroyed?.()) entry.view.setVisible(false);
+		},
+		navigate: async (id, url) => {
+			const entry = artifactViews.get(id);
+			if (entry && !entry.view.isDestroyed?.()) await entry.view.webContents.loadURL(url);
+		},
+		step: async (id, direction) => {
+			const entry = artifactViews.get(id);
+			if (!entry || entry.view.isDestroyed?.()) return;
+			if (direction === "back" && entry.view.webContents.navigationHistory.canGoBack()) {
+				entry.view.webContents.navigationHistory.goBack();
+			} else if (
+				direction === "forward" &&
+				entry.view.webContents.navigationHistory.canGoForward()
+			) {
+				entry.view.webContents.navigationHistory.goForward();
+			} else if (direction === "reload") {
+				entry.view.webContents.reload();
+			}
+		},
+		snapshot: async (id) => {
+			const entry = artifactViews.get(id);
+			if (!entry || entry.view.isDestroyed?.()) return null;
+			try {
+				const image = await entry.view.webContents.capturePage();
+				return image.toDataURL();
+			} catch {
+				return null;
+			}
+		},
+	};
+	const previewOverlayController = createBrowserOverlayController(previewBrowserDriver);
+	const disposeArtifactView = (id) => {
+		const entry = artifactViews.get(id);
+		if (!entry) return;
+		artifactViews.delete(id);
+		try {
+			const owner = windows.window(entry.owner);
+			if (owner && !owner.isDestroyed()) owner.contentView.removeChildView(entry.view);
+			entry.view.webContents?.close?.();
+		} catch {}
+	};
+
+	const previewAwareWindowHandlers = {
+		...windows.handlers,
+		"hudson:preview:attach": (payload, sender) => {
+			const input = payload;
+			const rawUrl =
+				typeof input?.target === "string"
+					? input.target
+					: (input?.target?.url ?? input?.target?.entryUrl ?? "");
+			if (typeof rawUrl === "string" && rawUrl.startsWith(`${ARTIFACT_SCHEME}://`)) {
+				const owner = windows.window(sender.windowId);
+				if (!owner || sender.windowId === undefined) {
+					return windows.handlers["hudson:preview:attach"](payload, sender);
+				}
+				return Effect.tryPromise({
+					try: async () => {
+						disposeArtifactView(input.id);
+						const view = new WebContentsView({
+							webPreferences: {
+								...DESKTOP_HARDENED_WEB_PREFERENCES,
+								partition: `hudson-artifact-${input.id}`,
+							},
+						});
+						const expectedOrigin = new URL(rawUrl).origin;
+						const stateUrl =
+							typeof input?.target === "object" && typeof input.target?.stateUrl === "string"
+								? input.target.stateUrl
+								: `${expectedOrigin}/__hudson_state__`;
+						const worldScript = buildIsolatedPreviewWorldSource({ stateUrl });
+						view.webContents.session.setPermissionRequestHandler((_c, _p, respond) =>
+							respond(false),
+						);
+						view.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+						const guardNav = (event, next) => {
+							if (!URL.canParse(next) || new URL(next).origin !== expectedOrigin) {
+								event.preventDefault();
+							}
+						};
+						view.webContents.on("will-navigate", guardNav);
+						view.webContents.on("will-redirect", guardNav);
+						view.webContents.on("dom-ready", () => {
+							void view.webContents.mainFrame
+								?.executeJavaScriptInIsolatedWorld?.(1, [{ code: worldScript }])
+								?.catch(() => undefined);
+						});
+						view.setVisible(false);
+						owner.contentView.addChildView(view);
+						artifactViews.set(input.id, { owner: sender.windowId, view, sessionId: input.id });
+						await previewOverlayController.setTab(input.id);
+						await view.webContents.loadURL(rawUrl);
+					},
+					catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+				});
+			}
+			return windows.handlers["hudson:preview:attach"](payload, sender);
+		},
+		"hudson:preview:bounds": (payload, sender) => {
+			const input = payload;
+			const entry = artifactViews.get(input?.id);
+			if (entry && entry.owner === sender.windowId && input?.bounds) {
+				return Effect.promise(() =>
+					previewBrowserDriver.show(input.id, {
+						left: input.bounds.x,
+						top: input.bounds.y,
+						width: input.bounds.width,
+						height: input.bounds.height,
+					}),
+				);
+			}
+			return windows.handlers["hudson:preview:bounds"](payload, sender);
+		},
+		"hudson:preview:visible": (payload, sender) => {
+			const input = payload;
+			const entry = artifactViews.get(input?.id);
+			if (entry && entry.owner === sender.windowId) {
+				return Effect.sync(() => {
+					if (!entry.view.isDestroyed?.()) entry.view.setVisible(Boolean(input.visible));
+				});
+			}
+			return windows.handlers["hudson:preview:visible"](payload, sender);
+		},
+		"hudson:preview:dispose": (payload, sender) => {
+			const id = typeof payload === "string" ? payload : payload?.id;
+			if (typeof id === "string") {
+				const entry = artifactViews.get(id);
+				if (entry && entry.owner === sender.windowId) disposeArtifactView(id);
+				return artifactProtocol
+					.disposeSession(id)
+					.pipe(Effect.andThen(() => windows.handlers["hudson:preview:dispose"](payload, sender)));
+			}
+			return windows.handlers["hudson:preview:dispose"](payload, sender);
+		},
+	};
+
 	const native = createNativeDesktopHandlers(
 		{
 			os,
@@ -616,7 +901,7 @@ async function ready(lifecycle) {
 			onWindowClosed: (listener) => closedListeners.push(listener),
 		},
 		{
-			windowHandlers: windows.handlers,
+			windowHandlers: previewAwareWindowHandlers,
 			openRoute: (route) =>
 				Effect.promise(async () => {
 					const existing = windows.all().find((window) => !window.isDestroyed());
@@ -638,6 +923,9 @@ async function ready(lifecycle) {
 			channel: config.channel ?? "stable",
 			resourcesDir: process.resourcesPath,
 			hostId: daemon?.hostId,
+			artifactProtocol,
+			pageStorage: pageStoragePort,
+			browserDriver: previewBrowserDriver,
 			senderPolicy: {
 				appOrigin: APP,
 				allowedOrigins,
@@ -683,6 +971,8 @@ async function ready(lifecycle) {
 			customHandlers: native.handlers,
 		}),
 	);
+
+	protocol.handle(ARTIFACT_SCHEME, (request) => run(artifactProtocol.serveRequest(request)));
 
 	protocol.handle("hudson-desktop", (request) => {
 		const url = new URL(request.url);
@@ -1061,6 +1351,7 @@ async function ready(lifecycle) {
 			(tray !== null && !tray.isDestroyed() && quitPrefs.keepInMenuBar),
 	);
 	lifecycle.setBeforeQuit(() => {
+		for (const id of [...artifactViews.keys()]) disposeArtifactView(id);
 		windows.flushBounds();
 		if (tray && !tray.isDestroyed()) tray.destroy();
 		tray = null;

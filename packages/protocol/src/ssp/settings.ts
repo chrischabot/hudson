@@ -232,6 +232,7 @@ const OptionalHarnessProfilesPatch = Schema.optionalKey(
 export const settingsContracts = {
 	"host.facts": {
 		mutation: false,
+		replay: "safe",
 		params: args({}),
 		result: stored({
 			headAge: Schema.optionalKey(
@@ -367,6 +368,7 @@ export const settingsContracts = {
 	},
 	"host.storage": {
 		mutation: false,
+		replay: "safe",
 		params: args({}),
 		result: stored({
 			measuredAt: NonNegInt,
@@ -375,9 +377,15 @@ export const settingsContracts = {
 			threads: Schema.Array(stored({ threadId: ThreadIdString, bytes: NonNegInt })),
 		}),
 	},
-	"host.settings.get": { mutation: false, params: args({}), result: HostSettingsState },
+	"host.settings.get": {
+		mutation: false,
+		replay: "safe",
+		params: args({}),
+		result: HostSettingsState,
+	},
 	"host.settings.set": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			settings: args({
 				name: Schema.optionalKey(TrimmedText),

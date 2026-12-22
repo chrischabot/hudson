@@ -1,6 +1,7 @@
 import { existsSync, lstatSync, realpathSync, rmSync, statSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { canonicalJson, sha256Hex } from "@hudson/protocol/canonical";
+import { createTwoStepWorktreeSync } from "@hudson/shared/git-safety";
 import { ensurePrivateDirectorySync } from "@hudson/store/fs";
 import * as Effect from "effect/Effect";
 import { asRecord, mapStoreErr } from "../call-support.ts";
@@ -123,19 +124,26 @@ export const makeWorkspaceHandoffHandlers = (deps: RpDaemonDispatcherDeps): RpHa
 					ensurePrivateDirectorySync(dirname(worktreeDest), { recursive: true });
 					const tree = snapshotTree(repoTop, `${worktreeDest}.index`, nowMs);
 					if (tree === undefined) return { reason: "incomplete_snapshot" as const };
+					let createdWorktree = false;
 					if (!existsSync(worktreeDest)) {
-						const wtRes = runGit(
-							["-C", repoTop, "worktree", "add", "--detach", worktreeDest, head],
-							{ env },
-						);
-						if (wtRes.status !== 0) return { reason: "unavailable" as const };
+						try {
+							createTwoStepWorktreeSync({ repoTop, worktreeDest, targetRef: head, env });
+							createdWorktree = true;
+						} catch {
+							return { reason: "unavailable" as const };
+						}
 					}
 					for (const args of [
 						["read-tree", "--reset", "-u", tree],
 						["read-tree", stage],
 					])
-						if (runGit(["-C", worktreeDest, ...args], { env }).status !== 0)
+						if (runGit(["-C", worktreeDest, ...args], { env }).status !== 0) {
+							if (createdWorktree) {
+								runGit(["-C", repoTop, "worktree", "remove", "--force", worktreeDest], { env });
+								rmSync(worktreeDest, { recursive: true, force: true });
+							}
 							return { reason: "incomplete_snapshot" as const };
+						}
 					return {
 						handoff: "completed" as const,
 						bindingId: decoded.bindingId,

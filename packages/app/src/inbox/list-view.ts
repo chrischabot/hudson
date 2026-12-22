@@ -1,14 +1,22 @@
 import type * as Html from "@effect/ui/html/Html";
 import type { InboxTab, InboxUpdate } from "@hudson/protocol/ssp/inbox";
 import { renderIcon } from "@hudson/ui";
-import { clockLabel } from "@hudson/ui-logic/inbox";
+import { clockLabel, isNeedSeen, relativeAge, seenKey } from "@hudson/ui-logic/inbox";
 import { HARNESSES } from "../agents/names.ts";
 import { briefHref, EVERYWHERE } from "../brief/model.ts";
 import { briefView, leadView } from "../brief/view.ts";
 import { gapText } from "./coverage.ts";
-import { inboxDetailView } from "./detail-view.ts";
-import type { InboxViewData } from "./model.ts";
-import { type Emit, historyButtons, iconButton, inboxRows } from "./rows.ts";
+import { type InboxPeekTailState, inboxDetailView } from "./detail-view.ts";
+import { type InboxViewData, openingDetail } from "./model.ts";
+import { placeInboxNeeds } from "./placement.ts";
+import {
+	type Emit,
+	historyButtons,
+	iconButton,
+	inboxRows,
+	priorityBars,
+	sourceMark,
+} from "./rows.ts";
 
 const TABS: readonly (readonly [InboxTab, string])[] = [
 	["needs_you", "Needs you"],
@@ -283,6 +291,294 @@ function filtersPanel<Msg>(h: Html.H<Msg>, data: InboxViewData, emit: Emit<Msg>)
 		);
 }
 
+function InboxMasterDetailView<Msg>(
+	h: Html.H<Msg>,
+	options: {
+		readonly data: InboxViewData;
+		readonly emit: Emit<Msg>;
+		readonly onNavigate: (href: string) => Msg;
+		readonly placedOrder?: readonly string[];
+		readonly seen?: ReadonlySet<string>;
+		readonly selectedItemId?: string | null;
+		readonly explained?: ReadonlySet<string>;
+		readonly onExplain?: (itemId: string) => Msg;
+	},
+) {
+	const { data, emit } = options;
+	const activeRows = data.shown.filter((item) => !data.settled.has(item.itemId));
+	const placed = options.placedOrder
+		? placeInboxNeeds(options.placedOrder, activeRows).ordered
+		: activeRows;
+	const activeId = options.selectedItemId ?? data.detail?.itemId ?? placed[0]?.itemId ?? null;
+	const activeDetail =
+		data.detail !== null && (activeId === null || data.detail.itemId === activeId)
+			? data.detail
+			: null;
+	const announcer = h.p
+		.attrs({ role: "status", "aria-live": "polite", "data-slot": "inbox-announcer" })
+		.children(data.announcement);
+	const listPane = h.div
+		.attrs({
+			"data-slot": "inbox-master-pane",
+			role: "listbox",
+			"aria-label": "Needs you",
+			...(activeId ? { "aria-activedescendant": `inbox-option-${activeId}` } : {}),
+		})
+		.style({ minWidth: "0", overflowY: "auto", borderInlineEnd: "1px solid var(--mc-hair)" })
+		.children(
+			placed.length === 0
+				? quiet(h, data, emit)
+				: h.ul.attr("data-slot", "inbox-rows").children(
+						placed.map((item) => {
+							const selected = item.itemId === activeId;
+							const versionSeen = options.seen
+								? isNeedSeen(options.seen, item.itemId, item.revision)
+								: !item.unseen;
+							const unread = !versionSeen && !data.settled.has(item.itemId);
+							return h.li
+								.key(item.itemId)
+								.attrs({
+									id: `inbox-option-${item.itemId}`,
+									role: "option",
+									"aria-selected": selected ? "true" : "false",
+									"data-slot": "inbox-row",
+									"data-item-id": item.itemId,
+									"data-seen-key": seenKey(item.itemId, item.revision),
+									"data-unread": unread ? "true" : "false",
+									"data-settled": data.settled.has(item.itemId) ? "true" : "false",
+								})
+								.style({
+									background: selected ? "var(--mc-hover)" : "transparent",
+									...(activeDetail !== null
+										? {
+												gridTemplateColumns:
+													"20px 36px minmax(56px, 90px) minmax(90px, 1fr) 0 24px 48px",
+											}
+										: {}),
+								})
+								.children(
+									h.span.attrs({ "data-slot": "inbox-dot", "aria-hidden": "true" }),
+									h.button
+										.attrs({
+											type: "button",
+											"data-slot": "inbox-source",
+											"aria-label": `Open conversation with ${item.actor.name}`,
+										})
+										.on("click", () => emit({ kind: "source", id: item.itemId }))
+										.children(sourceMark(h, item.actor)),
+									h.span
+										.attrs({ "data-slot": "inbox-actor", "aria-hidden": "true" })
+										.children(item.actor.name),
+									h.span.attr("data-slot", "inbox-middle").children(
+										h.button
+											.attrs({ type: "button", "data-slot": "inbox-subject" })
+											.on("click", () => emit({ kind: "open", id: item.itemId }))
+											.children(item.subject),
+										h.span
+											.attrs({ "data-slot": "inbox-preview", "aria-hidden": "true" })
+											.children(item.ask === item.subject ? "" : item.ask),
+									),
+									h.span
+										.attrs({ "data-slot": "inbox-status", "aria-hidden": "true" })
+										.children(item.status),
+									h.span
+										.attrs({ "data-slot": "inbox-priority", "aria-hidden": "true" })
+										.children(item.tab === "needs_you" ? priorityBars(h, item.priority) : null),
+									h.time
+										.attrs({ "data-slot": "inbox-age", "aria-hidden": "true" })
+										.children(relativeAge(item.readyAt, data.nowMs)),
+								);
+						}),
+					),
+		);
+
+	const detailPane = h.div
+		.attrs({
+			"data-slot": "inbox-detail-pane",
+			"data-detail": activeDetail === null ? "none" : "open",
+		})
+		.style({ minWidth: "0", overflowY: "auto" })
+		.children(
+			activeDetail !== null
+				? inboxDetailView(h, {
+						data,
+						detail: activeDetail,
+						emit,
+						hideHeader: true,
+						...(options.explained ? { explained: options.explained } : {}),
+						...(options.onExplain ? { onExplain: options.onExplain } : {}),
+					})
+				: h.div
+						.attr("data-slot", "inbox-empty")
+						.children(h.h2.children("Select an item to triage")),
+		);
+
+	return h.section
+		.attrs({
+			"data-slot": "inbox-screen",
+			"data-view": "master-detail",
+			"data-detail": activeDetail === null ? "none" : "open",
+		})
+		.children(
+			h.header.attr("data-slot", "inbox-header").children(
+				historyButtons(h, data, emit),
+				h.h1.children("Needs you"),
+				h.span
+					.attrs({ "data-slot": "inbox-counts" })
+					.style({ marginInlineStart: "12px", color: "var(--mc-quiet)", fontSize: "14px" })
+					.children(`${data.counts.needsYou} waiting on you`),
+				data.waiting > 0
+					? h.button
+							.attrs({ type: "button", "data-slot": "inbox-waiting" })
+							.on("click", () => emit({ kind: "show-waiting" }))
+							.children(`${data.waiting} new \u00b7 Show`)
+					: null,
+				h.div.attr("data-slot", "inbox-header-actions").children(
+					h.button
+						.attrs({ type: "button", "data-slot": "inbox-pill-button", "aria-pressed": "true" })
+						.on("click", () => emit({ kind: "toggle-master-detail" }))
+						.children("Split triage"),
+					h.button
+						.attrs({ type: "button", "data-slot": "inbox-pill-button" })
+						.on("click", () => options.onNavigate("/new"))
+						.children(renderIcon(h, "compose", { size: 15 }), h.span.children("New thread")),
+				),
+			),
+			h.div
+				.attrs({ "data-slot": "inbox-master-detail" })
+				.style({
+					display: "grid",
+					gridTemplateColumns:
+						activeDetail === null ? "1fr" : "minmax(320px, 380px) minmax(0, 1fr)",
+					flex: "1",
+					minHeight: "0",
+				})
+				.children(listPane, activeDetail === null ? null : detailPane),
+			announcer,
+		);
+}
+
+function InboxFocusModeView<Msg>(
+	h: Html.H<Msg>,
+	options: {
+		readonly data: InboxViewData;
+		readonly emit: Emit<Msg>;
+		readonly placedOrder?: readonly string[];
+		readonly selectedItemId?: string | null;
+		readonly settledIds?: ReadonlySet<string> | undefined;
+		readonly explained?: ReadonlySet<string>;
+		readonly onExplain?: (itemId: string) => Msg;
+		readonly onToggleFocusMode?: ((enabled: boolean) => Msg) | undefined;
+		readonly peekTail?: InboxPeekTailState | undefined;
+		readonly onPeekTail?: ((threadId: string | null) => Msg) | undefined;
+	},
+) {
+	const { data, emit } = options;
+	const visible = data.shown.filter(
+		(item) => !data.settled.has(item.itemId) && !options.settledIds?.has(item.itemId),
+	);
+	const ordered = options.placedOrder
+		? placeInboxNeeds(options.placedOrder, visible).ordered
+		: visible;
+	const currentIdx = Math.max(
+		0,
+		ordered.findIndex((i) => i.itemId === (options.selectedItemId ?? data.detail?.itemId)),
+	);
+	const activeItem = ordered[currentIdx] ?? ordered[0] ?? null;
+	const activeDetail =
+		data.detail !== null && activeItem !== null && data.detail.itemId === activeItem.itemId
+			? data.detail
+			: activeItem !== null
+				? {
+						...openingDetail(activeItem.itemId, activeItem, ""),
+						status: "ready" as const,
+						body: [activeItem.ask],
+					}
+				: null;
+	const prevItem = currentIdx > 0 ? ordered[currentIdx - 1] : undefined;
+	const nextItem = currentIdx + 1 < ordered.length ? ordered[currentIdx + 1] : undefined;
+	return h.section.attrs({ "data-slot": "inbox-screen", "data-view": "focus" }).children(
+		h.header.attr("data-slot", "inbox-header").children(
+			options.onToggleFocusMode
+				? h.button
+						.attrs({ type: "button", "data-slot": "inbox-crumb" })
+						.on("click", () => options.onToggleFocusMode?.(false))
+						.children("Exit focus")
+				: null,
+			h.h1.children("Focus"),
+			h.span
+				.attr("data-slot", "inbox-focus-counter")
+				.children(ordered.length > 0 ? `${currentIdx + 1} / ${ordered.length}` : "0 / 0"),
+			activeItem?.actor.threadId && options.onPeekTail
+				? h.button
+						.attrs({
+							type: "button",
+							"data-slot": "inbox-peek-button",
+							"aria-expanded": options.peekTail?.open ? "true" : "false",
+						})
+						.on("click", () =>
+							options.onPeekTail?.(
+								options.peekTail?.open ? null : (activeItem.actor.threadId ?? null),
+							),
+						)
+						.children("Peek chat tail")
+				: null,
+		),
+		activeDetail === null
+			? quiet(h, data, emit)
+			: inboxDetailView(h, {
+					data,
+					detail: activeDetail,
+					emit,
+					hideHeader: true,
+					...(options.explained ? { explained: options.explained } : {}),
+					...(options.onExplain ? { onExplain: options.onExplain } : {}),
+					...(options.peekTail ? { peekTail: options.peekTail } : {}),
+					...(options.onPeekTail ? { onPeekTail: options.onPeekTail } : {}),
+				}),
+		ordered.length > 0
+			? h.footer
+					.attrs({
+						"data-slot": "inbox-focus-footer",
+						role: "navigation",
+						"aria-label": "Focus navigation",
+					})
+					.children(
+						h.button
+							.attrs({
+								type: "button",
+								"data-slot": "inbox-focus-prev",
+								...(prevItem ? {} : { disabled: "" }),
+							})
+							.on("click", () =>
+								prevItem
+									? emit({ kind: "open", id: prevItem.itemId })
+									: emit({ kind: "step", index: -1 }),
+							)
+							.children("‹ prev"),
+						h.span
+							.attr("data-slot", "inbox-focus-progress")
+							.children(`${currentIdx + 1} of ${ordered.length}`),
+						h.button
+							.attrs({
+								type: "button",
+								"data-slot": "inbox-focus-next",
+								...(nextItem ? {} : { disabled: "" }),
+							})
+							.on("click", () =>
+								nextItem
+									? emit({ kind: "open", id: nextItem.itemId })
+									: emit({ kind: "step", index: 1 }),
+							)
+							.children("next ›"),
+					)
+			: null,
+		h.p
+			.attrs({ role: "status", "aria-live": "polite", "data-slot": "inbox-announcer" })
+			.children(data.announcement),
+	);
+}
+
 export function InboxScreenView<Msg>(
 	h: Html.H<Msg>,
 	options: {
@@ -290,20 +586,52 @@ export function InboxScreenView<Msg>(
 		readonly hydrated: boolean;
 		readonly emit: Emit<Msg>;
 		readonly onNavigate: (href: string) => Msg;
+		readonly masterDetail?: boolean;
+		readonly focusMode?: boolean;
+		readonly placedOrder?: readonly string[];
+		readonly seen?: ReadonlySet<string>;
+		readonly settledIds?: ReadonlySet<string>;
+		readonly selectedItemId?: string | null;
+		readonly explained?: ReadonlySet<string>;
+		readonly onExplain?: (itemId: string) => Msg;
+		readonly onToggleFocusMode?: (enabled: boolean) => Msg;
+		readonly peekTail?: InboxPeekTailState;
+		readonly onPeekTail?: (threadId: string | null) => Msg;
 	},
 ) {
 	const { data, emit } = options;
+	if (options.hydrated && options.focusMode === true && data.brief === null) {
+		return InboxFocusModeView(h, options);
+	}
+	if (
+		options.hydrated &&
+		options.masterDetail === true &&
+		options.selectedItemId !== undefined &&
+		data.brief === null
+	) {
+		return InboxMasterDetailView(h, options);
+	}
 	const announcer = h.p
 		.attrs({ role: "status", "aria-live": "polite", "data-slot": "inbox-announcer" })
 		.children(data.announcement);
 	if (options.hydrated && data.detail !== null)
-		return h.section
-			.attrs({ "data-slot": "inbox-screen", "data-view": "detail" })
-			.children(inboxDetailView(h, { data, detail: data.detail, emit }), announcer);
+		return h.section.attrs({ "data-slot": "inbox-screen", "data-view": "detail" }).children(
+			inboxDetailView(h, {
+				data,
+				detail: data.detail,
+				emit,
+				...(options.explained ? { explained: options.explained } : {}),
+				...(options.onExplain ? { onExplain: options.onExplain } : {}),
+			}),
+			announcer,
+		);
 	if (options.hydrated && data.brief !== null)
 		return h.section
 			.attrs({ "data-slot": "inbox-screen", "data-view": "brief" })
 			.children(briefView(h, data, data.brief, emit), announcer);
+	const orderedShown = options.placedOrder
+		? placeInboxNeeds(options.placedOrder, data.shown).ordered
+		: data.shown;
 	const active = filterCount(data);
 	const loading = !options.hydrated || (data.status === "loading" && data.shown.length === 0);
 	const countOf = (tab: InboxTab) =>
@@ -347,6 +675,16 @@ export function InboxScreenView<Msg>(
 								.children(`${data.waiting} new \u00b7 Show`)
 						: null,
 				h.div.attr("data-slot", "inbox-header-actions").children(
+					options.masterDetail !== undefined
+						? h.button
+								.attrs({
+									type: "button",
+									"data-slot": "inbox-pill-button",
+									"aria-pressed": data.masterDetail ? "true" : "false",
+								})
+								.on("click", () => emit({ kind: "toggle-master-detail" }))
+								.children("Split triage")
+						: null,
 					h.button
 						.attrs({ type: "button", "data-slot": "inbox-pill-button" })
 						.on("click", () => options.onNavigate("/new"))
@@ -409,7 +747,7 @@ export function InboxScreenView<Msg>(
 						: [
 								leadView(h, data, emit),
 								updatesView(h, data, emit),
-								data.shown.length > 0 && gap
+								orderedShown.length > 0 && gap
 									? h.p.attr("data-slot", "inbox-coverage").children(
 											`${gap} `,
 											h.button
@@ -418,10 +756,10 @@ export function InboxScreenView<Msg>(
 												.children("Retry"),
 										)
 									: null,
-								data.shown.length > 0
+								orderedShown.length > 0
 									? inboxRows(
 											h,
-											data.shown,
+											orderedShown,
 											data,
 											emit,
 											TABS.find(([t]) => t === data.tab)?.[1] ?? "",

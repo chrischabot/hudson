@@ -1790,7 +1790,7 @@ describe("@hudson/agent Ring 2 invariants", () => {
 				return (yield* catalog.listVisible()).length;
 			}).pipe(Effect.provide(SkillCatalogLive)),
 		);
-		expect(bundledCatalogCount).toBe(12);
+		expect(bundledCatalogCount).toBe(13);
 
 		const pinStore = makeThreadSkillPinStore();
 		const draft1 = await Effect.runPromise(

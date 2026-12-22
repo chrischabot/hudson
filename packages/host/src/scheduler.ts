@@ -37,6 +37,7 @@ interface DurableScheduleRow {
 	readonly enabled: number;
 	readonly disabled_reason: string | null;
 	readonly next_due_ms: number | null;
+	readonly slot_ms: number | null;
 	readonly last_slot_ms: number | null;
 	readonly payload_json: string;
 	readonly created_ms: number;
@@ -175,9 +176,10 @@ function computeNextDueSlot(
 	| { readonly ok: true; readonly slotMs: number | null; readonly dueAtMs: number | null }
 	| { readonly ok: false; readonly reason: string } {
 	try {
+		// invariant(P0-OS-01): compute raw slot with exact: true so advancing strictly past slotMs never rewinds across jitter into the same :00 slot.
 		const fire = nextFireSlot(spec, afterMs, timezone, {
 			id: scheduleId,
-			exact,
+			exact: true,
 		});
 		if (fire === null) {
 			return { ok: true, slotMs: null, dueAtMs: null };
@@ -194,7 +196,7 @@ function computeNextDueSlot(
 
 export function makeHostScheduler(
 	store: HostStoreWorkerService,
-	hooks?: { readonly onWake?: () => void },
+	hooks?: { readonly onWake?: () => void; readonly hostId?: string },
 ): HostSchedulerService {
 	const deadlines = new Map<string, KeyedDeadline>();
 	const sleepListeners = new Set<(event: SleepWakeEvent) => Effect.Effect<void>>();
@@ -207,30 +209,45 @@ export function makeHostScheduler(
 			const nowMs = yield* Clock.currentTimeMillis;
 			const timezone = input.timezone ?? "UTC";
 			const exact = input.exact ?? false;
-			const jitterMs = exact ? 0 : scheduleJitter(input.scheduleId, MAX_SCHEDULE_JITTER_MS);
-			const next = computeNextDueSlot(
-				input.spec,
-				nowMs - 1,
-				timezone,
-				jitterMs,
-				input.scheduleId,
-				exact,
-			);
 
 			return yield* store
 				.write((tx, writeNowMs) => {
+					let hostId = hooks?.hostId;
+					if (!hostId) {
+						const metaHost = tx.get<{ readonly value_json: string }>(
+							"SELECT value_json FROM daemon_meta WHERE key = 'host_id'",
+						);
+						if (metaHost) {
+							try {
+								const parsed = JSON.parse(metaHost.value_json);
+								if (typeof parsed === "string" && parsed.length > 0) hostId = parsed;
+							} catch {}
+						}
+					}
+					const jitterMs = exact
+						? 0
+						: scheduleJitter(input.scheduleId, MAX_SCHEDULE_JITTER_MS, hostId);
+					const next = computeNextDueSlot(
+						input.spec,
+						nowMs - 1,
+						timezone,
+						jitterMs,
+						input.scheduleId,
+						exact,
+					);
 					const enabled = next.ok && next.dueAtMs !== null ? 1 : 0;
 					const disabledReason = next.ok ? null : next.reason;
 					const nextDueMs = next.ok ? next.dueAtMs : null;
+					const nextSlotMs = next.ok ? next.slotMs : null;
 					const specJson = canonicalJson({ ...input.spec, exact });
 					const payloadJson = canonicalJson(input.payload ?? {});
 
 					tx.run(
 						`INSERT INTO host_schedules(
 						schedule_id, owner_kind, owner_id, job_name, spec_json, timezone,
-						jitter_ms, enabled, disabled_reason, next_due_ms, last_slot_ms,
+						jitter_ms, enabled, disabled_reason, next_due_ms, slot_ms, last_slot_ms,
 						payload_json, created_ms, updated_ms
-					) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)
+					) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)
 					ON CONFLICT(schedule_id) DO UPDATE SET
 						spec_json = excluded.spec_json,
 						timezone = excluded.timezone,
@@ -238,6 +255,7 @@ export function makeHostScheduler(
 						enabled = excluded.enabled,
 						disabled_reason = excluded.disabled_reason,
 						next_due_ms = excluded.next_due_ms,
+						slot_ms = excluded.slot_ms,
 						payload_json = excluded.payload_json,
 						updated_ms = excluded.updated_ms`,
 						input.scheduleId,
@@ -250,6 +268,7 @@ export function makeHostScheduler(
 						enabled,
 						disabledReason,
 						nextDueMs,
+						nextSlotMs,
 						payloadJson,
 						writeNowMs,
 						writeNowMs,
@@ -351,7 +370,9 @@ export function makeHostScheduler(
 
 					const { exact: rawExact, ...pureSpec } = parsedSpec;
 					const exact = rawExact === true;
-					const slotMs = Math.max(0, (sched.next_due_ms ?? nowMs) - (exact ? 0 : sched.jitter_ms));
+					const slotMs =
+						sched.slot_ms ??
+						Math.max(0, (sched.next_due_ms ?? nowMs) - (exact ? 0 : sched.jitter_ms));
 					const runKey = `run_${derivedKey("hudson/schedule-run/v1", sched.schedule_id, String(slotMs))}`;
 					const requestId = `req_${derivedKey("hudson/schedule-req/v1", sched.schedule_id, String(slotMs))}`;
 
@@ -396,7 +417,7 @@ export function makeHostScheduler(
 					if (!next.ok) {
 						tx.run(
 							`UPDATE host_schedules
-							 SET enabled = 0, disabled_reason = ?, last_slot_ms = ?, next_due_ms = NULL, updated_ms = ?
+							 SET enabled = 0, disabled_reason = ?, last_slot_ms = ?, slot_ms = NULL, next_due_ms = NULL, updated_ms = ?
 							 WHERE schedule_id = ?`,
 							next.reason,
 							slotMs,
@@ -406,7 +427,7 @@ export function makeHostScheduler(
 					} else if (next.dueAtMs === null) {
 						tx.run(
 							`UPDATE host_schedules
-							 SET enabled = 0, last_slot_ms = ?, next_due_ms = NULL, updated_ms = ?
+							 SET enabled = 0, last_slot_ms = ?, slot_ms = NULL, next_due_ms = NULL, updated_ms = ?
 							 WHERE schedule_id = ?`,
 							slotMs,
 							nowMs,
@@ -415,9 +436,10 @@ export function makeHostScheduler(
 					} else {
 						tx.run(
 							`UPDATE host_schedules
-							 SET last_slot_ms = ?, next_due_ms = ?, updated_ms = ?
+							 SET last_slot_ms = ?, slot_ms = ?, next_due_ms = ?, updated_ms = ?
 							 WHERE schedule_id = ?`,
 							slotMs,
+							next.slotMs,
 							next.dueAtMs,
 							nowMs,
 							sched.schedule_id,

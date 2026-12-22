@@ -5,14 +5,22 @@ import {
 } from "@hudson/protocol/browser-operator";
 import { type BrokerFault, brokerPreEffectFault } from "./errors.ts";
 
-export type BrokerPrincipal = "runner" | "browser_operator" | "remote_device" | "host";
+export type BrokerPrincipal =
+	| "runner"
+	| "browser_operator"
+	| "remote_device"
+	| "host"
+	| "external_team";
 
 const PRINCIPALS: readonly string[] = [
 	"runner",
 	"browser_operator",
 	"remote_device",
 	"host",
+	"external_team",
 ] satisfies readonly BrokerPrincipal[];
+
+const EXTERNAL_TEAM_ALLOWED_METHODS: readonly BrokerMethod[] = [];
 
 export const isBrokerPrincipal = (value: string): value is BrokerPrincipal =>
 	PRINCIPALS.includes(value);
@@ -38,6 +46,13 @@ export function refusePrincipal(
 			"denied",
 			{ reason: "page_operations_only" },
 			"A browser helper can only read and operate pages. Report what is needed to whoever asked.",
+		);
+	// invariant(07 §3.3): external_team turns are strictly confined to local workspace tools and denied all broker capabilities by default.
+	if (principal === "external_team" && !EXTERNAL_TEAM_ALLOWED_METHODS.includes(method))
+		return brokerPreEffectFault(
+			"denied",
+			{ reason: "external_team_allowlist_only" },
+			"External team sessions cannot invoke broker capabilities.",
 		);
 	// invariant(03-host-broker §178): runners MUST NEVER call secrets.resolveForRemoteFill
 	if (

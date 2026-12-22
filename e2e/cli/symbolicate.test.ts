@@ -48,12 +48,13 @@ test(
 		expect([mapped.success, shipped.success]).toEqual([true, true]);
 
 		const crashed = Bun.spawnSync([join(scratch, "release", "crash")], {
+			env: { NO_COLOR: "1" },
 			stdout: "pipe",
 			stderr: "pipe",
 		});
 		expect(crashed.exitCode).toBe(1);
 		const stderr = crashed.stderr.toString();
-		expect(stderr).toContain("at e (/$bunfs/root/crash:");
+		expect(Bun.stripANSI(stderr)).toContain("at e (/$bunfs/root/crash:");
 
 		const executableSha256 = sha256(await readFile(join(scratch, "release", "crash")));
 		const map = await readFile(join(scratch, "mapped", "crash.map"));

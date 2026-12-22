@@ -22,6 +22,7 @@ import type {
 } from "@hudson/elements";
 import type { ReplySpeed } from "@hudson/protocol/model-roles";
 import type { HostReach, QueuedInput, TranscriptRow } from "@hudson/shared/conversation";
+import type { TeamProposalCardProps } from "@hudson/shared/ui-catalog";
 import type {
 	MessageScrollerSnapshot,
 	QuestionnaireAnswerValue,
@@ -30,14 +31,26 @@ import type {
 	UserScrollInterruptKind,
 	ViewerBounds,
 } from "@hudson/ui";
-import type { KeyPlatform, MemoryEntry, PanelScopeState, SettingsScreenId } from "@hudson/ui-logic";
+import type {
+	KeyPlatform,
+	MemoryEntry,
+	PanelScopeState,
+	SettingsProbeKind,
+	SettingsScreenId,
+} from "@hudson/ui-logic";
+import type { MemoryInspectorState } from "@hudson/ui-logic/memory";
 import type { PickerData, ThreadAgent } from "../agents/model.ts";
+import type { ProposalAgentSelection } from "../agents/view.ts";
 import type { ElementsEvent } from "../elements-actions.ts";
 import type { FrontstageData } from "../frontstage-view.ts";
 import type { InboxEvent, InboxViewData } from "../inbox/model.ts";
 import type { McpQuestionnaire } from "../mcp-questions.ts";
+import type { MemoryInspectorCommand } from "../memory-inspector/view.ts";
 import type { ReviewViewData } from "../review/model.ts";
 import type { RowRenderInstrumentation } from "../runtime.ts";
+import type { SimulatorPaneEvent, SimulatorPaneViewData } from "../simulator/pane.ts";
+import type { TeamSharingEvent, TeamSharingViewData } from "../team-sharing/view.ts";
+import type { OnboardingWizardCallbacks, OnboardingWizardState } from "./onboarding.ts";
 
 export type ResolvedWorkspaceScreen =
 	| {
@@ -50,6 +63,7 @@ export type ResolvedWorkspaceScreen =
 	  }
 	| { readonly kind: "needs-you"; readonly itemId?: string }
 	| { readonly kind: "today" }
+	| { readonly kind: "prs" }
 	| { readonly kind: "archive" }
 	| { readonly kind: "chats" }
 	| { readonly kind: "projects"; readonly projectId?: string; readonly tab?: string }
@@ -131,6 +145,14 @@ export type ThreadViewerModel =
 			readonly revision: number;
 			readonly html: string;
 			readonly height?: number;
+	  }
+	| {
+			readonly kind: "video";
+			readonly viewerId: string;
+			readonly title: string;
+			readonly streamUrl: string;
+			readonly mediaType: string;
+			readonly lightboxOpen?: boolean | undefined;
 	  };
 
 export type ThreadActionKind =
@@ -268,6 +290,14 @@ export interface ProjectAndChiefViewData extends FrontstageData {
 	readonly memories: readonly MemoryEntry[];
 	readonly space?: SpaceSqlData;
 	readonly events: readonly EventInvestigationData[];
+	readonly proposalCard?:
+		| {
+				readonly card: TeamProposalCardProps;
+				readonly rawProposal?: unknown;
+				readonly activePicker?: { readonly roleId: string; readonly data: PickerData } | undefined;
+				readonly selections?: readonly ProposalAgentSelection[] | undefined;
+		  }
+		| undefined;
 }
 
 export interface HostScreenItem {
@@ -279,6 +309,11 @@ export interface HostScreenItem {
 }
 
 export type ThemePreference = ThemeMode | "system";
+
+export const PROBE_LABELS: Readonly<Record<SettingsProbeKind, string>> = {
+	ReadFacts: "Show version",
+	ToolServerProbe: "Test tool servers",
+};
 
 export const SETTINGS_TEXT_SIZES = [
 	{ textSize: 14, fontScale: 0.9, label: "90%" },
@@ -346,6 +381,18 @@ export interface AppWorkspaceData {
 	readonly reachByHost: ReadonlyMap<string, HostReach>;
 	readonly directoryOrder: "activity" | "host";
 	readonly directoryQuery?: string;
+	readonly deliverablesByThread?:
+		| ReadonlyMap<
+				string,
+				readonly {
+					readonly id: string;
+					readonly kind: "pr" | "deliverable" | "artifact";
+					readonly label: string;
+					readonly href?: string | undefined;
+					readonly status?: string | undefined;
+				}[]
+		  >
+		| undefined;
 	readonly selectedThreadIds: ReadonlySet<string>;
 	readonly activeThreadId: string | null;
 	readonly threads: Readonly<Record<string, ThreadViewData>>;
@@ -360,6 +407,10 @@ export interface AppWorkspaceData {
 	readonly undoAvailable: boolean;
 	readonly openAiSignIn?: OpenAiSignInBannerState | undefined;
 	readonly replySpeed?: ReplySpeed | undefined;
+	readonly onboardingWizard?: OnboardingWizardState | undefined;
+	readonly simulator?: SimulatorPaneViewData | undefined;
+	readonly teamSharing?: TeamSharingViewData | undefined;
+	readonly memoryInspector?: MemoryInspectorState | undefined;
 }
 
 export type TranscriptRowAction =
@@ -451,6 +502,21 @@ export interface WorkspaceViewCallbacks<Msg> {
 	readonly onToggleToolOutput?: (threadId: string, stepKey: string) => Msg;
 	readonly onElements?: (threadId: string, event: ElementsEvent) => Msg;
 	readonly onTranscriptAction?: (threadId: string, action: TranscriptRowAction) => Msg;
+	readonly onOnboardingWizard?: OnboardingWizardCallbacks<Msg> | undefined;
+	readonly onProposalPick?:
+		| ((payload: {
+				readonly proposalId: string;
+				readonly roleId: string;
+				readonly anchor: string;
+		  }) => Msg)
+		| undefined;
+	readonly onProposalLaunch?: ((proposal: TeamProposalCardProps) => Msg) | undefined;
+	readonly onProposalPickerEvent?:
+		| ((event: { readonly name: string; readonly value?: string }) => Msg)
+		| undefined;
+	readonly onSimulatorEvent?: ((event: SimulatorPaneEvent) => Msg) | undefined;
+	readonly onTeamSharingEvent?: ((event: TeamSharingEvent) => Msg) | undefined;
+	readonly onMemoryInspectorCommand?: ((cmd: MemoryInspectorCommand) => Msg) | undefined;
 }
 
 export interface RenderSettledRowLazyOptions<Msg> {

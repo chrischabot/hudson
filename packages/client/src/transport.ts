@@ -4,7 +4,6 @@ import {
 	SSP_FEATURE_CONVERSATION_FRESH_HEAD,
 	SSP_FEATURE_EVENT_RULE_SPAWN,
 	SSP_FEATURE_HARNESS_V1,
-	sspFlowLimits,
 	sspSessionDefaults,
 } from "@hudson/protocol/ssp";
 import {
@@ -12,14 +11,41 @@ import {
 	createDeterministicRandom,
 	type RetryPolicy,
 } from "@hudson/shared/timing";
+import {
+	BROWSER_FRAME_BYTES_CODEC,
+	type BrowserInputEventPayload,
+	buildBrowserFrameAckMessage,
+	buildBrowserInputCall,
+	createLosslessChannel,
+	decodeLiveViewWireFrame,
+	type LosslessChannel,
+	negotiateBrowserFrameCodec,
+	type SspSubFrame,
+} from "./transport-frames.ts";
+
+export { createLosslessChannel, type SspSubFrame } from "./transport-frames.ts";
+
 import * as Clock from "effect/Clock";
+
+const NO_SESSION_ERR = () =>
+	new TransportError({
+		code: "no_active_session",
+		message: "No active SSP session attached",
+		retryable: true,
+	});
+const READ_TIMEOUT_ERR = (method: string) =>
+	new TransportError({
+		code: "read_timeout",
+		message: `Read ${method} timed out`,
+		retryable: true,
+	});
+
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
-import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import type * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
@@ -45,6 +71,7 @@ const SSP_WIRE_FEATURES = [
 	SSP_FEATURE_EVENT_RULE_SPAWN,
 	SSP_FEATURE_ACCOUNT_HALT_PROOF,
 	SSP_FEATURE_HARNESS_V1,
+	BROWSER_FRAME_BYTES_CODEC,
 ] as const;
 
 export type CarrierKind = "unix" | "ssh" | "lan" | "rtc" | "hub";
@@ -241,7 +268,7 @@ export function raceCarrierCandidates(
 			return yield* Effect.fail(
 				new LinkRefusalError({
 					reason: "revoked",
-					message: `Account ${options.accountLatch.accountId} is revoked`,
+					message: "revoked",
 					terminal: true,
 				}),
 			);
@@ -259,7 +286,7 @@ export function raceCarrierCandidates(
 			return yield* Effect.fail(
 				new TransportError({
 					code: "no_candidates",
-					message: "No eligible transport candidates available",
+					message: "no_candidates",
 					retryable: true,
 				}),
 			);
@@ -369,7 +396,7 @@ export function raceCarrierCandidates(
 					return yield* Effect.fail(
 						new TransportError({
 							code: "dial_timeout",
-							message: `Dial timeout after ${dialTimeoutMs}ms on ${candidate.carrier}`,
+							message: "dial_timeout",
 							retryable: true,
 							carrier: candidate.carrier,
 							hostId: candidate.hostId,
@@ -391,7 +418,7 @@ export function raceCarrierCandidates(
 						kind: "refused",
 						error: new LinkRefusalError({
 							reason: "revoked",
-							message: `Account ${latch.accountId} revoked during dial`,
+							message: "revoked",
 							terminal: true,
 						}),
 					});
@@ -503,7 +530,7 @@ export function raceCarrierCandidates(
 			result.lastError ??
 				new TransportError({
 					code: "candidates_exhausted",
-					message: "All transport candidates exhausted",
+					message: "exhausted",
 					retryable: true,
 				}),
 		);
@@ -648,17 +675,18 @@ export function createHostLink(
 			connect: (candidates, opts) =>
 				Effect.gen(function* () {
 					if (yield* config.accountLatch.isRevoked()) {
-						const err = new LinkRefusalError({
-							reason: "revoked",
-							message: `Account ${config.accountLatch.accountId} revoked`,
-							terminal: true,
-							hostId: config.hostId,
-						});
 						yield* SubscriptionRef.set(status, {
 							state: "revoked",
 							accountId: config.accountLatch.accountId,
 						});
-						return yield* Effect.fail(err);
+						return yield* Effect.fail(
+							new LinkRefusalError({
+								reason: "revoked",
+								message: "revoked",
+								terminal: true,
+								hostId: config.hostId,
+							}),
+						);
 					}
 					yield* SubscriptionRef.set(status, { state: "connecting" });
 					const cooldowns = yield* Ref.get(cooldownRef);
@@ -685,7 +713,7 @@ export function createHostLink(
 							return yield* Effect.fail(
 								new LinkRefusalError({
 									reason: "revoked",
-									message: `Account ${config.accountLatch.accountId} revoked before link publish`,
+									message: "revoked",
 									terminal: true,
 									hostId: config.hostId,
 								}),
@@ -1031,7 +1059,7 @@ export function createHubConnection(
 						return yield* Effect.fail(
 							new TransportError({
 								code: "hub_disconnected",
-								message: "Hub connection is not open",
+								message: "hub_disconnected",
 								retryable: true,
 							}),
 						);
@@ -1068,59 +1096,35 @@ export function createHubConnection(
 							err ??
 								new TransportError({
 									code: "hub_hello_failed",
-									message: "Hub HELLO failed",
+									message: "hub_hello_failed",
 									retryable: true,
 								}),
 						);
 					}
 					const hello = helloExit.value;
+					const failRevoked = (message: string) =>
+						port
+							.close()
+							.pipe(
+								Effect.ignore,
+								Effect.andThen(SubscriptionRef.set(state, "signed-out")),
+								Effect.andThen(
+									Effect.fail(new LinkRefusalError({ reason: "revoked", message, terminal: true })),
+								),
+							);
+					const checkRevoked = (msg: string) =>
+						accountLatch
+							.isRevoked()
+							.pipe(Effect.flatMap((r) => (r ? failRevoked(msg) : Effect.void)));
 					if (hello.accountId !== expectedAccountId) {
-						yield* port.close().pipe(Effect.ignore);
-						yield* SubscriptionRef.set(state, "signed-out");
-						return yield* Effect.fail(
-							new LinkRefusalError({
-								reason: "revoked",
-								message: "Hub HELLO account mismatch",
-								terminal: true,
-							}),
-						);
+						return yield* failRevoked("account_mismatch");
 					}
-					if (yield* accountLatch.isRevoked()) {
-						yield* port.close().pipe(Effect.ignore);
-						yield* SubscriptionRef.set(state, "signed-out");
-						return yield* Effect.fail(
-							new LinkRefusalError({
-								reason: "revoked",
-								message: "Account revoked before Hub authentication",
-								terminal: true,
-							}),
-						);
-					}
+					yield* checkRevoked("Account revoked");
 					const signature = yield* signNonce(hello.nonce);
-					if (yield* accountLatch.isRevoked()) {
-						yield* port.close().pipe(Effect.ignore);
-						yield* SubscriptionRef.set(state, "signed-out");
-						return yield* Effect.fail(
-							new LinkRefusalError({
-								reason: "revoked",
-								message: "Account revoked during Hub signing",
-								terminal: true,
-							}),
-						);
-					}
+					yield* checkRevoked("Account revoked");
 					const auth = yield* port.authenticate(signature);
 					// invariant(BP05-2.1): recheck account revocation after auth completes and before publishing Hub port as live
-					if (yield* accountLatch.isRevoked()) {
-						yield* port.close().pipe(Effect.ignore);
-						yield* SubscriptionRef.set(state, "signed-out");
-						return yield* Effect.fail(
-							new LinkRefusalError({
-								reason: "revoked",
-								message: "Account revoked during Hub authentication",
-								terminal: true,
-							}),
-						);
-					}
+					yield* checkRevoked("Account revoked");
 					yield* Ref.set(portRef, port);
 					yield* Ref.set(featuresRef, new Set(auth.features));
 					yield* SubscriptionRef.set(state, "live");
@@ -1129,7 +1133,7 @@ export function createHubConnection(
 			openRoute: (hostId, noiseOpenFrame) =>
 				Effect.gen(function* () {
 					const routeId = yield* Ref.getAndUpdate(nextRouteIdRef, (n) => n + 1);
-					const authenticatedRef = yield* Ref.make(false);
+					let routeAuthenticated = false;
 					const pendingRef = yield* Ref.make<Uint8Array[]>([]);
 					const refusedRef = yield* Ref.make<HubRouteRefusalCode | null>(null);
 					yield* sendBinarySerialized(noiseOpenFrame);
@@ -1138,7 +1142,7 @@ export function createHubConnection(
 						routeId,
 						hostId,
 						get authenticated() {
-							return false;
+							return routeAuthenticated;
 						},
 						sendData: (bytes) =>
 							Effect.gen(function* () {
@@ -1154,7 +1158,7 @@ export function createHubConnection(
 									);
 								}
 								// invariant(BP05-2.1): queue data frames until authenticated Noise DATA handshake completes, never on mere OPENED
-								if (!(yield* Ref.get(authenticatedRef))) {
+								if (!routeAuthenticated) {
 									yield* Ref.update(pendingRef, (q) => [...q, bytes]);
 									return;
 								}
@@ -1162,15 +1166,14 @@ export function createHubConnection(
 							}),
 						markNoiseAuthenticated: () =>
 							Effect.gen(function* () {
-								yield* Ref.set(authenticatedRef, true);
+								routeAuthenticated = true;
 								const queued = yield* Ref.getAndSet(pendingRef, []);
-								for (const frame of queued) {
-									yield* sendBinarySerialized(frame).pipe(Effect.ignore);
-								}
+								for (const frame of queued) yield* sendBinarySerialized(frame).pipe(Effect.ignore);
 								return queued;
 							}),
 						refuse: (code) =>
 							Effect.gen(function* () {
+								routeAuthenticated = false;
 								yield* Ref.set(refusedRef, code);
 								yield* Ref.set(pendingRef, []);
 							}),
@@ -1203,34 +1206,6 @@ export function createHubConnection(
 		return service;
 	});
 }
-
-export type SspSubFrame =
-	| {
-			readonly kind: "SNAP";
-			readonly sid: number;
-			readonly seq: number;
-			readonly state: unknown;
-			readonly stale?: boolean;
-			readonly cursor?: string;
-	  }
-	| {
-			readonly kind: "UPDATE";
-			readonly sid: number;
-			readonly seq: number;
-			readonly delta: unknown;
-			readonly cursor?: string;
-	  }
-	| {
-			readonly kind: "CONTINUED";
-			readonly sid: number;
-			readonly seq: number;
-	  }
-	| {
-			readonly kind: "END";
-			readonly sid: number;
-			readonly seq: number;
-			readonly reason?: string;
-	  };
 
 export interface SspWireAdapter {
 	readonly id: string;
@@ -1271,61 +1246,6 @@ export interface SspSubscriptionRecord<S = unknown> {
 	readonly unsubscribe: () => Effect.Effect<void>;
 }
 
-interface LosslessChannelMessage<T> {
-	readonly seq: number;
-	readonly bytes: number;
-	readonly payload: T;
-}
-
-interface LosslessChannel<T> {
-	readonly offer: (payload: T, byteSize: number) => Effect.Effect<boolean>;
-	readonly take: () => Effect.Effect<LosslessChannelMessage<T>>;
-	readonly pendingBytes: () => Effect.Effect<number>;
-	readonly overflowed: () => Effect.Effect<boolean>;
-	readonly resetAfterCatchup: () => Effect.Effect<void>;
-}
-
-export function createLosslessChannel<T>(
-	maxBufferedBytes: number = sspFlowLimits.maxBufferedBytes,
-): Effect.Effect<LosslessChannel<T>> {
-	return Effect.gen(function* () {
-		const queue = yield* Queue.unbounded<LosslessChannelMessage<T>>();
-		const bytesRef = yield* Ref.make(0);
-		const seqRef = yield* Ref.make(0);
-		const overflowRef = yield* Ref.make(false);
-
-		return {
-			offer: (payload, byteSize) =>
-				Effect.gen(function* () {
-					const currentBytes = yield* Ref.get(bytesRef);
-					// invariant(ADR-E09): bounded per-peer byte cap with explicit overflow signal for catch-up
-					if (currentBytes + byteSize > maxBufferedBytes) {
-						yield* Ref.set(overflowRef, true);
-						return false;
-					}
-					const seq = yield* Ref.updateAndGet(seqRef, (n) => n + 1);
-					yield* Ref.update(bytesRef, (b) => b + byteSize);
-					yield* Queue.offer(queue, { seq, bytes: byteSize, payload });
-					return true;
-				}),
-			take: () =>
-				Effect.gen(function* () {
-					const item = yield* Queue.take(queue);
-					yield* Ref.update(bytesRef, (b) => Math.max(0, b - item.bytes));
-					return item;
-				}),
-			pendingBytes: () => Ref.get(bytesRef),
-			overflowed: () => Ref.get(overflowRef),
-			resetAfterCatchup: () =>
-				Effect.gen(function* () {
-					yield* Queue.clear(queue);
-					yield* Ref.set(bytesRef, 0);
-					yield* Ref.set(overflowRef, false);
-				}),
-		};
-	});
-}
-
 interface InternalSub {
 	sid: number;
 	readonly topic: string;
@@ -1359,6 +1279,16 @@ export interface SspSessionPoolService {
 	readonly activeAdapterId: () => Effect.Effect<string | null>;
 	readonly negotiatedFeatures: () => Effect.Effect<ReadonlySet<string>>;
 	readonly supportsFreshHead: () => Effect.Effect<boolean>;
+	readonly browserFrameCodec: () => Effect.Effect<
+		typeof BROWSER_FRAME_BYTES_CODEC | "inline-base64"
+	>;
+	readonly decodeLiveViewFrame: typeof decodeLiveViewWireFrame;
+	readonly formatBrowserFrameAck: typeof buildBrowserFrameAckMessage;
+	readonly sendBrowserInput: (
+		tabId: string | number,
+		event: BrowserInputEventPayload,
+		hostId?: string,
+	) => Effect.Effect<unknown, TransportError>;
 	readonly attachInitial: (adapter: SspWireAdapter) => Effect.Effect<void, TransportError>;
 	readonly beginCutover: (candidate: SspWireAdapter) => Effect.Effect<
 		{
@@ -1669,7 +1599,7 @@ export function createSspSessionPool(
 									return yield* Effect.fail(
 										new SspCutoverError({
 											code: "sequence_gap",
-											message: `Staged sequence gap on sid ${frame.sid}: expected ${simLastSeq + 1}, got ${frame.seq}`,
+											message: "sequence_gap",
 											sid: frame.sid,
 										}),
 									);
@@ -1721,7 +1651,7 @@ export function createSspSessionPool(
 						Option.getOrUndefined(Exit.findErrorOption(preparedExit)) ??
 						new SspCutoverError({
 							code: "sink_error",
-							message: "Candidate staged fold failed",
+							message: "sink_error",
 						});
 					yield* abortCutover(stage, err);
 					return yield* Effect.fail(err);
@@ -1759,6 +1689,14 @@ export function createSspSessionPool(
 			negotiatedFeatures: () => Ref.get(featuresRef),
 			supportsFreshHead: () =>
 				Ref.get(featuresRef).pipe(Effect.map((f) => f.has(SSP_FEATURE_CONVERSATION_FRESH_HEAD))),
+			browserFrameCodec: () =>
+				Ref.get(featuresRef).pipe(Effect.map((f) => negotiateBrowserFrameCodec([...f]))),
+			decodeLiveViewFrame: decodeLiveViewWireFrame,
+			formatBrowserFrameAck: buildBrowserFrameAckMessage,
+			sendBrowserInput: (tabId, event, hostId) => {
+				const call = buildBrowserInputCall(tabId, event, hostId);
+				return service.read(call.method, call.params);
+			},
 			attachInitial: (adapter) =>
 				Effect.gen(function* () {
 					const offered = clientFeaturesForCarrier(adapter.carrier);
@@ -1797,7 +1735,7 @@ export function createSspSessionPool(
 						if (Exit.isFailure(subExit)) {
 							const err = new SspCutoverError({
 								code: "candidate_failed",
-								message: "Candidate failed to reissue subscription",
+								message: "candidate_failed",
 								sid: sub.sid,
 							});
 							yield* abortCutover(stage, err);
@@ -1815,7 +1753,7 @@ export function createSspSessionPool(
 								if (frame.kind === "UPDATE" && !stage.readySids.has(frame.sid)) {
 									const err = new SspCutoverError({
 										code: "update_before_resume",
-										message: `Received UPDATE on sid ${frame.sid} before SNAP/END/CONTINUED`,
+										message: "update_before_resume",
 										sid: frame.sid,
 									});
 									yield* abortCutover(stage, err);
@@ -1861,15 +1799,7 @@ export function createSspSessionPool(
 			}) =>
 				Effect.gen(function* () {
 					const active = yield* Ref.get(activeRef);
-					if (!active) {
-						return yield* Effect.fail(
-							new TransportError({
-								code: "no_active_session",
-								message: "No active SSP session attached",
-								retryable: true,
-							}),
-						);
-					}
+					if (!active) return yield* Effect.fail(NO_SESSION_ERR());
 					const features = yield* Ref.get(featuresRef);
 					const sid = yield* Ref.getAndUpdate(nextSidRef, (n) => n + 1);
 					const foldRef = yield* SynchronizedRef.make<S>(options.initial);
@@ -1965,15 +1895,7 @@ export function createSspSessionPool(
 						return yield* Effect.fail(abortErrorFor(options.signal));
 					}
 					const initialActive = yield* Ref.get(activeRef);
-					if (!initialActive) {
-						return yield* Effect.fail(
-							new TransportError({
-								code: "no_active_session",
-								message: "No active SSP session attached",
-								retryable: true,
-							}),
-						);
-					}
+					if (!initialActive) return yield* Effect.fail(NO_SESSION_ERR());
 					const dedup = options?.deduplicate ?? true;
 					const key = `${initialActive.id}:${method}:${canonicalJson(params ?? null)}`;
 					if (!dedup) {
@@ -1992,15 +1914,7 @@ export function createSspSessionPool(
 									return yield* Effect.fail(abortErrorFor(options.signal));
 								}
 								const liveActive = yield* Ref.get(activeRef);
-								if (!liveActive) {
-									return yield* Effect.fail(
-										new TransportError({
-											code: "no_active_session",
-											message: "No active SSP session attached",
-											retryable: true,
-										}),
-									);
-								}
+								if (!liveActive) return yield* Effect.fail(NO_SESSION_ERR());
 								return yield* liveActive.call(method, params, {
 									mutation: false,
 									signal: controller.signal,
@@ -2016,13 +1930,7 @@ export function createSspSessionPool(
 						);
 						if (Option.isNone(res)) {
 							controller.abort(new Error("read deadline"));
-							return yield* Effect.fail(
-								new TransportError({
-									code: "read_timeout",
-									message: `Read ${method} timed out`,
-									retryable: true,
-								}),
-							);
+							return yield* Effect.fail(READ_TIMEOUT_ERR(method));
 						}
 						return res.value as T;
 					}
@@ -2065,13 +1973,7 @@ export function createSspSessionPool(
 							const liveActive = yield* Ref.get(activeRef);
 							if (!liveActive) {
 								callLimiter.release();
-								wireEffect = Effect.fail(
-									new TransportError({
-										code: "no_active_session",
-										message: "No active SSP session attached",
-										retryable: true,
-									}),
-								);
+								wireEffect = Effect.fail(NO_SESSION_ERR());
 							} else {
 								wireEffect = Effect.ensuring(
 									liveActive.call(method, params, {
@@ -2094,15 +1996,7 @@ export function createSspSessionPool(
 										);
 									}
 									const liveActive = yield* Ref.get(activeRef);
-									if (!liveActive) {
-										return yield* Effect.fail(
-											new TransportError({
-												code: "no_active_session",
-												message: "No active SSP session attached",
-												retryable: true,
-											}),
-										);
-									}
+									if (!liveActive) return yield* Effect.fail(NO_SESSION_ERR());
 									return yield* liveActive.call(method, params, {
 										mutation: false,
 										signal: entry.controller.signal,
@@ -2116,14 +2010,7 @@ export function createSspSessionPool(
 								Effect.flatMap((opt) =>
 									Option.isSome(opt)
 										? Deferred.succeed(entry.promise, opt.value)
-										: Deferred.fail(
-												entry.promise,
-												new TransportError({
-													code: "read_timeout",
-													message: `Read ${method} timed out`,
-													retryable: true,
-												}),
-											),
+										: Deferred.fail(entry.promise, READ_TIMEOUT_ERR(method)),
 								),
 								Effect.catch((err) => Deferred.fail(entry.promise, err)),
 								Effect.ensuring(
@@ -2164,15 +2051,7 @@ export function createSspSessionPool(
 						callLimiter.withSlot(
 							Effect.gen(function* () {
 								const liveActive = yield* Ref.get(activeRef);
-								if (!liveActive) {
-									return yield* Effect.fail(
-										new TransportError({
-											code: "no_active_session",
-											message: "No active SSP session attached",
-											retryable: true,
-										}),
-									);
-								}
+								if (!liveActive) return yield* Effect.fail(NO_SESSION_ERR());
 								return yield* liveActive.call(method, params, { requestId, mutation: true });
 							}),
 						),

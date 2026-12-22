@@ -132,11 +132,13 @@ export function form<Msg>(
 	submit: string,
 	fields: readonly Node<Msg>[],
 	value: unknown = "",
+	selectedValue?: string,
 ) {
 	return h.form
 		.attrs({
 			"data-screen-form": name,
 			"data-screen-value": typeof value === "string" ? value : JSON.stringify(value),
+			...(selectedValue === undefined ? {} : { "data-selected-value": selectedValue }),
 			"aria-label": submit,
 		})
 		.children(
@@ -210,4 +212,10 @@ export const positive = (raw: string, label: string) => {
 	const n = Number(raw);
 	if (!Number.isFinite(n) || n <= 0) throw new Error(`${label} must be a positive number.`);
 	return n;
+};
+export const syncSelectedFormValue = (target: EventTarget | null): void => {
+	const el = target as HTMLSelectElement | null;
+	if (el?.tagName !== "SELECT") return;
+	const screenForm = el.closest?.<HTMLFormElement>("[data-screen-form]");
+	if (screenForm?.hasAttribute("data-selected-value")) screenForm.dataset.selectedValue = el.value;
 };

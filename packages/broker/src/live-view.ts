@@ -1,9 +1,10 @@
 import { Buffer } from "node:buffer";
 import { hexEncode, sha256 } from "@hudson/protocol/crypto";
-import { SSP_FEATURE_BROWSER_FRAME_BYTES } from "@hudson/protocol/ssp";
+import { negotiateBrowserFrameCodec, SSP_FEATURE_BROWSER_FRAME_BYTES } from "@hudson/protocol/ssp";
 import * as Effect from "effect/Effect";
 import * as Ref from "effect/Ref";
 import type * as Scope from "effect/Scope";
+import type { BrokerFault } from "./errors.ts";
 
 export const BROWSER_FRAME_FEATURE = SSP_FEATURE_BROWSER_FRAME_BYTES;
 const MAX_LIVE_VIEW_FRAME_BYTES = 4 * 1024 * 1024;
@@ -21,6 +22,9 @@ export interface LiveViewFrameHeader {
 	readonly url?: string;
 	readonly title?: string;
 	readonly controlState?: "agent" | "owner" | "handoff";
+	readonly streamSource?: "browser" | "simulator";
+	readonly generation?: number;
+	readonly foldAngle?: number;
 }
 
 interface LiveViewControlEvent {
@@ -89,7 +93,17 @@ export function encodeBrowserFrameBytesV1(
 	if (jpegBytes.byteLength > MAX_LIVE_VIEW_FRAME_BYTES) {
 		throw new RangeError(`Live view JPEG frame exceeds ${MAX_LIVE_VIEW_FRAME_BYTES} bytes`);
 	}
-	const headerJson = textEncoder.encode(JSON.stringify(header));
+	const {
+		streamSource: _streamSource,
+		generation: _generation,
+		foldAngle: _foldAngle,
+		...baseHeader
+	} = header;
+	const wireHeader = {
+		...baseHeader,
+		byteLength: jpegBytes.byteLength,
+	};
+	const headerJson = textEncoder.encode(JSON.stringify(wireHeader));
 	const total = 4 + headerJson.byteLength + jpegBytes.byteLength;
 	const out = new Uint8Array(new ArrayBuffer(total));
 	const view = new DataView(out.buffer);
@@ -108,20 +122,73 @@ export function decodeBrowserFrameBytesV1(frame: Uint8Array): {
 	}
 	const view = new DataView(frame.buffer, frame.byteOffset, frame.byteLength);
 	const headerLen = view.getUint32(0, false);
-	if (headerLen === 0 || 4 + headerLen > frame.byteLength) {
+	const bodyOffset = 4 + headerLen;
+	if (headerLen === 0 || bodyOffset > frame.byteLength) {
 		throw new RangeError("Invalid browser-frame-bytes.v1 header length");
 	}
-	const header = JSON.parse(
-		textDecoder.decode(frame.subarray(4, 4 + headerLen)),
-	) as LiveViewFrameHeader;
-	const bodySlice = frame.subarray(4 + headerLen);
-	if (bodySlice.byteLength !== header.byteLength) {
+	const bodyLen = frame.byteLength - bodyOffset;
+	const raw = JSON.parse(textDecoder.decode(frame.subarray(4, bodyOffset))) as Record<
+		string,
+		unknown
+	>;
+	if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+		throw new RangeError("Invalid browser-frame-bytes.v1 header object");
+	}
+	const rawTab = raw.tabId ?? raw.tab;
+	const tabId =
+		typeof rawTab === "string"
+			? rawTab
+			: typeof rawTab === "number" && Number.isSafeInteger(rawTab)
+				? String(rawTab)
+				: "";
+	const seq = raw.seq ?? raw.frameSeq;
+	const timestampMs = raw.timestampMs ?? raw.capturedAtMs;
+	const width = raw.width;
+	const height = raw.height;
+	const mime = raw.mimeType ?? raw.mime ?? "image/jpeg";
+	if (
+		tabId.length === 0 ||
+		typeof seq !== "number" ||
+		!Number.isSafeInteger(seq) ||
+		seq < 0 ||
+		typeof timestampMs !== "number" ||
+		!Number.isSafeInteger(timestampMs) ||
+		timestampMs < 0 ||
+		typeof width !== "number" ||
+		!Number.isSafeInteger(width) ||
+		width <= 0 ||
+		typeof height !== "number" ||
+		!Number.isSafeInteger(height) ||
+		height <= 0 ||
+		mime !== "image/jpeg"
+	) {
+		throw new RangeError("Invalid browser-frame-bytes.v1 header fields");
+	}
+	const declaredByteLength = typeof raw.byteLength === "number" ? raw.byteLength : undefined;
+	if (declaredByteLength !== undefined && declaredByteLength !== bodyLen) {
 		throw new RangeError(
-			`browser-frame-bytes.v1 body length mismatch: declared ${header.byteLength}, actual ${bodySlice.byteLength}`,
+			`browser-frame-bytes.v1 body length mismatch: declared ${declaredByteLength}, actual ${bodyLen}`,
 		);
 	}
-	const jpegBytes = new Uint8Array(new ArrayBuffer(bodySlice.byteLength));
-	jpegBytes.set(bodySlice);
+	const jpegBytes =
+		frame.buffer instanceof ArrayBuffer
+			? new Uint8Array(frame.buffer, frame.byteOffset + bodyOffset, bodyLen)
+			: new Uint8Array(frame.subarray(bodyOffset));
+	const controlState = raw.controlState;
+	const header: LiveViewFrameHeader = {
+		seq,
+		tabId,
+		width,
+		height,
+		timestampMs,
+		mimeType: "image/jpeg",
+		byteLength: bodyLen,
+		...(typeof raw.url === "string" ? { url: raw.url } : {}),
+		...(typeof raw.title === "string" ? { title: raw.title } : {}),
+		...(controlState === "agent" || controlState === "handoff" || controlState === "owner"
+			? { controlState }
+			: {}),
+	};
 	return { header, jpegBytes };
 }
 
@@ -171,6 +238,43 @@ interface LiveViewStats {
 	readonly captureStops: number;
 }
 
+type LiveViewInputEvent =
+	| { readonly type: "takeover" }
+	| { readonly type: "handback" }
+	| {
+			readonly type: "mouse";
+			readonly action: "move" | "down" | "up";
+			readonly x: number;
+			readonly y: number;
+			readonly button?: "left" | "right" | "middle";
+			readonly clickCount?: number;
+			readonly modifiers?: Readonly<Record<string, boolean>>;
+	  }
+	| {
+			readonly type: "wheel";
+			readonly x: number;
+			readonly y: number;
+			readonly deltaX?: number;
+			readonly deltaY?: number;
+			readonly modifiers?: Readonly<Record<string, boolean>>;
+	  }
+	| {
+			readonly type: "key";
+			readonly action?: "press" | "down" | "up";
+			readonly down?: boolean;
+			readonly key: string;
+			readonly code?: string;
+			readonly text?: string;
+			readonly modifiers?: Readonly<Record<string, boolean>>;
+			readonly mac?: boolean;
+	  }
+	| { readonly type: "text"; readonly text: string }
+	| {
+			readonly type: "navigate";
+			readonly action?: "goto" | "back" | "forward" | "reload";
+			readonly url?: string;
+	  };
+
 export interface LiveViewHub {
 	readonly attachViewer: (options: {
 		readonly viewerId: string;
@@ -189,6 +293,10 @@ export interface LiveViewHub {
 		jpegBytes: Uint8Array<ArrayBuffer>,
 	) => Effect.Effect<{ readonly delivered: number; readonly coalesced: number }>;
 	readonly publishControl: (event: LiveViewControlEvent) => Effect.Effect<number>;
+	readonly sendInput?: (
+		tabId: string,
+		event: LiveViewInputEvent,
+	) => Effect.Effect<void, BrokerFault>;
 	readonly stats: () => Effect.Effect<LiveViewStats>;
 	readonly isCapturing: (tabId: string) => Effect.Effect<boolean>;
 }
@@ -196,6 +304,7 @@ export interface LiveViewHub {
 export function makeLiveViewHub(hooks?: {
 	readonly onStartCapture?: (tabId: string) => void;
 	readonly onStopCapture?: (tabId: string) => void;
+	readonly onInput?: (tabId: string, event: LiveViewInputEvent) => Effect.Effect<void, BrokerFault>;
 }): Effect.Effect<LiveViewHub> {
 	return Effect.gen(function* () {
 		const viewersByTabRef = yield* Ref.make(new Map<string, Map<string, ViewerSlotState>>());
@@ -282,7 +391,8 @@ export function makeLiveViewHub(hooks?: {
 
 		const attachViewer: LiveViewHub["attachViewer"] = (opts) =>
 			Effect.gen(function* () {
-				const supportsBinary = opts.peerFeatures.includes(BROWSER_FRAME_FEATURE);
+				const supportsBinary =
+					negotiateBrowserFrameCodec(opts.peerFeatures) === BROWSER_FRAME_FEATURE;
 				const slot: ViewerSlotState = {
 					viewerId: opts.viewerId,
 					tabId: opts.tabId,
@@ -415,6 +525,7 @@ export function makeLiveViewHub(hooks?: {
 			attachViewerScoped,
 			publishFrame,
 			publishControl,
+			...(hooks?.onInput ? { sendInput: hooks.onInput } : {}),
 			stats,
 			isCapturing,
 		} satisfies LiveViewHub;

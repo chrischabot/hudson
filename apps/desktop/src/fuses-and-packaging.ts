@@ -656,3 +656,56 @@ export function applySignedUpdateWithRollback(
 		};
 	});
 }
+
+const DESKTOP_INSTALLER_FORMATS: Readonly<Record<ReleaseTarget, readonly string[]>> = {
+	"darwin-arm64": ["dmg", "pkg", "zip"],
+	"darwin-x64": ["dmg", "pkg", "zip"],
+	"linux-arm64": ["deb", "rpm", "AppImage", "systemd"],
+	"linux-x64": ["deb", "rpm", "AppImage", "systemd"],
+	"windows-x64": ["msi", "nsis"],
+};
+
+export interface DesktopInstallerPlan {
+	readonly target: ReleaseTarget;
+	readonly version: string;
+	readonly channel: StandardReleaseChannel;
+	readonly bundleId: string;
+	readonly formats: readonly string[];
+	readonly fuseAudit: DesktopV1FuseAuditResult;
+	readonly signingMode: "apple-developer-id" | "authenticode" | "gpg-package";
+	readonly requiresNotarization: boolean;
+	readonly localHostBundled: boolean;
+	readonly artifacts: readonly string[];
+}
+
+export function createDesktopInstallerPlan(options: {
+	readonly target: ReleaseTarget;
+	readonly version: string;
+	readonly channel?: StandardReleaseChannel;
+	readonly bundleId?: string;
+}): DesktopInstallerPlan {
+	const channel = options.channel ?? "stable";
+	const bundleId = options.bundleId ?? "app.hudson.desktop";
+	const formats = DESKTOP_INSTALLER_FORMATS[options.target];
+	const targetSpec = DESKTOP_PACKAGING_TARGET_MATRIX[options.target];
+	const fuseAudit = auditElectronV1Fuses(DESKTOP_V1_FUSES, DESKTOP_V1_FUSE_VERSION);
+	const isMac = options.target.startsWith("darwin-");
+	const isWin = options.target.startsWith("windows-");
+	const artifacts = formats.map((fmt) => {
+		if (fmt === "systemd") return `hudson-${options.version}-${options.target}-systemd.tar.gz`;
+		if (fmt === "nsis") return `Hudson-Setup-${options.version}-${options.target}.exe`;
+		return `Hudson-${options.version}-${options.target}.${fmt}`;
+	});
+	return {
+		target: options.target,
+		version: options.version,
+		channel,
+		bundleId,
+		formats,
+		fuseAudit,
+		signingMode: isMac ? "apple-developer-id" : isWin ? "authenticode" : "gpg-package",
+		requiresNotarization: isMac,
+		localHostBundled: targetSpec.localHostBundled,
+		artifacts,
+	};
+}

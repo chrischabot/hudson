@@ -142,7 +142,7 @@ test("MC34 private notes become one change request, and the new version comes ba
 		expect(briefs[0]).toContain(text);
 		expect(briefs[0]).toContain(label);
 	}
-	expect(briefs[0]).toContain("They approve nothing else");
+	expect(briefs[0]).toContain("approves nothing else, including a release");
 
 	const stale = (await host.call("review.get", subject)) as {
 		held: string | null;

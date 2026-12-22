@@ -69,6 +69,7 @@ const HudsonRoute = Route.union({
 		},
 	}),
 	Today: Route.make("/today"),
+	Prs: Route.make("/prs"),
 	Archive: Route.make("/archive"),
 	Chats: Route.make("/chats"),
 	Hosts: Route.make("/hosts"),
@@ -93,6 +94,7 @@ const HudsonRoute = Route.union({
 	SettingsModels: Route.make("/settings/models"),
 	SettingsNotifications: Route.make("/settings/notifications"),
 	SettingsPayments: Route.make("/settings/payments"),
+	SettingsPrivacy: Route.make("/settings/privacy"),
 	SettingsPreauthorisations: Route.make("/settings/preauthorisations", {
 		search: {
 			thread: OptionalString,
@@ -128,6 +130,7 @@ export const SETTINGS_CHILD_ROUTES = [
 	"notifications",
 	"payments",
 	"preauthorisations",
+	"privacy",
 	"projects",
 	"storage",
 	"tools",

@@ -1,6 +1,11 @@
 import { connect } from "node:net";
 import { delimiter, resolve } from "node:path";
 import { processExitCodes } from "@hudson/protocol/exit-codes";
+import {
+	formatStderrWithheldNotice,
+	inspectStderrWithholding,
+	scrubEnvSecrets,
+} from "@hudson/runner/stderr-withhold";
 import { createRedactor } from "@hudson/telemetry/redact";
 import { readStdinBytes, type VerbHandlers, writeErrLine } from "./support.ts";
 
@@ -44,7 +49,11 @@ const exchange = (
 const credentialFor = async (env: NodeJS.ProcessEnv, host: string, path = "") => {
 	const socketPath = env.HUDSON_HELPER_SOCKET;
 	if (!socketPath) return undefined;
-	const reply = await exchange(socketPath, { op: "git.credential", host, path });
+	const token = env.HUDSON_HELPER_TOKEN;
+	const reply = await exchange(
+		socketPath,
+		token ? { op: "git.credential", token, host, path } : { op: "git.credential", host, path },
+	);
 	return typeof reply?.username === "string" &&
 		typeof reply.password === "string" &&
 		SAFE_VALUE.test(reply.username) &&
@@ -115,12 +124,21 @@ export const shimsVerbs = {
 		return processExitCodes.clean;
 	},
 	"git-output": async ({ io }) => {
+		const withholding = inspectStderrWithholding({
+			cwd: io.cwd,
+			env: io.env,
+			command: "git",
+		});
+		if (withholding.withhold) {
+			io.stdout(formatStderrWithheldNotice(withholding.reasons));
+			return processExitCodes.clean;
+		}
 		const rawBytes = await readStdinBytes(io.stdin);
 		const redactor = createRedactor();
 		const inputText = new TextDecoder().decode(rawBytes);
-		const redacted = redactor.thread(inputText);
-		if (redacted.length > 0) {
-			io.stdout(redacted);
+		const scrubbed = scrubEnvSecrets(redactor.diagnostic(inputText), io.env);
+		if (scrubbed.length > 0) {
+			io.stdout(scrubbed);
 		}
 		return processExitCodes.clean;
 	},
@@ -146,13 +164,30 @@ export const shimsVerbs = {
 		if (credential && host === "github.com") env.GH_TOKEN = credential.password;
 		else if (credential && host)
 			Object.assign(env, { GH_HOST: host, GH_ENTERPRISE_TOKEN: credential.password });
+		const withholding = inspectStderrWithholding({
+			cwd: io.cwd,
+			env,
+			command: "gh",
+			argv: [gh, ...args],
+		});
 		const child = Bun.spawn([gh, ...args], {
 			cwd: io.cwd,
 			env,
 			stdin: "inherit",
 			stdout: "inherit",
-			stderr: "inherit",
+			stderr: "pipe",
 		});
+		if (withholding.withhold) {
+			await child.stderr.cancel().catch(() => undefined);
+			io.stderr(formatStderrWithheldNotice(withholding.reasons));
+		} else {
+			const stderrText = await new Response(child.stderr).text();
+			const redactor = createRedactor();
+			const cleaned = scrubEnvSecrets(redactor.diagnostic(stderrText), env);
+			if (cleaned.length > 0) {
+				io.stderr(cleaned);
+			}
+		}
 		const code = await child.exited;
 		return Number.isInteger(code) ? code : processExitCodes.failed;
 	},

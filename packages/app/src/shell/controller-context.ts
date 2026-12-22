@@ -28,6 +28,7 @@ import type {
 	PanelDockStoreService,
 	ShellLayoutPolicyService,
 	ShellLayoutSnapshot,
+	SplitThreadState,
 } from "@hudson/ui-logic";
 import type * as Context from "effect/Context";
 import type * as Effect from "effect/Effect";
@@ -36,17 +37,22 @@ import type * as Redacted from "effect/Redacted";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import type * as Scope from "effect/Scope";
 import type { RoomExtrasRenderer } from "../frontstage-view.ts";
+import type { DecisionDockState } from "../inbox/decision-dock.ts";
 import type {
 	ClientBootGateService,
 	HudsonAppServiceMap,
 	LiveThreadProjection,
 	RowRenderInstrumentation,
 } from "../runtime.ts";
+import type { DeliverableChip } from "../workspace-views/directory.ts";
 import type { AppWorkspaceData, HostScreensView } from "../workspace-views.ts";
+import type { InspectorRailTab } from "./inspector-rail.ts";
+import type { PlacementUndoItem } from "./rail.ts";
 import type {
 	CreateHudsonAppControllerOptions,
 	HudsonAppController,
 	ShellConnectedViewerDescriptor,
+	TabSearchState,
 } from "./types.ts";
 
 interface PendingPopstateTarget {
@@ -87,6 +93,13 @@ export interface ShellControllerState {
 	reconcilingPopstate: boolean;
 	initialBrowserHistorySynced: boolean;
 	stagedToolSecret: Redacted.Redacted<string> | undefined;
+	inspectorTab: InspectorRailTab;
+	splitThread: SplitThreadState;
+	tabSearch: TabSearchState;
+	placementUndo: readonly PlacementUndoItem[];
+	placementUndoExpanded: boolean;
+	deliverablesByThread: ReadonlyMap<string, readonly DeliverableChip[]>;
+	decisionDock: DecisionDockState;
 }
 
 export interface ShellControllerRuntime {

@@ -2,9 +2,16 @@ import { constants } from "node:fs";
 import { type FileHandle, open, realpath, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { sha256Hex } from "@hudson/protocol/canonical";
+import { isTrustedPathPermissionsSync } from "@hudson/store/fs";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
+import { escapeXmlAttr } from "./catalogues.ts";
 import { CONTEXT_ROLE_MAP, escapeReservedTags } from "./prompts.ts";
+import {
+	canonicalTempDirectorySet,
+	isTrustedInstructionDirSync,
+	isTrustedInstructionFileSync,
+} from "./skills-trust.ts";
 import {
 	CONTEXT_ROLE_ORDER,
 	ContextError,
@@ -63,12 +70,11 @@ export function renderEnvironment(info: EnvironmentInfo, at: number, timezone: s
 	].join("\n");
 }
 
-export function renderEnvironmentNow(
+export const renderEnvironmentNow = (
 	info: EnvironmentInfo,
 	timezone: string,
-): Effect.Effect<string> {
-	return Effect.map(Clock.currentTimeMillis, (now) => renderEnvironment(info, now, timezone));
-}
+): Effect.Effect<string> =>
+	Effect.map(Clock.currentTimeMillis, (now) => renderEnvironment(info, now, timezone));
 
 export interface WorkspaceServiceInfo {
 	readonly name: string;
@@ -90,26 +96,19 @@ export interface WorkspaceStatusInfo {
 }
 
 export function renderWorkspace(info: WorkspaceStatusInfo): string {
+	const services = info.services
+		.map((service) => `${JSON.stringify(service.name)} running at ${service.address}`)
+		.join(", ");
 	return [
 		`Repository: ${info.repository}${info.worktreeOf ? ` (worktree of ${info.worktreeOf})` : ""}`,
 		`Branch: ${info.branch}, based on ${info.base} at ${info.revision} (${info.ahead} commits ahead, ${info.behind} behind); ${info.changed ? `${info.changed} files changed, uncommitted` : "clean"}`,
 		`Publishing: ${info.publishing}`,
 		...(info.changeRequest ? [`Change request: ${info.changeRequest}`] : []),
-		...(info.services.length > 0
-			? [
-					`Services: ${info.services.map((service) => `${JSON.stringify(service.name)} running at ${service.address}`).join(", ")}`,
-				]
-			: []),
+		...(services ? [`Services: ${services}`] : []),
 	].join("\n");
 }
 
-export function escapeXmlAttr(text: string): string {
-	return text
-		.replaceAll("&", "&amp;")
-		.replaceAll("<", "&lt;")
-		.replaceAll(">", "&gt;")
-		.replaceAll('"', "&quot;");
-}
+export { escapeXmlAttr };
 
 export type FragmentPlacement = "run_boundary" | "before_next_request";
 
@@ -491,19 +490,14 @@ export interface RepositoryInstructionsResult {
 const VIRTUAL_PATH_PREFIX_RE = /^(?:blob:|cmd:)/u;
 const HTML_COMMENT_RE = /<!--[\s\S]*?(?:-->|$)/gu;
 
-function isErrno(error: unknown, code: string): boolean {
-	return error instanceof Error && "code" in error && error.code === code;
-}
-
-function isMissingErrno(error: unknown): boolean {
-	return isErrno(error, "ENOENT") || isErrno(error, "ENOTDIR");
-}
-
-function isBeneath(parent: string, child: string): boolean {
+const isErrno = (error: unknown, code: string): boolean =>
+	error instanceof Error && "code" in error && error.code === code;
+const isMissingErrno = (error: unknown): boolean =>
+	isErrno(error, "ENOENT") || isErrno(error, "ENOTDIR");
+const isBeneath = (parent: string, child: string): boolean => {
 	const rel = relative(parent, child);
 	return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
-}
-
+};
 function directoryAncestry(root: string, leaf: string): readonly string[] {
 	const dirs = [root];
 	let current = root;
@@ -541,8 +535,10 @@ async function findRepositoryRootAsync(
 	access: RepositoryInstructionAccess | undefined,
 	signal: AbortSignal | undefined,
 ): Promise<string> {
+	const tempDirs = canonicalTempDirectorySet();
 	for (let dir = work; ; dir = dirname(dir)) {
 		signal?.throwIfAborted();
+		if (tempDirs.has(dir) || !isTrustedPathPermissionsSync(dir)) return work;
 		const gitPath = join(dir, ".git");
 		if (access && !access.allows(gitPath)) return work;
 		try {
@@ -586,7 +582,11 @@ async function readInstructionFileInDir(
 			message: `Failed to canonicalize directory ${directory}: ${error instanceof Error ? error.message : String(error)}`,
 		});
 	}
-	if (!isBeneath(root, canonicalDir) || (access && !access.allows(canonicalDir))) {
+	if (
+		!isBeneath(root, canonicalDir) ||
+		!isTrustedInstructionDirSync(canonicalDir) ||
+		(access && !access.allows(canonicalDir))
+	) {
 		return undefined;
 	}
 
@@ -618,7 +618,7 @@ async function readInstructionFileInDir(
 
 		try {
 			const info = await handle.stat();
-			if (!info.isFile()) continue;
+			if (!info.isFile() || !isTrustedInstructionFileSync(candidate)) continue;
 			const targetLength = Math.min(REPO_INSTRUCTION_FILE_MAX_BYTES, info.size);
 			const buffer = new Uint8Array(targetLength);
 			let bytesRead = 0;

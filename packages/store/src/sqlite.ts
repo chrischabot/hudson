@@ -1,13 +1,9 @@
-import {
-	Database,
-	type SQLQueryBindings,
-	type Statement,
-	constants as sqliteConstants,
-} from "bun:sqlite";
-import { chmodSync, closeSync, constants, lstatSync } from "node:fs";
+import { Database, constants as sqliteConstants } from "bun:sqlite";
+import { closeSync, constants, lstatSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { SqlError, type SqlExecutor, type SqlTransaction, type SqlValue } from "@hudson/shared/sql";
+import type { SqlError, SqlExecutor, SqlTransaction, SqlValue } from "@hudson/shared/sql";
 import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -25,54 +21,30 @@ import {
 } from "./errors.ts";
 import { assertPrivateDirectorySync, openPrivateFileSync, readFileIdentitySync } from "./fs.ts";
 import { acquireServiceLeaseSync, type SyncFileLockHandle } from "./lock.ts";
-import { THREAD_APPLICATION_ID } from "./schema-v1.ts";
+import type {
+	CheckpointResult,
+	DatabaseProfile,
+	DurabilityProfile,
+	SqliteLockHistograms,
+} from "./wal-checkpointer.ts";
+import * as wc from "./wal-checkpointer.ts";
 
-export type DurabilityProfile = "safe" | "fast" | "strict" | "rollback";
-export type DatabaseProfile = "service" | DurabilityProfile;
+export type { CheckpointResult, DatabaseProfile, DurabilityProfile, SqliteLockHistograms };
+export const { applyAndVerifyPragmas } = wc;
 
-const SQLITE_BUSY_TIMEOUT_MS = 5_000;
 const SQLITE_BUSY_RETRY_DELAYS_MS: readonly number[] = [100, 200];
 const SQLITE_PRAGMA_BUSY_RETRY_DELAYS_MS: readonly number[] = [15, 25, 40, 60, 80, 120, 160, 200];
-const SQLITE_WAL_AUTOCHECKPOINT_PAGES = 1_000;
-const SQLITE_JOURNAL_SIZE_LIMIT_BYTES = 16_777_216;
-const STATEMENT_CACHE_MAX_SIZE = 256;
 
-const openPaths = new Set<string>();
-const openInodes = new Set<string>();
+const openWriterPaths = new Set<string>();
+const openWriterInodes = new Set<string>();
 
-class StatementCache {
-	private readonly statements = new Map<string, Statement<object, SQLQueryBindings[]>>();
+export const StoreLockHeld = Context.Reference<boolean>("@hudson/store/Sqlite/StoreLockHeld", {
+	defaultValue: () => false,
+});
 
-	constructor(private readonly db: Database) {}
-
-	prepare(sql: string): Statement<object, SQLQueryBindings[]> {
-		const cached = this.statements.get(sql);
-		if (cached) {
-			this.statements.delete(sql);
-			this.statements.set(sql, cached);
-			return cached;
-		}
-		const prepared = this.db.prepare<object, SQLQueryBindings[]>(sql);
-		this.statements.set(sql, prepared);
-		if (this.statements.size > STATEMENT_CACHE_MAX_SIZE) {
-			const [oldestSql, oldest] = this.statements.entries().next().value ?? [];
-			oldest?.finalize();
-			if (oldestSql !== undefined) this.statements.delete(oldestSql);
-		}
-		return prepared;
-	}
-
-	finalizeAll(): void {
-		for (const stmt of this.statements.values()) stmt.finalize();
-		this.statements.clear();
-	}
-}
-
-export interface CheckpointResult {
-	readonly busy: number;
-	readonly log: number;
-	readonly checkpointed: number;
-}
+const HeldReaders = Context.Reference<ReadonlySet<symbol>>("@hudson/store/Sqlite/HeldReaders", {
+	defaultValue: () => new Set<symbol>(),
+});
 
 interface SqliteMetrics {
 	readonly commits: number;
@@ -100,18 +72,21 @@ interface OpenSqliteOptions {
 	readonly checkFence?: FenceCheckFn;
 }
 
+type WriteSyncFn = <A>(
+	fn: (tx: SqliteSyncTx) => A,
+	options?: { readonly checkFence?: FenceCheckFn; readonly skipDefaultFence?: boolean },
+) => Effect.Effect<
+	A,
+	StoreError | BusyBeforeBeginError | FenceSupersededError | CommitOutcomeUnknownError
+>;
+
 export interface SqliteConnection {
 	readonly path: string;
 	readonly profile: DatabaseProfile;
 	readonly rawDatabase: Database;
 	readonly readQueryOnly: <A>(fn: (tx: SqliteReadSyncTx) => A) => Effect.Effect<A, StoreError>;
-	readonly writeImmediate: <A>(
-		fn: (tx: SqliteSyncTx) => A,
-		options?: { readonly checkFence?: FenceCheckFn; readonly skipDefaultFence?: boolean },
-	) => Effect.Effect<
-		A,
-		StoreError | BusyBeforeBeginError | FenceSupersededError | CommitOutcomeUnknownError
-	>;
+	readonly writeImmediate: WriteSyncFn;
+	readonly withDurableCommit: WriteSyncFn;
 	readonly checkpoint: (
 		mode: "PASSIVE" | "TRUNCATE",
 		options?: { readonly restartLog?: boolean; readonly checkFence?: FenceCheckFn },
@@ -126,270 +101,75 @@ export interface SqliteConnection {
 	readonly close: Effect.Effect<void, StoreError>;
 	readonly discard: Effect.Effect<void>;
 	readonly isClosed: () => boolean;
+	readonly abortActiveOperations: () => void;
+	readonly lockHistograms: () => SqliteLockHistograms;
 	readonly metrics: () => SqliteMetrics;
 	readonly _internalRunEffectTx: <A, E, R>(
-		mode: "read" | "write",
+		mode: "read" | "write" | "write_durable",
 		run: (tx: SqlTransaction) => Effect.Effect<A, E, R>,
 	) => Effect.Effect<A, E | SqlError, R>;
 }
 
-function isSqliteBusyError(error: unknown): boolean {
-	if (!(error instanceof Error)) return false;
-	if ("code" in error && typeof error.code === "string") {
-		if (error.code === "SQLITE_BUSY" || error.code.startsWith("SQLITE_BUSY_")) return true;
-	}
-	return /database is locked|SQLITE_BUSY/iu.test(error.message);
-}
-
-function isErrnoCode(error: unknown, code: string): boolean {
-	return (
-		typeof error === "object" &&
-		error !== null &&
-		"code" in error &&
-		(error as { code?: unknown }).code === code
-	);
-}
-
-function isRetryablePragmaBusyError(error: unknown): boolean {
-	if (isSqliteBusyError(error)) return true;
-	if (error instanceof PragmaMismatchError) {
-		if (isSqliteBusyError(error.cause)) return true;
-		if (error.name === "journal_mode" && error.expected === "wal" && error.actual === "delete") {
-			return true;
-		}
-	}
-	return false;
-}
-
-function verifyPragma(
-	db: Database,
-	name: string,
-	expected: string | number,
-	set?: string | number,
-): void {
-	let actual: unknown;
-	try {
-		if (set !== undefined) db.exec(`PRAGMA ${name} = ${set}`);
-		actual = db.query(`PRAGMA ${name}`).values()[0]?.[0];
-	} catch (error) {
-		throw new PragmaMismatchError({ name, expected, actual, cause: error });
-	}
-	if (actual !== expected) throw new PragmaMismatchError({ name, expected, actual });
-}
-
-function setAndVerifyPragma(
-	db: Database,
-	name: string,
-	sqlValue: string | number,
-	expected: string | number = sqlValue,
-): void {
-	verifyPragma(db, name, expected, sqlValue);
-}
-
-function validateThreadSchemaSafety(db: Database): void {
-	setAndVerifyPragma(db, "trusted_schema", 0);
-	setAndVerifyPragma(db, "cell_size_check", 1);
-	const objects = db
-		.query<{ type: string; name: string; tbl_name: string }, []>(
-			"SELECT type, name, tbl_name FROM main.sqlite_schema WHERE type IN ('trigger', 'view')",
-		)
-		.all();
-	for (const row of objects) {
-		if (row.type === "trigger") {
-			throw new StoreError({
-				code: "unexpected_trigger",
-				message: `Thread database contains unexpected trigger "${row.name}" on "${row.tbl_name}"`,
+const toStoreError = (error: unknown, fallbackMessage: string, code?: string): StoreError =>
+	error instanceof StoreError
+		? error
+		: new StoreError({
+				message: error instanceof Error ? `${fallbackMessage}: ${error.message}` : fallbackMessage,
+				...(code !== undefined ? { code } : {}),
+				cause: error,
 			});
-		}
-		const quoted = row.name.replaceAll('"', '""');
-		db.prepare(`SELECT * FROM main."${quoted}"`).finalize();
-	}
-}
-
-export function applyAndVerifyPragmas(db: Database, profile: DatabaseProfile): void {
-	if (profile !== "service") {
-		validateThreadSchemaSafety(db);
-	} else {
-		setAndVerifyPragma(db, "trusted_schema", 0);
-		setAndVerifyPragma(db, "cell_size_check", 1);
-	}
-
-	setAndVerifyPragma(db, "busy_timeout", SQLITE_BUSY_TIMEOUT_MS);
-
-	if (profile !== "service") {
-		const hasObjects = db.query("SELECT 1 FROM main.sqlite_schema LIMIT 1").get() !== null;
-		if (!hasObjects) {
-			setAndVerifyPragma(db, "page_size", 4096);
-			setAndVerifyPragma(db, "auto_vacuum", "INCREMENTAL", 2);
-			setAndVerifyPragma(db, "application_id", THREAD_APPLICATION_ID);
-		} else {
-			verifyPragma(db, "page_size", 4096);
-			verifyPragma(db, "auto_vacuum", 2);
-			verifyPragma(db, "application_id", THREAD_APPLICATION_ID);
-		}
-	}
-
-	const isRollback = profile === "rollback";
-	setAndVerifyPragma(
-		db,
-		"journal_mode",
-		isRollback ? "DELETE" : "WAL",
-		isRollback ? "delete" : "wal",
-	);
-	setAndVerifyPragma(db, "synchronous", profile === "fast" ? 1 : isRollback ? 3 : 2);
-	setAndVerifyPragma(db, "foreign_keys", 1);
-	setAndVerifyPragma(db, "journal_size_limit", SQLITE_JOURNAL_SIZE_LIMIT_BYTES);
-
-	if (process.platform === "darwin" || profile !== "service") {
-		setAndVerifyPragma(db, "checkpoint_fullfsync", 1);
-	}
-
-	if (profile !== "service") {
-		setAndVerifyPragma(db, "fullfsync", profile === "strict" ? 1 : 0);
-		setAndVerifyPragma(db, "wal_autocheckpoint", SQLITE_WAL_AUTOCHECKPOINT_PAGES);
-		setAndVerifyPragma(db, "temp_store", 2);
-		setAndVerifyPragma(db, "mmap_size", 0);
-	}
-}
-
-function inodeKeyOf(path: string): string | undefined {
-	const identity = readFileIdentitySync(path);
-	return identity ? `${identity.dev}:${identity.ino}` : undefined;
-}
-
-function assertPrivateDbFileIfPresent(path: string, allowRepairNew: boolean): void {
-	const stat = lstatSync(path, { throwIfNoEntry: false });
-	if (!stat) return;
-	if (stat.isSymbolicLink()) {
-		throw new PrivatePathError({
-			path,
-			code: "symlink",
-			message: `Refusing to open symbolic link SQLite file: ${path}`,
-		});
-	}
-	if (!stat.isFile()) {
-		throw new PrivatePathError({
-			path,
-			code: "not_regular_file",
-			message: `Expected regular SQLite file at ${path}`,
-		});
-	}
-	if (stat.uid !== process.getuid?.()) {
-		throw new PrivatePathError({
-			path,
-			code: "bad_owner",
-			message: `Unexpected owner uid ${stat.uid} on SQLite file ${path}`,
-		});
-	}
-	const actualMode = stat.mode & 0o7777;
-	if (actualMode !== 0o600) {
-		if (!allowRepairNew) {
-			throw new PrivatePathError({
-				path,
-				code: "bad_mode",
-				message: `Refusing to open SQLite file ${path} with insecure mode 0${actualMode.toString(8)}; expected 0600`,
-			});
-		}
-		chmodSync(path, 0o600);
-		const verifiedMode = lstatSync(path).mode & 0o7777;
-		if (verifiedMode !== 0o600) {
-			throw new PrivatePathError({
-				path,
-				code: "bad_mode",
-				message: `Newly created SQLite file ${path} has mode 0${verifiedMode.toString(8)}; expected 0600`,
-			});
-		}
-	}
-}
-
-function toStoreError(error: unknown, fallbackMessage: string, code?: string): StoreError {
-	if (error instanceof StoreError) return error;
-	return new StoreError({
-		message: error instanceof Error ? `${fallbackMessage}: ${error.message}` : fallbackMessage,
-		...(code !== undefined ? { code } : {}),
-		cause: error,
-	});
-}
-
-function toSqlError(error: unknown, sql?: string): SqlError {
-	if (error instanceof SqlError) return error;
-	const message = error instanceof Error ? error.message : String(error);
-	const code =
-		error instanceof Error && "code" in error && typeof error.code === "string"
-			? error.code
-			: error instanceof FenceSupersededError
-				? "fence_superseded"
-				: error instanceof BusyBeforeBeginError
-					? "busy_before_begin"
-					: error instanceof CommitOutcomeUnknownError
-						? "commit_outcome_unknown"
-						: undefined;
-	return new SqlError({
-		message,
-		...(code !== undefined ? { code } : {}),
-		...(sql !== undefined ? { sql } : {}),
-	});
-}
 
 type OpenFailure = StoreError | PragmaMismatchError | PrivatePathError | LockHeldError;
-
-function toOpenFailure(path: string, error: unknown): OpenFailure {
-	return error instanceof PragmaMismatchError ||
-		error instanceof PrivatePathError ||
-		error instanceof LockHeldError ||
-		error instanceof StoreError
+const toOpenFailure = (path: string, error: unknown): OpenFailure =>
+	error instanceof PragmaMismatchError ||
+	error instanceof PrivatePathError ||
+	error instanceof LockHeldError ||
+	error instanceof StoreError
 		? error
 		: toStoreError(error, `Failed to open SQLite database ${path}`, "open_failed");
-}
-
-function alreadyOpenError(canonicalFile: string): StoreError {
-	return new StoreError({
+const alreadyOpenError = (canonicalFile: string) =>
+	new StoreError({
 		code: "already_open",
 		message: `SQLite database is already open in this process: ${canonicalFile}`,
 	});
-}
+const assertNotOpenInProcess = (canonicalFile: string, inodeKey: string | undefined): void => {
+	if (
+		openWriterPaths.has(canonicalFile) ||
+		(inodeKey !== undefined && openWriterInodes.has(inodeKey))
+	)
+		throw alreadyOpenError(canonicalFile);
+};
+const tryCatch = <A, E>(tryFn: () => A, catchFn: (e: unknown) => E) =>
+	Effect.try({ try: tryFn, catch: catchFn });
 
-interface OpenedHandle {
-	readonly db: Database;
-	readonly canonicalFile: string;
-	readonly inodeKey: string;
-	readonly lease: SyncFileLockHandle | undefined;
-}
-
-function openHandle(
-	path: string,
-	profile: DatabaseProfile,
-	create: boolean,
-): Effect.Effect<OpenedHandle, OpenFailure> {
+function openHandle(path: string, profile: DatabaseProfile, create: boolean) {
 	let lease: SyncFileLockHandle | undefined;
 	let db: Database | undefined;
-	let registeredCanonicalFile: string | undefined;
-	let registeredInodeKey: string | undefined;
+	let regFile: string | undefined;
+	let regInode: string | undefined;
 	return Effect.gen(function* () {
 		const clock = yield* Clock.Clock;
-		const opened = yield* Effect.try({
-			try: () => {
-				const parentIdentity = assertPrivateDirectorySync(dirname(path));
-				const canonicalFile = join(parentIdentity.canonicalPath, basename(path));
+		const parentIdentity = yield* tryCatch(
+			() => assertPrivateDirectorySync(dirname(path)),
+			(e) => toOpenFailure(path, e),
+		);
+		const canonicalFile = join(parentIdentity.canonicalPath, basename(path));
+		const companionPaths = ["", "-wal", "-shm", "-journal"].map((s) => `${canonicalFile}${s}`);
+		const inodeKeyOf = (p: string): string | undefined => {
+			const id = readFileIdentitySync(p);
+			return id ? `${id.dev}:${id.ino}` : undefined;
+		};
+		const { existedBefore, bootState, inodeKey, openedDb } = yield* tryCatch(
+			() => {
 				if (profile === "service") lease = acquireServiceLeaseSync(canonicalFile, "shared");
 				const beforeInode = inodeKeyOf(canonicalFile);
-				if (
-					openPaths.has(canonicalFile) ||
-					(beforeInode !== undefined && openInodes.has(beforeInode))
-				) {
-					throw alreadyOpenError(canonicalFile);
-				}
-				const companionPaths = ["", "-wal", "-shm", "-journal"].map(
-					(suffix) => `${canonicalFile}${suffix}`,
+				assertNotOpenInProcess(canonicalFile, beforeInode);
+				const existed = new Set(
+					companionPaths.filter((c) => lstatSync(c, { throwIfNoEntry: false }) !== undefined),
 				);
-				const existedBefore = new Set(
-					companionPaths.filter(
-						(companion) => lstatSync(companion, { throwIfNoEntry: false }) !== undefined,
-					),
-				);
-				for (const companion of existedBefore) assertPrivateDbFileIfPresent(companion, false);
+				for (const c of existed) wc.assertPrivateDbFileIfPresent(c, false);
 				let expectedInode = beforeInode;
-				if (create && !existedBefore.has(canonicalFile)) {
+				if (create && !existed.has(canonicalFile)) {
 					// invariant(01-effect-v4-core-layers-protocol-store §Store): atomically pre-create new SQLite database files at mode 0600 via O_CREAT|O_EXCL before opening in SQLite so the file is never exposed as 0644; treat EEXIST as a concurrent opener race and never unlink the file on later failure.
 					try {
 						closeSync(
@@ -398,76 +178,80 @@ function openHandle(
 								constants.O_CREAT | constants.O_EXCL | constants.O_RDWR,
 							),
 						);
-					} catch (createErr) {
+					} catch (err) {
 						if (
-							!(createErr instanceof PrivatePathError) ||
-							createErr.code !== "io" ||
-							!isErrnoCode(createErr.cause, "EEXIST")
-						) {
-							throw createErr;
-						}
-						existedBefore.add(canonicalFile);
-						assertPrivateDbFileIfPresent(canonicalFile, false);
+							!(err instanceof PrivatePathError) ||
+							err.code !== "io" ||
+							!wc.isErrnoCode(err.cause, "EEXIST")
+						)
+							throw err;
+						existed.add(canonicalFile);
+						wc.assertPrivateDbFileIfPresent(canonicalFile, false);
 					}
 					expectedInode = inodeKeyOf(canonicalFile);
-					if (expectedInode !== undefined && openInodes.has(expectedInode)) {
-						throw alreadyOpenError(canonicalFile);
-					}
+					assertNotOpenInProcess(canonicalFile, expectedInode);
 				}
+				const boot = profile !== "rollback" ? wc.prepareWalBootStateSync(canonicalFile) : undefined;
 				db = new Database(canonicalFile, { strict: true, readwrite: true, create: false });
-				assertPrivateDbFileIfPresent(canonicalFile, false);
-				const inodeKey = inodeKeyOf(canonicalFile);
-				if (!inodeKey || (expectedInode !== undefined && expectedInode !== inodeKey)) {
+				wc.assertPrivateDbFileIfPresent(canonicalFile, false);
+				const ino = inodeKeyOf(canonicalFile);
+				if (!ino || (expectedInode !== undefined && expectedInode !== ino))
 					throw new PrivatePathError({
 						path: canonicalFile,
 						code: "inode_changed",
 						message: `SQLite file inode changed during open: ${canonicalFile}`,
 					});
-				}
-				if (openPaths.has(canonicalFile) || openInodes.has(inodeKey)) {
-					throw alreadyOpenError(canonicalFile);
-				}
-				openPaths.add(canonicalFile);
-				openInodes.add(inodeKey);
-				registeredCanonicalFile = canonicalFile;
-				registeredInodeKey = inodeKey;
-				return { db, canonicalFile, inodeKey, companionPaths, existedBefore };
+				assertNotOpenInProcess(canonicalFile, ino);
+				openWriterPaths.add(canonicalFile);
+				openWriterInodes.add(ino);
+				regFile = canonicalFile;
+				regInode = ino;
+				return { existedBefore: existed, bootState: boot, inodeKey: ino, openedDb: db };
 			},
-			catch: (error) => toOpenFailure(path, error),
-		});
+			(error) => toOpenFailure(path, error),
+		);
 
 		// invariant(01-effect-v4-core-layers-protocol-store §Store): apply and read-back verify every PRAGMA before publishing handle, retrying bounded transient SQLITE_BUSY contention during concurrent WAL initialization without ever unlinking the database file.
 		const pragmaStartNs = clock.monotonicTimeNanosUnsafe();
 		for (let attempt = 0; ; attempt++) {
 			try {
-				applyAndVerifyPragmas(opened.db, profile);
+				wc.applyAndVerifyPragmas(openedDb, profile, bootState?.recoveryKind);
 				break;
 			} catch (pragmaErr) {
-				const elapsedMs = Number(clock.monotonicTimeNanosUnsafe() - pragmaStartNs) / 1_000_000;
 				const retryDelay = SQLITE_PRAGMA_BUSY_RETRY_DELAYS_MS[attempt];
 				if (
 					retryDelay === undefined ||
-					elapsedMs >= SQLITE_BUSY_TIMEOUT_MS ||
-					!isRetryablePragmaBusyError(pragmaErr)
-				) {
+					Number(clock.monotonicTimeNanosUnsafe() - pragmaStartNs) / 1_000_000 >=
+						wc.SQLITE_BUSY_TIMEOUT_MS ||
+					!wc.isRetryablePragmaBusyError(pragmaErr)
+				)
 					return yield* Effect.fail(toOpenFailure(path, pragmaErr));
-				}
 				yield* clock.sleep(Duration.millis(retryDelay));
 			}
 		}
 
-		yield* Effect.try({
-			try: () => {
-				for (const companion of opened.companionPaths) {
-					assertPrivateDbFileIfPresent(
-						companion,
-						companion !== opened.canonicalFile && !opened.existedBefore.has(companion),
+		yield* tryCatch(
+			() => {
+				for (const c of companionPaths)
+					wc.assertPrivateDbFileIfPresent(c, c !== canonicalFile && !existedBefore.has(c));
+				if (bootState)
+					wc.writeWalBootStateSync(
+						bootState.sidecarPath,
+						bootState.currentBootId,
+						"open",
+						parentIdentity.canonicalPath,
 					);
-				}
 			},
-			catch: (error) => toOpenFailure(path, error),
-		});
-		return { db: opened.db, canonicalFile: opened.canonicalFile, inodeKey: opened.inodeKey, lease };
+			(error) => toOpenFailure(path, error),
+		);
+		return {
+			db: openedDb,
+			canonicalFile,
+			parentDir: parentIdentity.canonicalPath,
+			inodeKey,
+			lease,
+			bootState,
+		};
 	}).pipe(
 		Effect.onError(() =>
 			Effect.sync(() => {
@@ -476,16 +260,17 @@ function openHandle(
 				} catch {
 					// invariant(01-effect-v4-core-layers-protocol-store §Store): close failed database handle so no writable handle escapes.
 				}
-				if (registeredCanonicalFile !== undefined) {
-					openPaths.delete(registeredCanonicalFile);
-				}
-				if (registeredInodeKey !== undefined) {
-					openInodes.delete(registeredInodeKey);
-				}
+				if (regFile !== undefined) openWriterPaths.delete(regFile);
+				if (regInode !== undefined) openWriterInodes.delete(regInode);
 				lease?.release();
 			}),
 		),
 	);
+}
+
+interface ReaderSlot {
+	readonly db: Database;
+	readonly cache: wc.StatementCache;
 }
 
 export function openSqliteDatabase(
@@ -497,51 +282,68 @@ export function openSqliteDatabase(
 		Effect.gen(function* () {
 			const clock = yield* Clock.Clock;
 			const semaphore = yield* Semaphore.make(1);
-			const { db, canonicalFile, inodeKey, lease } = yield* openHandle(
+			const { db, canonicalFile, parentDir, inodeKey, lease, bootState } = yield* openHandle(
 				path,
 				profile,
 				options.create ?? true,
 			);
-			const cache = new StatementCache(db);
+			const cache = new wc.StatementCache(db);
+			if (
+				profile !== "rollback" &&
+				lstatSync(canonicalFile, { throwIfNoEntry: false })?.size &&
+				!lstatSync(`${canonicalFile}-shm`, { throwIfNoEntry: false })
+			) {
+				try {
+					db.query("SELECT 1 FROM main.sqlite_schema LIMIT 1").get();
+				} catch {}
+			}
+			const poolSize = profile === "rollback" ? 0 : profile === "service" ? 4 : 2;
+			const readerSemaphore = poolSize > 0 ? yield* Semaphore.make(poolSize) : undefined;
+			const readerSlots: ReaderSlot[] = [];
+			const freeReaderSlots: ReaderSlot[] = [];
+			const poolToken = Symbol(canonicalFile);
+			const lockStats = wc.createLockStats();
 			let closed = false;
+			let aborting = false;
 			let commits = 0;
 			let busyRetries = 0;
 			let totalCommitMs = 0;
 			let maxCommitMs = 0;
-
 			const exclusive = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
-				semaphore.withPermit(Effect.uninterruptible(effect));
-
+				lockStats.measure("write", semaphore, clock, Effect.uninterruptible(effect));
 			const closedError = () =>
 				new StoreError({
 					code: "database_closed",
 					message: `SQLite database is closed: ${canonicalFile}`,
 				});
-			const ensureOpen = Effect.suspend(() => (closed ? Effect.fail(closedError()) : Effect.void));
-
-			const withTx = <A>(fn: (tx: SqliteSyncTx) => A): A => {
+			const ensureOpen = Effect.suspend(() =>
+				closed || aborting ? Effect.fail(closedError()) : Effect.void,
+			);
+			const assertTxOpen = (active: boolean) => {
+				if (aborting || closed) throw closedError();
+				if (!active)
+					throw new StoreError({
+						code: "transaction_ended",
+						message: "SQLite transaction handle used after transaction ended",
+					});
+			};
+			const withTxOn = <A>(
+				targetDb: Database,
+				targetCache: wc.StatementCache,
+				fn: (tx: SqliteSyncTx) => A,
+			): A => {
 				let active = true;
-				const guard = () => {
-					if (!active) {
-						throw new StoreError({
-							code: "transaction_ended",
-							message: "SQLite transaction handle used after transaction ended",
-						});
-					}
-				};
 				const stmt = (sql: string) => {
-					guard();
-					return cache.prepare(sql);
+					assertTxOpen(active);
+					return targetCache.prepare(sql);
 				};
 				try {
 					return fn({
 						exec: (sql) => {
-							guard();
-							db.exec(sql);
+							assertTxOpen(active);
+							targetDb.exec(sql);
 						},
-						run: (sql, ...bindings) => ({
-							changes: Number(stmt(sql).run(...bindings).changes),
-						}),
+						run: (sql, ...bindings) => ({ changes: Number(stmt(sql).run(...bindings).changes) }),
 						get: <T extends object>(sql: string, ...bindings: readonly SqlValue[]) =>
 							(stmt(sql).get(...bindings) ?? undefined) as T | undefined,
 						all: <T extends object>(sql: string, ...bindings: readonly SqlValue[]) =>
@@ -551,17 +353,16 @@ export function openSqliteDatabase(
 					active = false;
 				}
 			};
-
-			const rollbackQuietly = (): unknown => {
-				if (!db.inTransaction) return undefined;
+			const rollbackQuietly = (targetDb: Database = db): unknown => {
+				if (!targetDb.inTransaction) return undefined;
 				try {
-					db.exec("ROLLBACK");
+					targetDb.exec("ROLLBACK");
 					return undefined;
 				} catch (error) {
 					return error;
 				}
 			};
-
+			let checkpointer: wc.WalCheckpointerHandle | undefined;
 			const commitSync = (): void => {
 				const startNs = clock.monotonicTimeNanosUnsafe();
 				try {
@@ -579,8 +380,8 @@ export function openSqliteDatabase(
 				commits += 1;
 				totalCommitMs += commitMs;
 				maxCommitMs = Math.max(maxCommitMs, commitMs);
+				checkpointer?.notifyCommit();
 			};
-
 			const beginImmediate: Effect.Effect<void, BusyBeforeBeginError | StoreError> = Effect.gen(
 				function* () {
 					for (let attempt = 1; ; attempt++) {
@@ -588,129 +389,282 @@ export function openSqliteDatabase(
 							db.exec("BEGIN IMMEDIATE");
 							return;
 						} catch (error) {
-							if (!isSqliteBusyError(error)) {
+							if (!wc.isSqliteBusyError(error))
 								return yield* toStoreError(error, "SQLite BEGIN IMMEDIATE failed", "begin_failed");
-							}
 							const delayMs = SQLITE_BUSY_RETRY_DELAYS_MS[attempt - 1];
-							if (delayMs === undefined) {
+							if (delayMs === undefined)
 								return yield* new BusyBeforeBeginError({
 									message: `SQLite remained busy before BEGIN IMMEDIATE after ${attempt} attempts`,
 									attempts: attempt,
 									cause: error,
 								});
-							}
 							busyRetries += 1;
 							yield* clock.sleep(Duration.millis(delayMs));
 						}
 					}
 				},
 			);
-
 			const runCheckpointSync = (mode: "PASSIVE" | "TRUNCATE"): CheckpointResult => {
 				const row = db.query<CheckpointResult, []>(`PRAGMA wal_checkpoint(${mode})`).get();
-				if (!row) {
+				if (!row)
 					throw new StoreError({
 						code: "checkpoint_missing_result",
 						message: `PRAGMA wal_checkpoint(${mode}) returned no row`,
 					});
-				}
 				return row;
 			};
-
 			const restartWalLogSync = (cp: CheckpointResult, fenceCheck: FenceCheckFn | undefined) => {
-				if (profile === "service" || profile === "rollback") return;
-				if (cp.busy !== 0 || cp.log <= 0 || cp.checkpointed !== cp.log) return;
+				if (
+					profile === "service" ||
+					profile === "rollback" ||
+					cp.busy !== 0 ||
+					cp.log <= 0 ||
+					cp.checkpointed !== cp.log
+				)
+					return;
 				try {
 					db.exec("BEGIN IMMEDIATE");
 				} catch (error) {
-					if (isSqliteBusyError(error)) return;
+					if (wc.isSqliteBusyError(error)) return;
 					throw error;
 				}
 				try {
-					if (fenceCheck) withTx(fenceCheck);
+					if (fenceCheck) withTxOn(db, cache, fenceCheck);
 					const version =
 						db.query<{ user_version: number }, []>("PRAGMA user_version").get()?.user_version ?? 0;
 					// external(https://sqlite.org/src/info/ff5be73dee): rewriting page 1 via PRAGMA user_version after a complete WAL checkpoint restarts the WAL header inside the checkpoint barrier so the next commit does not pay an extra header sync.
-					db.exec(`PRAGMA user_version = ${version}`);
-					db.exec("COMMIT");
+					db.exec(`PRAGMA user_version = ${version}; COMMIT`);
 				} catch (error) {
 					rollbackQuietly();
 					throw error;
 				}
 			};
-
+			if (profile !== "rollback") {
+				checkpointer = yield* wc.startWalCheckpointer({
+					canonicalFile,
+					clock,
+					isClosed: () => closed,
+					runPassive: () =>
+						exclusive(
+							Effect.sync(() => (closed ? undefined : wc.runPassiveCheckpointLowBusySync(db))),
+						),
+				});
+			}
 			const fenceOr =
 				(message: string, code: string) =>
 				(error: unknown): StoreError | FenceSupersededError =>
 					error instanceof FenceSupersededError ? error : toStoreError(error, message, code);
+			const canUseReaderPool = (): boolean => {
+				if (readerSemaphore === undefined) return false;
+				const st = lstatSync(canonicalFile, { throwIfNoEntry: false });
+				return Boolean(
+					st && st.size > 0 && lstatSync(`${canonicalFile}-shm`, { throwIfNoEntry: false }),
+				);
+			};
+			const borrowReaderSlot = (): ReaderSlot => {
+				const free = freeReaderSlots.pop();
+				if (free) return free;
+				const slot = wc.openReadOnlyHandle(canonicalFile);
+				readerSlots.push(slot);
+				return slot;
+			};
+
+			const readScoped = <A, E, R, NE>(
+				nestedErr: () => NE,
+				closedErr: () => NE,
+				mapErr: (e: unknown) => NE,
+				runOnDb: (targetDb: Database, targetCache: wc.StatementCache) => Effect.Effect<A, E, R>,
+			): Effect.Effect<A, E | NE, R> => {
+				const withCtx = (
+					acquire: () => {
+						readonly txDb: Database;
+						readonly txCache: wc.StatementCache;
+						readonly release: () => void;
+					},
+				) =>
+					Effect.acquireUseRelease(
+						tryCatch(acquire, mapErr),
+						({ txDb, txCache }) =>
+							runOnDb(txDb, txCache).pipe(
+								Effect.tap(() =>
+									tryCatch(() => {
+										if (txDb.inTransaction) txDb.exec("COMMIT");
+									}, mapErr),
+								),
+							),
+						({ txDb, release }) =>
+							Effect.sync(() => {
+								rollbackQuietly(txDb);
+								release();
+							}),
+					);
+				return Effect.gen(function* () {
+					const held = yield* HeldReaders;
+					if (held.has(poolToken)) return yield* Effect.fail(nestedErr());
+					const nextHeld = new Set(held);
+					nextHeld.add(poolToken);
+					const body =
+						readerSemaphore !== undefined && canUseReaderPool()
+							? lockStats.measure(
+									"read",
+									readerSemaphore,
+									clock,
+									withCtx(() => {
+										if (closed || aborting) throw closedError();
+										const slot = borrowReaderSlot();
+										try {
+											slot.db.exec("BEGIN");
+										} catch (e) {
+											freeReaderSlots.push(slot);
+											throw e;
+										}
+										return {
+											txDb: slot.db,
+											txCache: slot.cache,
+											release: () => {
+												freeReaderSlots.push(slot);
+											},
+										};
+									}),
+								)
+							: exclusive(
+									Effect.gen(function* () {
+										if (closed || aborting) return yield* Effect.fail(closedErr());
+										return yield* withCtx(() => {
+											db.exec("PRAGMA query_only = ON");
+											try {
+												db.exec("BEGIN");
+											} catch (e) {
+												db.exec("PRAGMA query_only = OFF");
+												throw e;
+											}
+											return {
+												txDb: db,
+												txCache: cache,
+												release: () => {
+													try {
+														db.exec("PRAGMA query_only = OFF");
+													} catch {}
+												},
+											};
+										});
+									}),
+								);
+					return yield* body.pipe(
+						Effect.provideService(HeldReaders, nextHeld),
+						Effect.provideService(StoreLockHeld, true),
+					);
+				});
+			};
 
 			const readQueryOnly = <A>(fn: (tx: SqliteReadSyncTx) => A): Effect.Effect<A, StoreError> =>
-				exclusive(
-					Effect.try({
-						try: () => {
-							if (closed) throw closedError();
-							db.exec("PRAGMA query_only = ON");
-							try {
-								db.exec("BEGIN");
-								try {
-									const value = withTx(fn);
-									db.exec("COMMIT");
-									return value;
-								} catch (error) {
-									rollbackQuietly();
-									throw error;
-								}
-							} finally {
-								db.exec("PRAGMA query_only = OFF");
-							}
-						},
-						catch: (error) => toStoreError(error, "SQLite query_only read failed", "read_failed"),
-					}),
+				readScoped(
+					() =>
+						new StoreError({
+							code: "nested_reader_deadlock",
+							message: `Nested readQueryOnly borrow detected on ${canonicalFile}`,
+						}),
+					closedError,
+					(error) => toStoreError(error, "SQLite reader read failed", "read_failed"),
+					(targetDb, targetCache) =>
+						tryCatch(
+							() => withTxOn(targetDb, targetCache, fn),
+							(error) => toStoreError(error, "SQLite reader read failed", "read_failed"),
+						),
 				);
 
-			const writeImmediate: SqliteConnection["writeImmediate"] = (fn, writeOptions) =>
-				exclusive(
+			const writeTxBody = <A, R = never>(
+				durable: boolean,
+				mapErr: (e: unknown) => unknown,
+				runBody: () => Effect.Effect<A, unknown, R>,
+			): Effect.Effect<A, unknown, R> => {
+				const setDurable = (on: boolean) => {
+					if (!durable || profile === "rollback") return;
+					db.exec(`PRAGMA synchronous = ${on ? 2 : profile === "strict" ? 2 : 1}`);
+					if (process.platform === "darwin" && (on || profile !== "strict"))
+						db.exec(`PRAGMA fullfsync = ${on ? 1 : 0}`);
+				};
+				return exclusive(
 					Effect.gen(function* () {
-						yield* ensureOpen;
-						yield* beginImmediate;
+						yield* ensureOpen.pipe(Effect.mapError(mapErr));
+						checkpointer?.beginWrite();
+						return yield* Effect.gen(function* () {
+							yield* tryCatch(
+								() => setDurable(true),
+								(e) =>
+									mapErr(toStoreError(e, "SQLite durable commit elevation failed", "begin_failed")),
+							);
+							yield* beginImmediate.pipe(Effect.mapError(mapErr));
+							const exit = yield* Effect.exit(runBody());
+							if (Exit.isFailure(exit)) {
+								rollbackQuietly();
+								return yield* Effect.failCause(exit.cause);
+							}
+							yield* tryCatch(commitSync, (e) => mapErr(e));
+							return exit.value;
+						}).pipe(
+							Effect.ensuring(
+								Effect.sync(() => {
+									try {
+										setDurable(false);
+									} catch {}
+									checkpointer?.endWrite();
+								}),
+							),
+						);
+					}),
+				).pipe(Effect.provideService(StoreLockHeld, true));
+			};
+
+			const runWrite = <A>(
+				durable: boolean,
+				fn: (tx: SqliteSyncTx) => A,
+				writeOptions?: { readonly checkFence?: FenceCheckFn; readonly skipDefaultFence?: boolean },
+			): Effect.Effect<
+				A,
+				StoreError | BusyBeforeBeginError | FenceSupersededError | CommitOutcomeUnknownError
+			> =>
+				writeTxBody(
+					durable,
+					(e) => e,
+					() => {
 						const fenceCheck =
 							writeOptions?.checkFence ??
 							(writeOptions?.skipDefaultFence ? undefined : options.checkFence);
-						const result = yield* Effect.try({
-							try: () =>
-								withTx((tx) => {
+						return tryCatch(
+							() =>
+								withTxOn(db, cache, (tx) => {
 									fenceCheck?.(tx);
 									return fn(tx);
 								}),
-							catch: (error) => {
-								rollbackQuietly();
-								return error instanceof FenceSupersededError || error instanceof StoreError
-									? error
-									: toStoreError(error, "SQLite transaction callback failed", "transaction_failed");
-							},
-						});
-						yield* Effect.try({
-							try: commitSync,
-							catch: (error) => error as CommitOutcomeUnknownError,
-						});
-						return result;
-					}),
-				);
+							(e) =>
+								e instanceof FenceSupersededError || e instanceof StoreError
+									? e
+									: toStoreError(e, "SQLite transaction callback failed", "transaction_failed"),
+						);
+					},
+				) as Effect.Effect<
+					A,
+					StoreError | BusyBeforeBeginError | FenceSupersededError | CommitOutcomeUnknownError
+				>;
 
+			const writeImmediate: SqliteConnection["writeImmediate"] = (fn, writeOptions) =>
+				runWrite(false, fn, writeOptions);
+			const withDurableCommit: SqliteConnection["withDurableCommit"] = (fn, writeOptions) =>
+				runWrite(true, fn, writeOptions);
 			const checkpoint: SqliteConnection["checkpoint"] = (mode, cpOptions) =>
 				exclusive(
-					Effect.try({
-						try: () => {
+					tryCatch(
+						() => {
 							if (closed) throw closedError();
 							const result = runCheckpointSync(mode);
-							if (mode === "PASSIVE" && cpOptions?.restartLog === true) {
+							if (mode === "PASSIVE" && cpOptions?.restartLog === true)
 								restartWalLogSync(result, cpOptions.checkFence ?? options.checkFence);
-							}
 							return result;
 						},
-						catch: fenceOr(`SQLite wal_checkpoint(${mode}) failed`, "checkpoint_failed"),
-					}),
-				);
+						fenceOr(`SQLite wal_checkpoint(${mode}) failed`, "checkpoint_failed"),
+					),
+				).pipe(Effect.provideService(StoreLockHeld, true));
 
 			const checkpointBeforeEffect: SqliteConnection["checkpointBeforeEffect"] = (cpOptions) =>
 				exclusive(
@@ -720,190 +674,199 @@ export function openSqliteDatabase(
 						const fenceCheck = cpOptions?.checkFence ?? options.checkFence;
 						if (fenceCheck) {
 							yield* beginImmediate;
-							yield* Effect.try({
-								try: () => {
+							yield* tryCatch(
+								() => {
 									try {
-										withTx(fenceCheck);
+										withTxOn(db, cache, fenceCheck);
 									} finally {
 										rollbackQuietly();
 									}
 								},
-								catch: fenceOr("Fence check failed before effect checkpoint", "fence_failed"),
-							});
+								fenceOr("Fence check failed before effect checkpoint", "fence_failed"),
+							);
 						}
-						const result = yield* Effect.try({
-							try: () => runCheckpointSync("PASSIVE"),
-							catch: (error) =>
-								toStoreError(error, "SQLite effect barrier checkpoint failed", "checkpoint_failed"),
-						});
-						if (result.busy !== 0 || result.log < 0 || result.log !== result.checkpointed) {
-							return yield* new StoreError({
-								code: "checkpoint_incomplete",
-								message: `SQLite fast-profile PASSIVE checkpoint incomplete (busy=${result.busy}, log=${result.log}, checkpointed=${result.checkpointed})`,
-							});
-						}
-						if (cpOptions?.restartLog === true) {
-							yield* Effect.try({
-								try: () => restartWalLogSync(result, fenceCheck),
-								catch: fenceOr("SQLite fast-profile WAL restart failed", "checkpoint_failed"),
-							});
-						}
-						return result;
+						return yield* tryCatch(
+							() => {
+								const result = runCheckpointSync("PASSIVE");
+								if (result.busy !== 0 || result.log < 0 || result.log !== result.checkpointed)
+									throw new StoreError({
+										code: "checkpoint_incomplete",
+										message: `SQLite fast-profile PASSIVE checkpoint incomplete (busy=${result.busy}, log=${result.log}, checkpointed=${result.checkpointed})`,
+									});
+								if (cpOptions?.restartLog === true) restartWalLogSync(result, fenceCheck);
+								return result;
+							},
+							fenceOr("SQLite effect barrier checkpoint failed", "checkpoint_failed"),
+						);
 					}),
-				);
+				).pipe(Effect.provideService(StoreLockHeld, true));
 
+			const quiet = (fn: () => void): void => {
+				try {
+					fn();
+				} catch {}
+			};
 			const releaseHandleSync = (): void => {
+				for (const slot of readerSlots) {
+					quiet(() => slot.cache.finalizeAll());
+					quiet(() => slot.db.close());
+				}
+				readerSlots.length = 0;
+				freeReaderSlots.length = 0;
 				try {
 					db.close();
 				} finally {
-					openPaths.delete(canonicalFile);
-					openInodes.delete(inodeKey);
+					openWriterPaths.delete(canonicalFile);
+					openWriterInodes.delete(inodeKey);
 					lease?.release();
 				}
 			};
 
-			const close: Effect.Effect<void, StoreError> = exclusive(
-				Effect.try({
-					try: () => {
-						if (closed) return;
-						cache.finalizeAll();
-						db.exec("PRAGMA optimize");
-						if (profile !== "rollback") {
-							if (process.platform === "darwin") {
-								db.fileControl(sqliteConstants.SQLITE_FCNTL_PERSIST_WAL, 0);
-							}
-							const cp = runCheckpointSync("TRUNCATE");
-							if (cp.busy !== 0) {
-								throw new StoreError({
-									code: "checkpoint_busy_on_close",
-									message: `SQLite TRUNCATE checkpoint busy on clean close (busy=${cp.busy}, log=${cp.log}, checkpointed=${cp.checkpointed})`,
-								});
-							}
-						}
-						closed = true;
-						releaseHandleSync();
-					},
-					catch: (error) =>
-						toStoreError(error, `Clean close failed for ${canonicalFile}`, "close_failed"),
+			const closeBody = Effect.uninterruptible(
+				Effect.gen(function* () {
+					aborting = true;
+					const fence = checkpointer ? yield* checkpointer.shutdownFence() : undefined;
+					yield* exclusive(
+						tryCatch(
+							() => {
+								if (closed) return;
+								cache.finalizeAll();
+								db.exec("PRAGMA optimize");
+								if (profile !== "rollback") {
+									if (process.platform === "darwin")
+										db.fileControl(sqliteConstants.SQLITE_FCNTL_PERSIST_WAL, 0);
+									let cp = runCheckpointSync("TRUNCATE");
+									if (cp.busy !== 0) {
+										cp = runCheckpointSync("PASSIVE");
+										checkpointer?.fsyncWalSync();
+										wc.fsyncFileIfExistsSync(canonicalFile);
+									}
+									if (
+										cp.busy === 0 &&
+										cp.checkpointed === cp.log &&
+										bootState &&
+										fence &&
+										fence.activeWriters === 0 &&
+										fence.commits === checkpointer?.commits()
+									)
+										wc.writeWalBootStateSync(
+											bootState.sidecarPath,
+											bootState.currentBootId,
+											"clean",
+											parentDir,
+										);
+								}
+								closed = true;
+								releaseHandleSync();
+							},
+							(error) => {
+								closed = true;
+								quiet(releaseHandleSync);
+								return toStoreError(
+									error,
+									`Clean close failed for ${canonicalFile}`,
+									"close_failed",
+								);
+							},
+						),
+					);
 				}),
 			);
+			const close: Effect.Effect<void, StoreError> =
+				readerSemaphore !== undefined && poolSize > 0
+					? readerSemaphore.withPermits(poolSize)(closeBody)
+					: closeBody;
 
 			const discard: Effect.Effect<void> = Effect.uninterruptible(
 				Effect.sync(() => {
+					aborting = true;
 					if (closed) return;
 					closed = true;
-					try {
-						try {
-							cache.finalizeAll();
-						} finally {
-							releaseHandleSync();
-						}
-					} catch {
-						// invariant(01-effect-v4-core-layers-protocol-store §Store): discard finalizer must never fail; releaseHandleSync releases the inode registry and lease even when close throws.
-					}
+					quiet(() => cache.finalizeAll());
+					quiet(releaseHandleSync);
 				}),
 			);
 
 			const _internalRunEffectTx = <A, E, R>(
-				mode: "read" | "write",
+				mode: "read" | "write" | "write_durable",
 				run: (tx: SqlTransaction) => Effect.Effect<A, E, R>,
-			): Effect.Effect<A, E | SqlError, R> =>
-				exclusive(
-					Effect.gen(function* () {
-						if (closed) {
-							return yield* new SqlError({
-								code: "database_closed",
-								message: closedError().message,
-							});
-						}
-						let active = true;
-						const stmt = (sql: string) => {
-							if (!active) throw new Error("SQLite transaction has ended");
-							return cache.prepare(sql);
-						};
-						const sqlTx = (readOnly: boolean): SqlTransaction => ({
-							run: (sql, ...bindings) =>
-								Effect.try({
-									try: () => {
-										const prepared = stmt(sql);
-										if (readOnly) throw new Error("Writes are disallowed inside readTransaction");
-										prepared.run(...bindings);
-									},
-									catch: (error) => toSqlError(error, sql),
-								}),
-							get: <T extends object>(sql: string, ...bindings: readonly SqlValue[]) =>
-								Effect.try({
-									try: () => Option.fromNullishOr(stmt(sql).get(...bindings) as T | null),
-									catch: (error) => toSqlError(error, sql),
-								}),
-							all: <T extends object>(sql: string, ...bindings: readonly SqlValue[]) =>
-								Effect.try({
-									try: () => stmt(sql).all(...bindings) as T[],
-									catch: (error) => toSqlError(error, sql),
-								}),
-						});
-
-						if (mode === "read") {
-							// invariant(01-effect-v4-core-layers-protocol-store §Store): bracket PRAGMA query_only with Effect.acquireUseRelease so typed failures, defects, and interruption always restore PRAGMA query_only = OFF.
-							return yield* Effect.acquireUseRelease(
-								Effect.try({
-									try: () => {
-										db.exec("PRAGMA query_only = ON");
-										try {
-											db.exec("BEGIN");
-										} catch (beginError) {
-											db.exec("PRAGMA query_only = OFF");
-											throw beginError;
-										}
-									},
-									catch: (error) => toSqlError(error),
-								}),
-								() =>
-									run(sqlTx(true)).pipe(
-										Effect.tap(() =>
-											Effect.try({
-												try: () => {
-													active = false;
-													if (db.inTransaction) db.exec("COMMIT");
-												},
-												catch: (error) => toSqlError(error),
-											}),
-										),
-									),
-								() =>
-									Effect.sync(() => {
-										active = false;
-										rollbackQuietly();
-										try {
-											db.exec("PRAGMA query_only = OFF");
-										} catch {
-											// invariant(01-effect-v4-core-layers-protocol-store §Store): always attempt query_only restoration in release.
-										}
-									}),
-							);
-						}
-
-						yield* beginImmediate.pipe(Effect.mapError((error) => toSqlError(error)));
-						const fenceCheck = options.checkFence;
-						if (fenceCheck) {
-							yield* Effect.try({
-								try: () => withTx(fenceCheck),
-								catch: (error) => {
-									rollbackQuietly();
-									return toSqlError(error);
+			): Effect.Effect<A, E | SqlError, R> => {
+				const makeSqlTx = (
+					targetCache: wc.StatementCache,
+					activeRef: { value: boolean },
+					readOnly: boolean,
+				): SqlTransaction => {
+					const stmt = (sql: string) => {
+						if (aborting || closed) throw closedError();
+						if (!activeRef.value) throw new Error("SQLite transaction has ended");
+						return targetCache.prepare(sql);
+					};
+					return {
+						run: (sql, ...bindings) =>
+							tryCatch(
+								() => {
+									const p = stmt(sql);
+									if (readOnly) throw new Error("Writes are disallowed inside readTransaction");
+									p.run(...bindings);
 								},
-							});
-						}
-						const exit = yield* Effect.exit(run(sqlTx(false)));
-						active = false;
-						if (Exit.isFailure(exit)) {
-							rollbackQuietly();
-							return yield* Effect.failCause(exit.cause);
-						}
-						yield* Effect.try({ try: commitSync, catch: (error) => toSqlError(error) });
-						return exit.value;
-					}),
-				);
+								(e) => wc.toSqlError(e, sql),
+							),
+						get: <T extends object>(sql: string, ...bindings: readonly SqlValue[]) =>
+							tryCatch(
+								() => Option.fromNullishOr(stmt(sql).get(...bindings) as T | null),
+								(e) => wc.toSqlError(e, sql),
+							),
+						all: <T extends object>(sql: string, ...bindings: readonly SqlValue[]) =>
+							tryCatch(
+								() => stmt(sql).all(...bindings) as T[],
+								(e) => wc.toSqlError(e, sql),
+							),
+					};
+				};
+				if (mode === "read") {
+					return readScoped(
+						() =>
+							wc.toSqlError(
+								new StoreError({
+									code: "nested_reader_deadlock",
+									message: `Nested readTransaction borrow detected on ${canonicalFile}`,
+								}),
+							),
+						() => wc.toSqlError(closedError()),
+						(e) => wc.toSqlError(e),
+						(_targetDb, targetCache) => {
+							const activeRef = { value: true };
+							return run(makeSqlTx(targetCache, activeRef, true)).pipe(
+								Effect.ensuring(
+									Effect.sync(() => {
+										activeRef.value = false;
+									}),
+								),
+							);
+						},
+					);
+				}
+				const activeRef = { value: true };
+				return writeTxBody(
+					mode === "write_durable",
+					(e) => wc.toSqlError(e),
+					() =>
+						Effect.gen(function* () {
+							if (options.checkFence)
+								yield* tryCatch(
+									() => withTxOn(db, cache, options.checkFence as FenceCheckFn),
+									(e) => wc.toSqlError(e),
+								);
+							return yield* run(makeSqlTx(cache, activeRef, false));
+						}),
+				).pipe(
+					Effect.ensuring(
+						Effect.sync(() => {
+							activeRef.value = false;
+						}),
+					),
+				) as Effect.Effect<A, E | SqlError, R>;
+			};
 
 			return {
 				path: canonicalFile,
@@ -911,11 +874,16 @@ export function openSqliteDatabase(
 				rawDatabase: db,
 				readQueryOnly,
 				writeImmediate,
+				withDurableCommit,
 				checkpoint,
 				checkpointBeforeEffect,
 				close,
 				discard,
 				isClosed: () => closed,
+				abortActiveOperations: () => {
+					aborting = true;
+				},
+				lockHistograms: lockStats.snapshot,
 				metrics: () => ({ commits, busyRetries, totalCommitMs, maxCommitMs }),
 				_internalRunEffectTx,
 			};
@@ -924,20 +892,20 @@ export function openSqliteDatabase(
 	);
 }
 
-export function bunSqliteToSqlExecutor(connection: SqliteConnection): SqlExecutor {
-	return {
-		transaction: <A, E, R>(run: (tx: SqlTransaction) => Effect.Effect<A, E, R>) =>
-			connection._internalRunEffectTx("write", run),
-		readTransaction: <A, E, R>(run: (tx: SqlTransaction) => Effect.Effect<A, E, R>) =>
-			connection._internalRunEffectTx("read", run),
-	};
-}
+export const bunSqliteToSqlExecutor = (
+	connection: SqliteConnection,
+	options?: { readonly durable?: boolean },
+): SqlExecutor => ({
+	transaction: (run) =>
+		connection._internalRunEffectTx(options?.durable ? "write_durable" : "write", run),
+	readTransaction: (run) => connection._internalRunEffectTx("read", run),
+});
 
 export function isDatabaseOpenInProcess(path: string): boolean {
-	if (openPaths.has(path)) return true;
+	if (openWriterPaths.has(path)) return true;
 	try {
-		const id = inodeKeyOf(path);
-		return id !== undefined && openInodes.has(id);
+		const id = readFileIdentitySync(path);
+		return id !== undefined && openWriterInodes.has(`${id.dev}:${id.ino}`);
 	} catch {
 		return false;
 	}

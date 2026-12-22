@@ -2,25 +2,45 @@ import {
 	type AppPersistenceMode,
 	type AppWorkspaceData,
 	bindOwnerRoom,
+	followSspStreamingThread,
+	type HudsonAppController,
 	type MountedHudsonApp,
 	mountHudsonApp,
 	ownerRoomOptions,
 } from "@hudson/app";
-import type { AccountScopeKey, ClientPersistenceService } from "@hudson/client";
+import type { AccountScopeKey, ClientPersistenceService, SspSession } from "@hudson/client";
 import type {
 	MobileColdStartEvent,
 	MobileRemoteVerifiedAnswerEvent,
 	PlatformError,
 } from "@hudson/platform";
 import { openOwnerRoom } from "@hudson/platform/owner-room";
+import { base64UrlDecode } from "@hudson/protocol/encoding";
+import {
+	accountIdFromGenesis,
+	membershipEntryHash,
+	verifyMembershipChainEffect,
+} from "@hudson/protocol/trust";
 import { getOverlayBackCoordinator, type ThemeMode } from "@hudson/ui";
 import type { HostViewportFacts } from "@hudson/ui-logic";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import { linkEnrolledHosts, readNativeDevice } from "./device-session.ts";
+import { createMobileDictationController, type MobileDictationController } from "./dictation.ts";
+
+type NativeDevice = NonNullable<Effect.Success<ReturnType<typeof readNativeDevice>>>;
+
+import {
+	registerMobileCompactDock,
+	resolveDirectLanCandidates,
+	triggerForegroundResumeRace,
+} from "./dock.ts";
+import { createFocusModeController, type FocusModeController } from "./focus-mode.ts";
 import { type MobileHubDirectoryOptions, watchHubDirectory } from "./hub-directory.ts";
 import {
 	type CapacitorListenerHandle,
@@ -29,6 +49,18 @@ import {
 	type IosMobileBridge,
 	type IosSharedCaptureItem,
 } from "./ios-bridge.ts";
+import { parsePairingDeepLink } from "./pairing-wizard.ts";
+import {
+	createPrWorkbenchController,
+	type PrWorkbenchController,
+	type PrWorkbenchTransport,
+} from "./pr-workbench.ts";
+import { createSampleHostSession, type SampleHostSession } from "./sample-host.ts";
+import {
+	applyMobileViewportCssVars,
+	clampNonNegative,
+	readMobileViewportFacts,
+} from "./viewport.ts";
 
 interface MobileSafeAreaInsets {
 	readonly top: number;
@@ -48,6 +80,15 @@ type MobileNativeBackResult =
 	| { readonly handled: "history_back"; readonly href: string }
 	| { readonly handled: "none" };
 
+export const MOBILE_ROUTE_HOOKS = {
+	inbox: "/needs-you",
+	brief: "/today",
+	projects: "/projects",
+	prs: "/prs",
+	pair: "/pair",
+	demo: "/today?demo=1",
+} as const;
+
 interface BootMobileAppOptions {
 	readonly container?: HTMLElement;
 	readonly rootDocument?: Document;
@@ -62,6 +103,10 @@ interface BootMobileAppOptions {
 	readonly mobileBridge?: IosMobileBridge;
 	readonly autoDrainColdStart?: boolean;
 	readonly directory?: MobileHubDirectoryOptions;
+	readonly cachedLanAddresses?: readonly string[];
+	readonly hubEndpoints?: readonly string[];
+	readonly prTransport?: PrWorkbenchTransport;
+	readonly onForegroundResume?: (winner: "ping" | "dial") => void;
 	readonly onSharedCapture?: (capture: IosSharedCaptureItem) => void;
 	readonly onVerifiedAnswer?: (event: MobileRemoteVerifiedAnswerEvent) => void;
 	readonly onColdStartEvent?: (routed: MobileRoutedEvent) => void;
@@ -70,132 +115,21 @@ interface BootMobileAppOptions {
 interface MountedMobileApp {
 	readonly app: MountedHudsonApp;
 	readonly bridge: IosMobileBridge;
+	readonly dictation: MobileDictationController;
+	readonly prWorkbench: PrWorkbenchController;
+	readonly focusMode: FocusModeController;
+	readonly mobileRoutes: typeof MOBILE_ROUTE_HOOKS;
 	readonly drainColdStartEvents: () => Effect.Effect<readonly MobileRoutedEvent[], PlatformError>;
 	readonly routeColdStartEvent: (event: MobileColdStartEvent) => Effect.Effect<MobileRoutedEvent>;
 	readonly getSharedCaptures: () => Effect.Effect<readonly IosSharedCaptureItem[]>;
 	readonly getRoutedEvents: () => Effect.Effect<readonly MobileRoutedEvent[]>;
+	readonly getSampleHost: () => SampleHostSession | null;
+	readonly exitDemoMode: () => void;
+	readonly getColdStartCandidates: () => readonly string[];
 	readonly updateKeyboardInset: (keyboardInsetPx: number) => Effect.Effect<void>;
 	readonly updateSafeAreaInsets: (insets: Partial<MobileSafeAreaInsets>) => Effect.Effect<void>;
 	readonly handleNativeBack: () => Effect.Effect<MobileNativeBackResult>;
 	readonly dispose: () => Effect.Effect<void>;
-}
-
-const DEFAULT_COMPACT_VIEWPORT_WIDTH_PX = 390;
-const DEFAULT_COMPACT_VIEWPORT_HEIGHT_PX = 844;
-const DEFAULT_SAFE_AREA_TOP_PX = 47;
-const DEFAULT_SAFE_AREA_BOTTOM_PX = 34;
-
-function clampNonNegative(value: number): number {
-	return Number.isFinite(value) && value > 0 ? Math.round(value) : 0;
-}
-
-function parseCssPx(raw: string | undefined | null): number {
-	if (raw === undefined || raw === null) return 0;
-	const parsed = Number.parseFloat(raw.trim());
-	return clampNonNegative(parsed);
-}
-
-function defaultMobileViewportFacts(overrides: Partial<HostViewportFacts> = {}): HostViewportFacts {
-	const viewportWidthPx = overrides.viewportWidthPx ?? DEFAULT_COMPACT_VIEWPORT_WIDTH_PX;
-	const viewportHeightPx = overrides.viewportHeightPx ?? DEFAULT_COMPACT_VIEWPORT_HEIGHT_PX;
-	return {
-		viewportWidthPx,
-		viewportHeightPx,
-		mainWidthPx: overrides.mainWidthPx ?? viewportWidthPx,
-		coarsePointer: overrides.coarsePointer ?? true,
-		safeAreaTopPx: overrides.safeAreaTopPx ?? DEFAULT_SAFE_AREA_TOP_PX,
-		safeAreaBottomPx: overrides.safeAreaBottomPx ?? DEFAULT_SAFE_AREA_BOTTOM_PX,
-		safeAreaLeftPx: overrides.safeAreaLeftPx ?? 0,
-		safeAreaRightPx: overrides.safeAreaRightPx ?? 0,
-		keyboardInsetPx: overrides.keyboardInsetPx ?? 0,
-		reducedMotion: overrides.reducedMotion ?? false,
-	};
-}
-
-function readMobileViewportFacts(
-	win: Window | null,
-	overrides: Partial<HostViewportFacts> = {},
-): HostViewportFacts {
-	const defaults = defaultMobileViewportFacts(overrides);
-	if (win === null) return defaults;
-	const rawWidth =
-		typeof win.innerWidth === "number" && Number.isFinite(win.innerWidth) && win.innerWidth > 0
-			? Math.round(win.innerWidth)
-			: defaults.viewportWidthPx;
-	const rawHeight =
-		typeof win.innerHeight === "number" && Number.isFinite(win.innerHeight) && win.innerHeight > 0
-			? Math.round(win.innerHeight)
-			: defaults.viewportHeightPx;
-	const viewportWidthPx = overrides.viewportWidthPx ?? rawWidth;
-	const viewportHeightPx = overrides.viewportHeightPx ?? rawHeight;
-	const vvHeight = win.visualViewport?.height;
-	const vvOffsetTop = win.visualViewport?.offsetTop ?? 0;
-	const computedKeyboard =
-		typeof vvHeight === "number" && Number.isFinite(vvHeight)
-			? clampNonNegative(viewportHeightPx - vvHeight - vvOffsetTop)
-			: defaults.keyboardInsetPx;
-	const reducedMotion =
-		overrides.reducedMotion ??
-		(typeof win.matchMedia === "function" &&
-			win.matchMedia("(prefers-reduced-motion: reduce)")?.matches === true);
-
-	let safeTop = defaults.safeAreaTopPx;
-	let safeRight = defaults.safeAreaRightPx;
-	let safeBottom = defaults.safeAreaBottomPx;
-	let safeLeft = defaults.safeAreaLeftPx;
-	if (typeof win.getComputedStyle === "function" && win.document?.documentElement !== undefined) {
-		try {
-			const style = win.getComputedStyle(win.document.documentElement);
-			if (overrides.safeAreaTopPx === undefined) {
-				const measured = parseCssPx(style.getPropertyValue("--hudson-safe-area-top"));
-				if (measured > 0) safeTop = measured;
-			}
-			if (overrides.safeAreaRightPx === undefined) {
-				safeRight = parseCssPx(style.getPropertyValue("--hudson-safe-area-right"));
-			}
-			if (overrides.safeAreaBottomPx === undefined) {
-				const measured = parseCssPx(style.getPropertyValue("--hudson-safe-area-bottom"));
-				if (measured > 0) safeBottom = measured;
-			}
-			if (overrides.safeAreaLeftPx === undefined) {
-				safeLeft = parseCssPx(style.getPropertyValue("--hudson-safe-area-left"));
-			}
-		} catch {}
-	}
-
-	return {
-		viewportWidthPx,
-		viewportHeightPx,
-		mainWidthPx: overrides.mainWidthPx ?? viewportWidthPx,
-		coarsePointer: overrides.coarsePointer ?? true,
-		safeAreaTopPx: safeTop,
-		safeAreaRightPx: safeRight,
-		safeAreaBottomPx: safeBottom,
-		safeAreaLeftPx: safeLeft,
-		keyboardInsetPx: overrides.keyboardInsetPx ?? computedKeyboard,
-		reducedMotion,
-	};
-}
-
-function applyMobileViewportCssVars(
-	doc: Document,
-	container: HTMLElement,
-	facts: HostViewportFacts,
-): void {
-	const entries: ReadonlyArray<readonly [string, string]> = [
-		["--hudson-safe-area-top", `${clampNonNegative(facts.safeAreaTopPx)}px`],
-		["--hudson-safe-area-right", `${clampNonNegative(facts.safeAreaRightPx)}px`],
-		["--hudson-safe-area-bottom", `${clampNonNegative(facts.safeAreaBottomPx)}px`],
-		["--hudson-safe-area-left", `${clampNonNegative(facts.safeAreaLeftPx)}px`],
-		["--hudson-keyboard-inset", `${clampNonNegative(facts.keyboardInsetPx)}px`],
-	];
-	for (const [name, value] of entries) {
-		doc.documentElement?.style?.setProperty(name, value);
-		container.style.setProperty(name, value);
-	}
-	doc.documentElement?.setAttribute("data-surface", "mobile");
-	container.setAttribute("data-surface", "mobile");
-	container.setAttribute("data-keyboard-inset-px", String(clampNonNegative(facts.keyboardInsetPx)));
 }
 
 function resolveDeepLinkHref(deepLinkUrl: string, fallbackThreadId?: string): string {
@@ -253,7 +187,9 @@ function resolveDeepLinkHref(deepLinkUrl: string, fallbackThreadId?: string): st
 				: "/settings/general";
 		}
 		if (host === "pair") {
-			return "/pair";
+			return parsePairingDeepLink(deepLinkUrl).kind === "demo"
+				? MOBILE_ROUTE_HOOKS.demo
+				: MOBILE_ROUTE_HOOKS.pair;
 		}
 	} catch {}
 	if (
@@ -312,10 +248,162 @@ function eventDedupeKey(event: MobileColdStartEvent): string {
 	}
 }
 
+const MembershipLogSchema = Schema.Struct({ entries: Schema.Array(Schema.Unknown) });
+
+function bindNativeMobileStreaming(
+	native: NativeDevice,
+	controller: HudsonAppController,
+	mobileScope: Scope.Scope,
+): Effect.Effect<void> {
+	return Effect.gen(function* () {
+		const hostKeys = new Map<string, Uint8Array>();
+		const sessions = new Map<string, SspSession>();
+		const pending = new Map<string, Promise<SspSession | undefined>>();
+
+		const resolveSession = (hostId: string): Promise<SspSession | undefined> => {
+			const cached = sessions.get(hostId);
+			if (cached !== undefined) return Promise.resolve(cached);
+			const inflight = pending.get(hostId);
+			if (inflight !== undefined) return inflight;
+			const p = Effect.runPromise(
+				Effect.gen(function* () {
+					if (!hostKeys.has(hostId)) {
+						const raw = yield* native.access.membershipLog().pipe(Effect.orElseSucceed(() => null));
+						const log = Schema.decodeUnknownOption(MembershipLogSchema)(raw);
+						const genesis = log._tag === "Some" ? log.value.entries[0] : undefined;
+						if (
+							log._tag === "Some" &&
+							genesis !== undefined &&
+							accountIdFromGenesis(genesis) === native.account
+						) {
+							const verified = yield* verifyMembershipChainEffect(
+								membershipEntryHash(genesis),
+								log.value.entries,
+							).pipe(Effect.orElseSucceed(() => null));
+							if (verified) {
+								for (const entry of verified.principals.values()) {
+									if (
+										entry.revoked === undefined &&
+										entry.record.kind === "host" &&
+										entry.record.hostId
+									) {
+										hostKeys.set(entry.record.hostId, base64UrlDecode(entry.record.nx));
+									}
+								}
+							}
+						}
+					}
+					const key = hostKeys.get(hostId);
+					if (key === undefined) return undefined;
+					const session = yield* native
+						.connectHostSession(hostId, key)
+						.pipe(Effect.provideService(Scope.Scope, mobileScope));
+					sessions.set(hostId, session);
+					return session;
+				}).pipe(Effect.orElseSucceed(() => undefined)),
+			).finally(() => pending.delete(hostId));
+			pending.set(hostId, p);
+			return p;
+		};
+
+		let activeKey: string | null = null;
+		let activeFiber: Fiber.Fiber<unknown, unknown> | undefined;
+		const stopActive = () => {
+			if (activeFiber !== undefined) Effect.runFork(Fiber.interrupt(activeFiber));
+			activeFiber = undefined;
+		};
+
+		const syncActiveThread = () => {
+			const ws = controller.getState().workspace;
+			const threadId = ws.activeThreadId;
+			const summary = threadId ? ws.directory.threads.get(threadId) : undefined;
+			const hostId = summary?.hostId;
+			if (!threadId || !hostId) {
+				activeKey = null;
+				stopActive();
+				return;
+			}
+			const initialConversationId =
+				summary.activeConversation ?? ws.threads[threadId]?.conversationId ?? "1";
+			const initialHead = summary.head ?? 0;
+			const nextKey = `${threadId}\0${hostId}\0${initialConversationId}`;
+			if (nextKey === activeKey) return;
+			activeKey = nextKey;
+			stopActive();
+			activeFiber = Effect.runSync(
+				Effect.gen(function* () {
+					const session = yield* Effect.promise(() => resolveSession(hostId));
+					if (session !== undefined) {
+						yield* followSspStreamingThread({
+							session,
+							controller,
+							threadId,
+							initialConversationId,
+							initialHead,
+							scope: mobileScope,
+						});
+					}
+				}).pipe(Effect.ignore, Effect.forkIn(mobileScope)),
+			);
+		};
+
+		const unsubscribe = controller.subscribe(syncActiveThread);
+		yield* Scope.addFinalizer(
+			mobileScope,
+			Effect.sync(() => {
+				unsubscribe();
+				stopActive();
+			}),
+		);
+		syncActiveThread();
+	});
+}
+
 export function bootMobileApp(
 	options: BootMobileAppOptions = {},
 ): Effect.Effect<MountedMobileApp, PlatformError> {
 	return Effect.gen(function* () {
+		registerMobileCompactDock();
+		let sampleHost: SampleHostSession | null =
+			options.initialHref?.includes("demo") === true ? createSampleHostSession() : null;
+		const prWorkbench = createPrWorkbenchController({
+			fetchDashboard: async (params) => {
+				if (sampleHost !== null) return sampleHost.getPrDashboard();
+				if (options.prTransport) return options.prTransport.fetchDashboard(params);
+				return {
+					fetchedAtMs: Date.now(),
+					readyCount: 0,
+					blockedCount: 0,
+					inFlightCount: 0,
+					openThreadCount: 0,
+					truncated: false,
+					moreHistory: false,
+					prs: [],
+					history: [],
+				};
+			},
+			fetchCheckLog: async (params) => {
+				if (sampleHost !== null) {
+					return sampleHost.getPrCheckLog(params.prUrl, params.checkName, params.query);
+				}
+				return options.prTransport ? options.prTransport.fetchCheckLog(params) : null;
+			},
+			mergePr: async (params) => {
+				if (sampleHost !== null) return sampleHost.mergePr(params);
+				if (options.prTransport) return options.prTransport.mergePr(params);
+				return {
+					prUrl: params.prUrl,
+					status: "blocked",
+					method: params.method,
+					message: "PR workbench transport unavailable offline",
+					checkedAtMs: params.lastCheckedAtMs,
+				};
+			},
+		});
+		const focusMode = createFocusModeController();
+		if (sampleHost !== null) {
+			yield* Effect.promise(() => prWorkbench.refresh());
+		}
 		const doc = options.rootDocument ?? options.container?.ownerDocument ?? globalThis.document;
 		if (doc === undefined || doc === null) {
 			return yield* Effect.die(new Error("bootMobileApp requires a DOM document."));
@@ -369,7 +457,7 @@ export function bootMobileApp(
 		const releaseRoom =
 			room && win ? yield* bindOwnerRoom(win, doc, mounted, room, mobileScope) : undefined;
 
-		if (native)
+		if (native) {
 			yield* linkEnrolledHosts(native, (item) =>
 				mounted.controller.updateWorkspace((prev) => ({
 					...prev,
@@ -380,6 +468,8 @@ export function bootMobileApp(
 					reachByHost: new Map(prev.reachByHost).set(item.host.hostId, item.reach),
 				})),
 			).pipe(Effect.provideService(Scope.Scope, mobileScope), Effect.forkIn(mobileScope));
+			yield* bindNativeMobileStreaming(native, mounted.controller, mobileScope);
+		}
 
 		if (directory)
 			yield* Stream.runForEach(watchHubDirectory(directory), (listing) =>
@@ -402,6 +492,10 @@ export function bootMobileApp(
 		const routeColdStartEvent = (event: MobileColdStartEvent): Effect.Effect<MobileRoutedEvent> =>
 			Effect.gen(function* () {
 				const resolved = resolveMobileColdStartRoute(event);
+				if (resolved === MOBILE_ROUTE_HOOKS.demo && sampleHost === null) {
+					sampleHost = createSampleHostSession();
+					yield* Effect.promise(() => prWorkbench.refresh());
+				}
 				const routeHref =
 					event.kind === "local_open" &&
 					event.action === "shared_capture" &&
@@ -488,7 +582,11 @@ export function bootMobileApp(
 		const handleNativeBack = (): Effect.Effect<MobileNativeBackResult> =>
 			Effect.gen(function* () {
 				const coordinator = getOverlayBackCoordinator(doc);
-				const consumedId = coordinator.consumeBack("close-watcher");
+				let consumedId = coordinator.consumeBack("close-watcher");
+				if (consumedId === null && mounted.controller.getState().history.compactPanelOpen) {
+					yield* Effect.yieldNow;
+					consumedId = coordinator.consumeBack("close-watcher");
+				}
 				if (consumedId !== null) {
 					if (mounted.controller.getState().history.compactPanelOpen) {
 						yield* mounted.controller.closeCompactPanel();
@@ -560,6 +658,17 @@ export function bootMobileApp(
 					Effect.runFork(handleNativeBack());
 				});
 
+				bindPluginListener(pluginContainer?.App, "appStateChange", (payload) =>
+					triggerForegroundResumeRace(
+						payload,
+						sampleHost !== null,
+						native !== undefined,
+						options.cachedLanAddresses ?? [],
+						options.hubEndpoints ?? [],
+						options.onForegroundResume,
+					),
+				);
+
 				if (win?.visualViewport !== undefined && win.visualViewport !== null) {
 					const onVisualViewportResize = () => {
 						const currentFacts = mounted.controller.getState().layout.facts;
@@ -591,19 +700,62 @@ export function bootMobileApp(
 		if (options.autoDrainColdStart !== false) {
 			yield* drainColdStartEvents().pipe(Effect.ignore);
 		}
-
+		const dictation = yield* createMobileDictationController({
+			...(options.plugins !== undefined ? { plugins: options.plugins } : {}),
+			onTranscript: (text, isFinal) => {
+				if (!isFinal) return;
+				mounted.controller.updateWorkspace((prev) => {
+					const id = room?.info.threadId ?? prev.activeThreadId;
+					const target = id ? prev.threads[id] : undefined;
+					return !id || !target
+						? prev
+						: {
+								...prev,
+								threads: {
+									...prev.threads,
+									[id]: {
+										...target,
+										composerDraft:
+											target.composerDraft.trim().length > 0
+												? `${target.composerDraft.trimEnd()} ${text}`
+												: text,
+									},
+								},
+							};
+				});
+			},
+		});
 		return {
 			app: mounted,
 			bridge,
+			dictation,
+			prWorkbench,
+			focusMode,
+			mobileRoutes: MOBILE_ROUTE_HOOKS,
 			drainColdStartEvents,
 			routeColdStartEvent,
 			getSharedCaptures: () => Ref.get(sharedCapturesRef),
 			getRoutedEvents: () => Ref.get(routedEventsRef),
+			getSampleHost: () => sampleHost,
+			exitDemoMode: () => {
+				sampleHost?.dispose();
+				sampleHost = null;
+			},
+			getColdStartCandidates: () =>
+				sampleHost !== null
+					? []
+					: resolveDirectLanCandidates(
+							options.cachedLanAddresses ?? [],
+							options.hubEndpoints ?? [],
+						),
 			updateKeyboardInset,
 			updateSafeAreaInsets,
 			handleNativeBack,
 			dispose: () =>
 				Effect.gen(function* () {
+					sampleHost?.dispose();
+					sampleHost = null;
+					yield* dictation.dispose();
 					yield* Scope.close(mobileScope, Exit.void);
 					releaseRoom?.();
 					yield* mounted.dispose();

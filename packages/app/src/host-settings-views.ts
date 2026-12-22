@@ -54,10 +54,14 @@ function timeZoneList<Msg>(h: Html.H<Msg>) {
 
 export function settingsView<Msg>(
 	h: Html.H<Msg>,
-	screenId: SettingsScreenId,
+	screenId: SettingsScreenId | "privacy",
 	state: Live,
 ): Node<Msg> {
 	const d = state.data;
+	const resolvedId: string = screenId;
+	if (resolvedId === "privacy") {
+		return privacyView(h, d);
+	}
 	switch (screenId) {
 		case "account": {
 			const row = list(asRec(d.overview).rows)[0] ?? {};
@@ -206,8 +210,69 @@ export function settingsView<Msg>(
 		case "notifications":
 			return notificationsView(h, d);
 		default:
-			return trustSettingsView(h, screenId, state);
+			return trustSettingsView(h, screenId as SettingsScreenId, state);
 	}
+}
+
+function privacyView<Msg>(h: Html.H<Msg>, d: Live["data"]) {
+	const s = asRec(asRec(d.settings).settings);
+	const row = list(asRec(d.overview).rows)[0] ?? {};
+	const accountId = str(row.id);
+	const origin = str(s["telemetry.product.origin"]);
+	return h.div.attr("data-slot", "host-privacy-view").children(
+		Card(h, {
+			title: "Privacy & Telemetry",
+			description: "Every outbound data flow and local redaction guard on this computer.",
+			children: [
+				form(h, "host-settings", "Save privacy settings", [...productTelemetryFields(h, s)]),
+				table(
+					h,
+					"Outbound data & redaction audit",
+					["Flow", "Status", "Detail"],
+					[
+						[
+							"Anonymous usage counts",
+							s["telemetry.product.usage"] === true ? "Enabled" : "Off",
+							"Daily active install, version, and platform counts only.",
+						],
+						[
+							"Crash reports",
+							s["telemetry.product.crashes"] === true ? "Enabled" : "Off",
+							"Hudson stack positions only; paths and prompts stripped.",
+						],
+						[
+							"Telemetry endpoint",
+							origin ? origin : "Disabled",
+							origin ? "Configured on host." : "Nothing is sent until a telemetry server is set.",
+						],
+						[
+							"Secret redaction",
+							"Active",
+							"Registered secrets, PEM keys, JWTs, and tokens are scrubbed before disk persistence.",
+						],
+					],
+					"",
+				),
+			],
+		}),
+		Card(h, {
+			title: "Local history & erasure",
+			description:
+				"Delete local conversation history while keeping settings, or erase the entire account.",
+			children: [
+				action(h, "history-delete-confirm", "Delete local history", "", "outline"),
+				accountId
+					? form(
+							h,
+							"account-erase",
+							"Erase everything",
+							[text(h, 'Type "erase" to confirm', "confirm", "", { autocomplete: "off" })],
+							accountId,
+						)
+					: null,
+			],
+		}).attr("data-slot", "settings-danger-zone"),
+	);
 }
 
 function browserView<Msg>(h: Html.H<Msg>, d: Live["data"]) {
@@ -381,30 +446,37 @@ function channelsView<Msg>(h: Html.H<Msg>, d: Live["data"]) {
 		}),
 		Card(h, {
 			title: "Connect a channel",
-			children: form(h, "channel-connect", "Connect", [
-				choose(
-					h,
-					"App",
-					"platform",
-					[
-						["telegram", "Telegram"],
-						["slack", "Slack"],
-						["imessage", "Messages (this Mac)"],
-					],
-					"telegram",
-				),
-				text(h, "Channel name", "label", "", { placeholder: "My phone" }),
-				h.div
-					.attr("data-channel-fields", "telegram slack")
-					.children(
-						text(h, "Bot token", "botToken", "", { type: "password", autocomplete: "off" }),
+			children: form(
+				h,
+				"channel-connect",
+				"Connect",
+				[
+					choose(
+						h,
+						"App",
+						"platform",
+						[
+							["telegram", "Telegram"],
+							["slack", "Slack"],
+							["imessage", "Messages (this Mac)"],
+						],
+						"telegram",
 					),
-				h.div
-					.attr("data-channel-fields", "slack")
-					.children(
-						text(h, "App-level token", "appToken", "", { type: "password", autocomplete: "off" }),
-					),
-			]).attr("data-slot", "channel-connect"),
+					text(h, "Channel name", "label", "", { placeholder: "My phone" }),
+					h.div
+						.attr("data-channel-fields", "telegram slack")
+						.children(
+							text(h, "Bot token", "botToken", "", { type: "password", autocomplete: "off" }),
+						),
+					h.div
+						.attr("data-channel-fields", "slack")
+						.children(
+							text(h, "App-level token", "appToken", "", { type: "password", autocomplete: "off" }),
+						),
+				],
+				"",
+				"telegram",
+			).attr("data-slot", "channel-connect"),
 		}),
 	);
 }

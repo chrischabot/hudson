@@ -61,6 +61,7 @@ const BridgeNetwork = stored({
 export const continuityContracts = {
 	"account.move": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ projectId: AccountId, destination: HostId, expectEpoch: NonNegInt }),
 		result: stored({
 			projectId: AccountId,
@@ -74,11 +75,13 @@ export const continuityContracts = {
 	},
 	"project.backup": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ projectId: ProjectId, witness: Schema.optionalKey(HostId) }),
 		result: stored({ backupId: UuidV7, path: NonEmptyText, digest: NonEmptyText }),
 	},
 	"project.restore": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			projectId: ProjectId,
 			backupId: UuidV7,
@@ -88,11 +91,13 @@ export const continuityContracts = {
 	},
 	"account.backup": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ projectId: AccountId, witness: Schema.optionalKey(HostId) }),
 		result: stored({ backupId: UuidV7, path: NonEmptyText, digest: NonEmptyText }),
 	},
 	"account.restore": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			projectId: AccountId,
 			backupId: UuidV7,
@@ -102,6 +107,7 @@ export const continuityContracts = {
 	},
 	"project.move": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			projectId: ProjectIdString,
 			destination: HostIdString,
@@ -119,6 +125,7 @@ export const continuityContracts = {
 	},
 	"project.move.stage": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			manifest: stored({
 				projectId: ProjectIdString,
@@ -136,6 +143,7 @@ export const continuityContracts = {
 	},
 	"project.move.adopt": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: stored({
 			projectId: ProjectIdString,
 			from: HostIdString,
@@ -158,6 +166,7 @@ export const continuityContracts = {
 	},
 	"move.status": {
 		mutation: false,
+		replay: "safe",
 		params: args({
 			migrationId: MigrationIdString,
 			threadId: ThreadIdString,
@@ -174,6 +183,7 @@ export const continuityContracts = {
 	},
 	"thread.move.plan": {
 		mutation: false,
+		replay: "safe",
 		params: args({
 			threadId: ThreadIdString,
 			toHostId: HostIdString,
@@ -196,11 +206,13 @@ export const continuityContracts = {
 	},
 	"thread.move.cancel": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ migrationId: MigrationIdString }),
 		result: stored({ migrationId: MigrationIdString }),
 	},
 	"thread.move": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			threadId: ThreadIdString,
 			toHostId: Schema.optionalKey(HostIdString),
@@ -213,6 +225,7 @@ export const continuityContracts = {
 	},
 	"thread.move.bridge": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		localTransportOnly: true,
 		params: args({
 			op: Schema.Literals(["identity", "open", "next", "apply", "reply", "close"]),

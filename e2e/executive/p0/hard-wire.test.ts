@@ -12,7 +12,7 @@ for (const fault of ["429", "length"] as const)
 			cuts = 0;
 		const caps: number[] = [];
 		const { endpoint, requests } = startResponses((body) => {
-			if (String(body.instructions).includes("Write a handoff checkpoint")) {
+			if (JSON.stringify(body.input).includes("Write a handoff checkpoint")) {
 				cuts++;
 				caps.push(Number(body.max_output_tokens));
 				if (cuts === 1)

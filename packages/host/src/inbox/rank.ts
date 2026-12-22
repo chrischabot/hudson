@@ -76,3 +76,38 @@ export function orderItems(items: readonly InboxItem[], order: InboxOrder): read
 				: (a: InboxItem, b: InboxItem) => a.readyAt - b.readyAt || byId(a, b);
 	return [...items].sort(compare);
 }
+
+const BLOCKING_HUMAN_KINDS = new Set<InboxItem["kind"]>([
+	"question",
+	"approval",
+	"payment",
+	"plan_review",
+	"secret",
+	"form",
+]);
+
+function isBlockingHumanItem(
+	item: Pick<InboxItem, "tab" | "kind" | "snoozedUntil" | "blocks">,
+): boolean {
+	if (item.tab !== "needs_you" || item.snoozedUntil !== null) return false;
+	if (BLOCKING_HUMAN_KINDS.has(item.kind)) return true;
+	return item.kind === "decision" && item.blocks > 0;
+}
+
+export function countBlockingNeeds(
+	items: readonly Pick<InboxItem, "tab" | "kind" | "snoozedUntil" | "blocks">[],
+): number {
+	let count = 0;
+	for (const item of items) {
+		if (isBlockingHumanItem(item)) count += 1;
+	}
+	return count;
+}
+
+export function firewallTierOfFacts(facts: RankFacts, now: number): 0 | 2 | 3 | 4 {
+	if (!facts.actionable) return 0;
+	const priority = rankOf(facts, now);
+	if (priority.level === 4) return 4;
+	if (facts.blocks > 0 || facts.reviewAssigned) return 3;
+	return 2;
+}

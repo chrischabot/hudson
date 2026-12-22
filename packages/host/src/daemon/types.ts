@@ -1,4 +1,5 @@
 import type { RunnerCredentials } from "@hudson/inference/types";
+import type { DreamCoordinatorService } from "@hudson/project/memory-dream";
 import type { P256PublicJwk } from "@hudson/protocol/crypto";
 import type { DpopSigner } from "@hudson/protocol/dpop";
 import type { ExecutiveConnectors } from "@hudson/protocol/executive-connectors";
@@ -15,6 +16,8 @@ import type { DirectoryPublisherService } from "../directory-publisher.ts";
 import type { ExternalHarnessDiscoveryOptions } from "../environments.ts";
 import type { HostCallError, HostStoreError } from "../errors.ts";
 import type { EvaluationContract } from "../executive-evaluation.ts";
+import type { ExternalShareServiceApi } from "../external-share/index.ts";
+import type { GatewayOutageMonitorService } from "../gateway-outage-monitor.ts";
 import type { HostOutbox } from "../host-outbox.ts";
 import type { HubPeerService } from "../hub-peer.ts";
 import type { HostIdentityRecord } from "../identity.ts";
@@ -23,6 +26,8 @@ import type { HostInference } from "../inference.ts";
 import type { HostLayout } from "../layout.ts";
 import type { makeHostMissions } from "../mission-runtime.ts";
 import type { NativeCarriers, NativeNoiseTrust } from "../native-carriers.ts";
+import type { PowerInhibitorService } from "../power-inhibitor.ts";
+import type { PrPoller } from "../pr-poller.ts";
 import type { HostRecoveryService } from "../recovery.ts";
 import type { ReleaseSource } from "../releases.ts";
 import type { HostRemovalService } from "../removal.ts";
@@ -42,12 +47,15 @@ import type {
 } from "../session.ts";
 import type { SharedReviewOptions } from "../shared/service.ts";
 import type { HostStoreWorkerService } from "../store.ts";
+import type { TeamSharingService } from "../team-sharing/index.ts";
 import type {
 	EdgeFetchPort,
 	HostEdgeUplinkOptions,
 	HostEdgeUplinkService,
 	HostInboundKeyResolver,
 } from "../uplink.ts";
+import type { WorktreeReaper } from "../worktree-reaper.ts";
+import type { WorktreeService } from "../worktree-service.ts";
 import type { ShutdownReason } from "./constants.ts";
 import type { DaemonDiscoveryRecord } from "./preflight.ts";
 import type {
@@ -209,6 +217,14 @@ export interface DaemonRuntimeHandle {
 	readonly dispatchPendingDeliveriesOnce: () => Effect.Effect<number>;
 	readonly runSchedulerTickOnce: () => Effect.Effect<number>;
 	readonly wakeTimers?: () => void;
+	readonly gatewayOutageMonitor?: GatewayOutageMonitorService;
+	readonly prPoller?: typeof PrPoller.Service;
+	readonly worktreeService?: typeof WorktreeService.Service;
+	readonly worktreeReaper?: typeof WorktreeReaper.Service;
+	readonly powerInhibitor?: PowerInhibitorService;
+	readonly dreamCoordinator?: DreamCoordinatorService;
+	readonly teamSharing?: TeamSharingService;
+	readonly externalShare?: ExternalShareServiceApi;
 	readonly shutdown: (reason: ShutdownReason) => Effect.Effect<void, HostStoreError>;
 }
 

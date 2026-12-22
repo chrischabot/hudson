@@ -1,5 +1,6 @@
-import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "node:child_process";
+import { existsSync, lstatSync, realpathSync } from "node:fs";
+import { join, resolve } from "node:path";
 import {
 	type DirectoryUpdate,
 	drainRegistryUpdates,
@@ -44,6 +45,85 @@ import {
 	writeTx,
 } from "./support.ts";
 import type { InspectWorkInput, ObserveRunInput } from "./types.ts";
+
+function runSafeGit(dir: string, args: readonly string[]): string | null {
+	const res = spawnSync(
+		"git",
+		[
+			"-C",
+			dir,
+			"-c",
+			"core.fsmonitor=false",
+			"-c",
+			"core.hooksPath=/dev/null",
+			"-c",
+			"diff.external=false",
+			...args,
+		],
+		{
+			encoding: "utf8",
+			timeout: 2_000,
+			stdio: ["ignore", "pipe", "ignore"],
+			env: {
+				PATH: process.env.PATH ?? "/usr/bin:/bin:/usr/local/bin",
+				LC_ALL: "C",
+				GIT_TERMINAL_PROMPT: "0",
+				GIT_CONFIG_NOSYSTEM: "1",
+				GIT_CONFIG_GLOBAL: "/dev/null",
+			},
+		},
+	);
+	return res.status === 0 ? res.stdout : null;
+}
+
+function probeWorkspaceGitSync(
+	candidates: readonly { readonly dir: string; readonly forceIndependent: boolean }[],
+): {
+	readonly repoId?: string;
+	readonly workspaceMode?: "independent" | "shared";
+	readonly changedPaths?: readonly string[];
+	readonly renamedPaths?: readonly { readonly from: string; readonly to: string }[];
+} {
+	for (const candidate of candidates) {
+		const st = lstatSync(candidate.dir, { throwIfNoEntry: false });
+		if (!st?.isDirectory()) continue;
+		const dir = realpathSync(candidate.dir);
+		const commonOut = runSafeGit(dir, ["rev-parse", "--git-common-dir"]);
+		const gitDirOut = runSafeGit(dir, ["rev-parse", "--git-dir"]);
+		if (commonOut === null || gitDirOut === null) continue;
+		const commonDir = realpathSync(resolve(dir, commonOut.trim()));
+		const gitDir = realpathSync(resolve(dir, gitDirOut.trim()));
+		const remoteUrl = runSafeGit(dir, ["config", "--get", "remote.origin.url"])?.trim();
+		const repoId = remoteUrl && remoteUrl.length > 0 ? remoteUrl : commonDir;
+		const workspaceMode: "independent" | "shared" =
+			candidate.forceIndependent || gitDir !== commonDir ? "independent" : "shared";
+		const statusOut = runSafeGit(dir, ["status", "--porcelain=v1", "-z", "-uall"]);
+		const changedPaths: string[] = [];
+		const renamedPaths: { readonly from: string; readonly to: string }[] = [];
+		if (statusOut !== null && statusOut.length > 0) {
+			const parts = statusOut.split("\0");
+			for (let i = 0; i < parts.length; i += 1) {
+				const token = parts[i];
+				if (!token || token.length < 4) continue;
+				const xy = token.slice(0, 2);
+				const filePath = token.slice(3);
+				if (xy[0] === "R" || xy[1] === "R" || xy[0] === "C" || xy[1] === "C") {
+					const origPath = parts[i + 1];
+					i += 1;
+					changedPaths.push(filePath);
+					if (origPath) {
+						changedPaths.push(origPath);
+						renamedPaths.push({ from: origPath, to: filePath });
+					}
+				} else {
+					changedPaths.push(filePath);
+				}
+			}
+		}
+		return { repoId, workspaceMode, changedPaths, renamedPaths };
+	}
+	return {};
+}
 
 export function makeMissionHomeOps(ctx: MissionHomeContext) {
 	const resumedOutboxes = new Set<string>();
@@ -367,7 +447,17 @@ export function makeMissionHomeOps(ctx: MissionHomeContext) {
 				thread: string,
 				epoch: number,
 				run: string,
-			) => Effect.Effect<{ running: boolean; lastProgress: number } | null, HostCallError>,
+			) => Effect.Effect<
+				{
+					readonly running: boolean;
+					readonly lastProgress: number;
+					readonly repoId?: string;
+					readonly workspaceMode?: "independent" | "shared";
+					readonly changedPaths?: readonly string[];
+					readonly renamedPaths?: readonly { readonly from: string; readonly to: string }[];
+				} | null,
+				HostCallError
+			>,
 		) =>
 			ctx.withDb(project, (db) =>
 				Effect.gen(function* () {
@@ -385,6 +475,80 @@ export function makeMissionHomeOps(ctx: MissionHomeContext) {
 												Effect.orElseSucceed(() => null),
 											);
 								const progress = Math.max(probe?.lastProgress ?? 0, m.lastProgress);
+								const localGit =
+									m.host === ctx.identity.hostId && probe?.repoId === undefined
+										? yield* ctx.store
+												.read((tx) => {
+													const row = tx.get<{ readonly directory_path: string }>(
+														"SELECT directory_path FROM threads WHERE thread_id = ?",
+														m.thread,
+													);
+													if (!row)
+														return [] as {
+															readonly dir: string;
+															readonly forceIndependent: boolean;
+														}[];
+													const bindings = tx.all<{ readonly value_json: string }>(
+														"SELECT value_json FROM kv WHERE key LIKE ?",
+														`workspace_binding:${m.thread}:%`,
+													);
+													const candidates: {
+														readonly dir: string;
+														readonly forceIndependent: boolean;
+													}[] = [];
+													for (const b of bindings) {
+														try {
+															const parsed = JSON.parse(b.value_json) as {
+																readonly checkout?: unknown;
+																readonly isolation?: unknown;
+															};
+															if (typeof parsed.checkout === "string") {
+																candidates.push({
+																	dir: parsed.checkout,
+																	forceIndependent: parsed.isolation === "worktree",
+																});
+															}
+														} catch {}
+													}
+													const launchRow = tx.get<{ readonly value_json: string }>(
+														"SELECT value_json FROM kv WHERE key = ?",
+														`runner_launch:${m.thread}`,
+													);
+													if (launchRow) {
+														try {
+															const parsed = JSON.parse(launchRow.value_json) as {
+																readonly workspaceRoot?: unknown;
+																readonly cwd?: unknown;
+															};
+															if (typeof parsed.workspaceRoot === "string") {
+																candidates.push({
+																	dir: parsed.workspaceRoot,
+																	forceIndependent: false,
+																});
+															}
+															if (typeof parsed.cwd === "string") {
+																candidates.push({ dir: parsed.cwd, forceIndependent: false });
+															}
+														} catch {}
+													}
+													candidates.push({
+														dir: join(row.directory_path, "workspace"),
+														forceIndependent: true,
+													});
+													candidates.push({ dir: row.directory_path, forceIndependent: false });
+													return candidates;
+												})
+												.pipe(
+													Effect.map((candidates) => probeWorkspaceGitSync(candidates)),
+													Effect.orElseSucceed(
+														() => ({}) as ReturnType<typeof probeWorkspaceGitSync>,
+													),
+												)
+										: ({} as ReturnType<typeof probeWorkspaceGitSync>);
+								const repoId = probe?.repoId ?? localGit.repoId;
+								const workspaceMode = probe?.workspaceMode ?? localGit.workspaceMode;
+								const changedPaths = probe?.changedPaths ?? localGit.changedPaths;
+								const renamedPaths = probe?.renamedPaths ?? localGit.renamedPaths;
 								const worker: ObservedWorker = {
 									threadId: m.thread,
 									bindingId: m.thread,
@@ -410,6 +574,10 @@ export function makeMissionHomeOps(ctx: MissionHomeContext) {
 									sourceRevision: progress,
 									hostReachable: probe !== null,
 									silentForMs: progress > 0 ? Math.max(0, now - progress) : 0,
+									...(repoId !== undefined ? { repoId } : {}),
+									...(workspaceMode !== undefined ? { workspaceMode } : {}),
+									...(changedPaths !== undefined ? { changedPaths } : {}),
+									...(renamedPaths !== undefined ? { renamedPaths } : {}),
 								};
 								return worker;
 							}),

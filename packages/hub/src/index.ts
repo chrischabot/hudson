@@ -18,6 +18,7 @@ export * from "./placement.ts";
 export * from "./push.ts";
 export * from "./push-transports.ts";
 export * from "./recovery.ts";
+export * from "./review-relay.ts";
 export * from "./sealed-registry.ts";
 export * from "./sockets.ts";
 export * from "./storage.ts";

@@ -1,15 +1,15 @@
 import {
 	closeSync,
 	type Dirent,
-	constants as fsConstants,
 	fstatSync,
 	lstatSync,
-	openSync,
 	readdirSync,
 	readSync,
-	statSync,
+	realpathSync,
 } from "node:fs";
-import { basename, join, relative, sep } from "node:path";
+import { basename, dirname, join, relative, sep } from "node:path";
+import { PrivatePathError } from "@hudson/store/errors";
+import { isWithinCanonicalRoot, openWorkspaceFileNoFollowFd } from "@hudson/store/fs";
 import { ToolExecutionError } from "../types.ts";
 import { MAX_READ_FILE_BYTES } from "./shared.ts";
 
@@ -26,26 +26,57 @@ type SafeReadDescriptorResult =
 	| { readonly kind: "directory" }
 	| { readonly kind: "file"; readonly bytes: Buffer };
 
-export function readRegularFileOrDir(
+type SafeOpenStreamResult =
+	| { readonly kind: "missing" }
+	| { readonly kind: "directory" }
+	| { readonly kind: "file"; readonly fd: number; readonly size: number };
+
+export function openRegularFileOrDirStream(
 	toolName: string,
 	absolutePath: string,
 	displayPath: string,
 	maxFileBytes: number,
-): SafeReadDescriptorResult {
-	const openFlags =
-		fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0) | (fsConstants.O_NOFOLLOW ?? 0);
+	workspaceRoot?: string,
+): SafeOpenStreamResult {
+	const existing = lstatSync(absolutePath, { throwIfNoEntry: false });
+	if (!existing) return { kind: "missing" };
+	if (existing.isSymbolicLink()) {
+		throw new ToolExecutionError({
+			code: "invalid_arguments",
+			toolName,
+			message: `Refusing to read non-regular file ${displayPath}.`,
+		});
+	}
+	if (existing.isDirectory()) return { kind: "directory" };
+	if (!existing.isFile()) {
+		throw new ToolExecutionError({
+			code: "invalid_arguments",
+			toolName,
+			message: `Refusing to read non-regular file ${displayPath}.`,
+		});
+	}
+	let openRoot = dirname(absolutePath);
+	let openSegments: readonly string[] = [basename(absolutePath)];
+	if (workspaceRoot !== undefined) {
+		try {
+			const realRoot = realpathSync(workspaceRoot);
+			if (isWithinCanonicalRoot(absolutePath, realRoot) && absolutePath !== realRoot) {
+				openRoot = realRoot;
+				openSegments = relative(realRoot, absolutePath).split(sep).filter(Boolean);
+			}
+		} catch {}
+	}
 	let fd: number;
 	try {
-		fd = openSync(absolutePath, openFlags);
+		fd = openWorkspaceFileNoFollowFd(openRoot, openSegments, false, { allowHardLinks: true });
 	} catch (error) {
+		const cause = error instanceof PrivatePathError ? error.cause : error;
 		const code =
-			error instanceof Error && "code" in error && typeof error.code === "string"
-				? error.code
+			cause instanceof Error && "code" in cause && typeof cause.code === "string"
+				? cause.code
 				: undefined;
-		if (code === "ENOENT") {
-			return { kind: "missing" };
-		}
-		if (code === "ENXIO" || code === "EOPNOTSUPP") {
+		if (code === "ENOENT") return { kind: "missing" };
+		if (code === "ENXIO" || code === "EOPNOTSUPP" || error instanceof PrivatePathError) {
 			throw new ToolExecutionError({
 				code: "invalid_arguments",
 				toolName,
@@ -59,13 +90,14 @@ export function readRegularFileOrDir(
 		});
 	}
 
-	// invariant(07 §4): validate regular file type via fstat on the non-blocking descriptor and cap bytes before reading so FIFOs and multi-GB files never hang or OOM the event loop
 	try {
 		const st = fstatSync(fd);
 		if (st.isDirectory()) {
+			closeSync(fd);
 			return { kind: "directory" };
 		}
 		if (!st.isFile()) {
+			closeSync(fd);
 			throw new ToolExecutionError({
 				code: "invalid_arguments",
 				toolName,
@@ -73,18 +105,43 @@ export function readRegularFileOrDir(
 			});
 		}
 		if (st.size > maxFileBytes) {
+			closeSync(fd);
 			throw new ToolExecutionError({
 				code: "failed",
 				toolName,
 				message: `File ${displayPath} (${st.size} bytes) exceeds maximum readable size of ${maxFileBytes} bytes.`,
 			});
 		}
+		return { kind: "file", fd, size: st.size };
+	} catch (error) {
+		try {
+			closeSync(fd);
+		} catch {}
+		throw error;
+	}
+}
+
+export function readRegularFileOrDir(
+	toolName: string,
+	absolutePath: string,
+	displayPath: string,
+	maxFileBytes: number,
+	workspaceRoot?: string,
+): SafeReadDescriptorResult {
+	const opened = openRegularFileOrDirStream(
+		toolName,
+		absolutePath,
+		displayPath,
+		maxFileBytes,
+		workspaceRoot,
+	);
+	if (opened.kind !== "file") return opened;
+	const { fd, size } = opened;
+	// invariant(07 §4): validate regular file type via fstat on the non-blocking descriptor and cap bytes before reading so FIFOs and multi-GB files never hang or OOM the event loop
+	try {
 		const chunks: Buffer[] = [];
 		let totalRead = 0;
-		const chunkSize = Math.min(
-			65_536,
-			Math.max(4_096, st.size > 0 ? Math.min(st.size, 65_536) : 65_536),
-		);
+		const chunkSize = Math.min(65_536, Math.max(4_096, size > 0 ? Math.min(size, 65_536) : 65_536));
 		for (;;) {
 			const remaining = maxFileBytes - totalRead + 1;
 			const toRead = Math.min(chunkSize, remaining);
@@ -183,7 +240,10 @@ export function collectFiles(
 	let skipped = 0;
 	let unreadable = 0;
 	const selected = fileSelector(targetAbs, options.glob);
-	const st = statSync(targetAbs);
+	const st = lstatSync(targetAbs);
+	if (st.isSymbolicLink()) {
+		return { files: [], totalMatched: 0, skipped: 1, unreadable: 0 };
+	}
 	if (st.isFile()) {
 		const matched = !selected || selected(targetAbs);
 		return {

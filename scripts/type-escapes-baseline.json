@@ -49,9 +49,6 @@
 		"packages/host/src/ssp/event-sources.ts": {
 			"double-assertion": 2
 		},
-		"packages/inference/src/providers/anthropic.ts": {
-			"double-assertion": 1
-		},
 		"packages/protocol/src/trust.ts": {
 			"double-assertion": 1
 		},

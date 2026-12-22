@@ -1,4 +1,10 @@
 import { hexEncode, randomBytes } from "@hudson/protocol/crypto";
+import {
+	awaitPidExit,
+	killGroupUntilEmptySync,
+	readProcessStartInfoSync,
+	waitidNoWaitSync,
+} from "@hudson/store/proc-lifecycle";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -77,42 +83,15 @@ function readNdjsonStream(
 }
 
 function readProcessStartSignatureFromOs(pid: number): Effect.Effect<ProcessStartInfo | null> {
-	if (!Number.isSafeInteger(pid) || pid <= 1) return Effect.succeed(null);
-	return Effect.tryPromise({
-		try: async () => {
-			const proc = Bun.spawn(["/bin/ps", "-o", "pgid=,lstart=,comm=", "-p", String(pid)], {
-				stdin: "ignore",
-				stdout: "pipe",
-				stderr: "ignore",
-				env: { PATH: "/bin:/usr/bin", LC_ALL: "C", TZ: "UTC" },
-			});
-			const stdout = await new Response(proc.stdout).text();
-			const code = await proc.exited;
-			if (code !== 0) return null;
-			const line = stdout.trim();
-			if (!line) return null;
-			const match =
-				/^(\d+)\s+([A-Za-z]{3}\s+[A-Za-z]{3}\s+\d+\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s+(.+)$/u.exec(
-					line,
-				);
-			if (!match) return null;
-			return {
-				pgid: Number(match[1]),
-				startSignature: match[2] ?? "",
-				command: (match[3] ?? "").trim(),
-			};
-		},
-		catch: () => null,
-	}).pipe(
-		Effect.timeoutOption(Duration.seconds(3)),
-		Effect.map((opt) => (opt._tag === "Some" ? opt.value : null)),
-		Effect.orElseSucceed(() => null),
-	);
+	return Effect.sync(() => readProcessStartInfoSync(pid));
 }
 
 const systemProcessProbe: ProcessIdentityProbe = {
 	readStartSignature: readProcessStartSignatureFromOs,
 	sendGroupSignal: (targetPidOrPgid, signal) => {
+		if (signal === "SIGKILL" && process.platform !== "win32" && targetPidOrPgid < -1) {
+			return killGroupUntilEmptySync(-targetPidOrPgid, { leaderPid: -targetPidOrPgid });
+		}
 		try {
 			process.kill(targetPidOrPgid, signal);
 			return true;
@@ -184,6 +163,19 @@ export function terminateProcessGroup(
 				Effect.map((opt) => opt._tag === "Some"),
 			);
 			if (exitedInGrace) {
+				probe.sendGroupSignal(target, "SIGKILL");
+				return true;
+			}
+		} else if (!options?.probe) {
+			const exitedEarly = yield* Effect.gen(function* () {
+				const st = waitidNoWaitSync(identity.pid);
+				if (st === "exited" || st === "echild") {
+					const info = readProcessStartInfoSync(identity.pid);
+					if (!info || info.isZombieOrExiting) return true;
+				}
+				return yield* awaitPidExit(identity.pid, graceMs);
+			});
+			if (exitedEarly) {
 				probe.sendGroupSignal(target, "SIGKILL");
 				return true;
 			}

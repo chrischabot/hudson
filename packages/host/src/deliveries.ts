@@ -1,6 +1,8 @@
 import { canonicalJson } from "@hudson/protocol/canonical";
 import { derivedKey, hexEncode, sha256 } from "@hudson/protocol/crypto";
 import type { SqliteSyncTx } from "@hudson/store/sqlite";
+import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import { HostCallError, type HostStoreError } from "./errors.ts";
 import type { HostStoreWorkerService } from "./store.ts";
@@ -101,6 +103,11 @@ export interface DeliveryLedgerService {
 		},
 	) => Effect.Effect<readonly DeliveryRow[], HostStoreError>;
 	readonly highWaterSeq: (threadId: string) => Effect.Effect<number, HostStoreError>;
+	readonly awaitSettled: (
+		deliveryId: string,
+		threadId: string,
+		maxWaitMs?: number,
+	) => Effect.Effect<void, HostStoreError>;
 }
 
 const utf8Encoder = new TextEncoder();
@@ -354,50 +361,82 @@ export function makeDeliveryLedger(
 			{ priority: "priority" },
 		);
 
-	const settle: DeliveryLedgerService["settle"] = (input) =>
-		store.write((tx, nowMs) => {
-			const res = tx.run(
-				`UPDATE deliveries
-				 SET state = 'settled', result_json = ?, settled_ms = ?, updated_ms = ?
-				 WHERE delivery_id = ? AND runner_instance_id = ? AND state = 'handed'`,
-				canonicalJson(input.result),
-				nowMs,
-				nowMs,
-				input.deliveryId,
-				input.runnerInstanceId,
-			);
-			return res.changes > 0;
+	const settledWaiters = new Map<
+		string,
+		{ readonly threadId: string; readonly waiters: Set<Deferred.Deferred<void>> }
+	>();
+	const wakeWaiters = (waiters: readonly Deferred.Deferred<void>[]) =>
+		waiters.length === 0
+			? Effect.void
+			: Effect.forEach(waiters, (waiter) => Deferred.succeed(waiter, undefined), { discard: true });
+	const wakeDelivery = (deliveryId: string) =>
+		Effect.suspend(() => {
+			const entry = settledWaiters.get(deliveryId);
+			if (!entry) return Effect.void;
+			settledWaiters.delete(deliveryId);
+			return wakeWaiters([...entry.waiters]);
+		});
+	const wakeThreadWaiters = (threadId: string) =>
+		Effect.suspend(() => {
+			const waiters: Deferred.Deferred<void>[] = [];
+			for (const [deliveryId, entry] of [...settledWaiters.entries()]) {
+				if (entry.threadId !== threadId) continue;
+				settledWaiters.delete(deliveryId);
+				waiters.push(...entry.waiters);
+			}
+			return wakeWaiters(waiters);
 		});
 
+	const settle: DeliveryLedgerService["settle"] = (input) =>
+		store
+			.write((tx, nowMs) => {
+				const res = tx.run(
+					`UPDATE deliveries
+				 SET state = 'settled', result_json = ?, settled_ms = ?, updated_ms = ?
+				 WHERE delivery_id = ? AND runner_instance_id = ? AND state = 'handed'`,
+					canonicalJson(input.result),
+					nowMs,
+					nowMs,
+					input.deliveryId,
+					input.runnerInstanceId,
+				);
+				return res.changes > 0;
+			})
+			.pipe(Effect.tap((settled) => (settled ? wakeDelivery(input.deliveryId) : Effect.void)));
+
 	const withdraw: DeliveryLedgerService["withdraw"] = (input) =>
-		store.write((tx, nowMs) => {
-			const res = tx.run(
-				`UPDATE deliveries
+		store
+			.write((tx, nowMs) => {
+				const res = tx.run(
+					`UPDATE deliveries
 				 SET state = 'withdrawn', result_json = ?, updated_ms = ?
 				 WHERE thread_id = ? AND request_id = ? AND state IN ('received', 'held', 'pending')`,
-				canonicalJson({ withdrawn: true, reason: input.reason ?? "user" }),
-				nowMs,
-				input.threadId,
-				input.requestId,
-			);
-			return res.changes > 0;
-		});
+					canonicalJson({ withdrawn: true, reason: input.reason ?? "user" }),
+					nowMs,
+					input.threadId,
+					input.requestId,
+				);
+				return res.changes > 0;
+			})
+			.pipe(Effect.tap((changed) => (changed ? wakeThreadWaiters(input.threadId) : Effect.void)));
 
 	const holdPendingForThread: DeliveryLedgerService["holdPendingForThread"] = (
 		threadId,
 		holdReason,
 	) =>
-		store.write((tx, nowMs) => {
-			const res = tx.run(
-				`UPDATE deliveries
+		store
+			.write((tx, nowMs) => {
+				const res = tx.run(
+					`UPDATE deliveries
 				 SET state = 'held', hold_reason = ?, updated_ms = ?
 				 WHERE thread_id = ? AND state IN ('received', 'pending')`,
-				holdReason,
-				nowMs,
-				threadId,
-			);
-			return res.changes;
-		});
+					holdReason,
+					nowMs,
+					threadId,
+				);
+				return res.changes;
+			})
+			.pipe(Effect.tap((count) => (count > 0 ? wakeThreadWaiters(threadId) : Effect.void)));
 
 	const releaseHeldForThread: DeliveryLedgerService["releaseHeldForThread"] = (
 		threadId,
@@ -532,6 +571,40 @@ export function makeDeliveryLedger(
 			return row?.max_seq ?? 0;
 		});
 
+	const awaitSettled: DeliveryLedgerService["awaitSettled"] = (
+		deliveryId,
+		threadId,
+		maxWaitMs = 5_000,
+	) =>
+		Effect.gen(function* () {
+			const deferred = yield* Deferred.make<void>();
+			let entry = settledWaiters.get(deliveryId);
+			if (!entry) {
+				entry = { threadId, waiters: new Set() };
+				settledWaiters.set(deliveryId, entry);
+			}
+			entry.waiters.add(deferred);
+			const unregister = Effect.sync(() => {
+				const current = settledWaiters.get(deliveryId);
+				if (!current) return;
+				current.waiters.delete(deferred);
+				if (current.waiters.size === 0) settledWaiters.delete(deliveryId);
+			});
+			return yield* Effect.gen(function* () {
+				const row = yield* store.read((tx) =>
+					tx.get<{ readonly state: DeliveryState }>(
+						"SELECT state FROM deliveries WHERE delivery_id = ?",
+						deliveryId,
+					),
+				);
+				if (!row || (row.state !== "pending" && row.state !== "handed")) return;
+				yield* Deferred.await(deferred).pipe(
+					Effect.timeoutOption(Duration.millis(maxWaitMs)),
+					Effect.asVoid,
+				);
+			}).pipe(Effect.ensuring(unregister));
+		});
+
 	return {
 		admit,
 		admitWake,
@@ -544,5 +617,6 @@ export function makeDeliveryLedger(
 		reclaimOrphanedHanded,
 		listForThread,
 		highWaterSeq,
+		awaitSettled,
 	};
 }

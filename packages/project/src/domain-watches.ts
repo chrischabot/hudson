@@ -1,3 +1,4 @@
+import { MAX_ADAPTIVE_WAKE_INTERVAL_MS } from "@hudson/events/wake";
 import { canonicalJson, sha256Hex } from "@hudson/protocol/canonical";
 import { ConnectorRead, type ConnectorReply } from "@hudson/protocol/executive-connectors";
 import { DailyWatchTimes, nextDailyWatchTime } from "@hudson/protocol/frontstage";
@@ -6,6 +7,7 @@ import type { SqliteSyncTx } from "@hudson/store/sqlite";
 import * as Schema from "effect/Schema";
 import { RefusalSignal } from "./refusals.ts";
 import { admitSignal } from "./signals.ts";
+import { driveTargetWakeMachineSync } from "./wake-pace.ts";
 
 const Key = Schema.NonEmptyString.check(Schema.isMaxLength(128));
 const Value = Schema.Union([Schema.String, Schema.Finite, Schema.Boolean]);
@@ -269,6 +271,18 @@ export function recordScan(
 		);
 
 	const more = available && typeof reply.next === "string" && watch.pages_in_slot < 3;
+	const wakeState = more
+		? null
+		: driveTargetWakeMachineSync(tx, {
+				targetId: `watch:${spec.source}`,
+				account: false,
+				baseIntervalMs: spec.intervalMs,
+				maxIntervalMs: Math.max(spec.intervalMs, MAX_ADAPTIVE_WAKE_INTERVAL_MS),
+				idleBatchesBeforeBackoff: 10,
+				nowMs: now,
+				outcome: { kind: "idle_tick", acted: !available || records.length > 0 },
+			});
+	const stepMs = Math.max(spec.intervalMs, wakeState?.currentIntervalMs ?? spec.intervalMs);
 	tx.run(
 		"UPDATE domain_watches SET health=?,pages_in_slot=?,next_ms=?,lease_ms=0 WHERE source=? AND next_ms=?",
 		available ? "healthy" : "unavailable",
@@ -277,7 +291,7 @@ export function recordScan(
 			? slot
 			: spec.timesUtc
 				? nextDailyWatchTime(Math.max(now, slot), spec.timesUtc)
-				: slot + (Math.floor(Math.max(0, now - slot) / spec.intervalMs) + 1) * spec.intervalMs,
+				: slot + (Math.floor(Math.max(0, now - slot) / stepMs) + 1) * stepMs,
 		spec.source,
 		slot,
 	);

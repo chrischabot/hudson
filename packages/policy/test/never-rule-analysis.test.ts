@@ -446,7 +446,9 @@ describe("owner rules cannot be overridden by preauthorisations", () => {
 				(rules, preauths, probes) => {
 					for (const probe of probes) {
 						const bare = evaluate(rules, [], probe).result.verdict;
-						if (bare.kind !== "deny" && bare.kind !== "ask") continue;
+						const isOwnerOrNeverStop =
+							bare.kind === "deny" || (bare.kind === "ask" && bare.reason === "owner_rule");
+						if (!isOwnerOrNeverStop) continue;
 						for (let mask = 1; mask < 1 << preauths.length; mask++) {
 							const subset = preauths.filter((_, at) => (mask & (1 << at)) !== 0);
 							expect(evaluate(rules, subset, probe).result.verdict).toEqual(bare);

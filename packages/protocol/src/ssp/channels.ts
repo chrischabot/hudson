@@ -61,6 +61,7 @@ const ChannelBinding = stored({
 export const channelsContracts = {
 	"channel.bindings.list": {
 		mutation: false,
+		replay: "safe",
 		params: args({
 			status: Schema.optionalKey(
 				args({
@@ -79,6 +80,7 @@ export const channelsContracts = {
 	},
 	"channel.binding.create": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			platform: Schema.String,
 			label: Schema.String,
@@ -101,6 +103,7 @@ export const channelsContracts = {
 	},
 	"channel.binding.update": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			bindingId: BindingIdString,
 			label: Schema.optionalKey(Schema.String),
@@ -115,11 +118,13 @@ export const channelsContracts = {
 	},
 	"channel.binding.remove": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ bindingId: BindingIdString }),
 		result: stored({}),
 	},
 	"channel.binding.check": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ bindingId: BindingIdString, send: Schema.optionalKey(Schema.Boolean) }),
 		result: stored({
 			checks: stored({
@@ -132,11 +137,13 @@ export const channelsContracts = {
 	},
 	"channel.link.begin": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ bindingId: BindingIdString }),
 		result: stored({ code: Schema.String, expiresAt: NonNegInt, instructions: Schema.String }),
 	},
 	"channel.identities.list": {
 		mutation: false,
+		replay: "safe",
 		params: args({ bindingId: BindingIdString }),
 		result: stored({
 			identities: Schema.Array(
@@ -161,6 +168,7 @@ export const channelsContracts = {
 	},
 	"channel.identity.approve": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			bindingId: BindingIdString,
 			platformUserId: Schema.String,
@@ -171,11 +179,13 @@ export const channelsContracts = {
 	},
 	"channel.identity.remove": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ bindingId: BindingIdString, platformUserId: Schema.String }),
 		result: stored({}),
 	},
 	"channel.routes.list": {
 		mutation: false,
+		replay: "safe",
 		params: args({ bindingId: Schema.optionalKey(BindingIdString) }),
 		result: stored({
 			routes: Schema.Array(
@@ -193,6 +203,7 @@ export const channelsContracts = {
 	},
 	"channel.route.put": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			route: args({
 				bindingId: BindingIdString,
@@ -208,6 +219,7 @@ export const channelsContracts = {
 	},
 	"channel.route.remove": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			bindingId: BindingIdString,
 			matchKind: Schema.Literals(["conversation", "channel", "binding"]),
@@ -217,6 +229,7 @@ export const channelsContracts = {
 	},
 	"channel.notices.list": {
 		mutation: false,
+		replay: "safe",
 		params: args({ limit: OptionalLimit100, cursor: Schema.optionalKey(Schema.String) }),
 		result: stored({
 			notices: Schema.Array(
@@ -237,6 +250,7 @@ export const channelsContracts = {
 	},
 	"channel.notify.preferences.get": {
 		mutation: false,
+		replay: "safe",
 		params: args({}),
 		result: stored({
 			timezone: Schema.String,
@@ -257,6 +271,7 @@ export const channelsContracts = {
 	},
 	"channel.notify.preferences": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			quietHours: Schema.NullOr(
 				args({
@@ -277,15 +292,27 @@ export const channelsContracts = {
 		}),
 		result: stored({ rev: NonNegInt, applied: Schema.Boolean }),
 	},
-	"channel.send": { mutation: true, params: ChannelPostParams, result: ChannelOutputAck },
-	"channel.reply": { mutation: true, params: ChannelPostParams, result: ChannelOutputAck },
+	"channel.send": {
+		mutation: true,
+		replay: "idempotent_receipt",
+		params: ChannelPostParams,
+		result: ChannelOutputAck,
+	},
+	"channel.reply": {
+		mutation: true,
+		replay: "idempotent_receipt",
+		params: ChannelPostParams,
+		result: ChannelOutputAck,
+	},
 	"channel.sync": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({}),
 		result: stored({ syncedBindingIds: Schema.Array(NonEmptyText) }),
 	},
 	"channel.card.answer": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({
 			interactionId: NonEmptyText,
 			choice: NonEmptyText,
@@ -318,6 +345,7 @@ export const channelsContracts = {
 	},
 	"chief.briefing": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ dispatch: Schema.optionalKey(Schema.Boolean) }),
 		result: stored({
 			briefing: Schema.NullOr(
@@ -334,6 +362,7 @@ export const channelsContracts = {
 	},
 	"message.deliver": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: Schema.Union([
 			args({
 				sourceThreadId: ThreadIdString,

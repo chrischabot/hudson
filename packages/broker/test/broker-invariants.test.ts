@@ -152,7 +152,7 @@ describe("@hudson/broker end-to-end scenarios, fault injection, and properties",
 							},
 						});
 
-						expect(runtime.server.methodCount).toBe(83);
+						expect(runtime.server.methodCount).toBe(87);
 						expect(new Set(runtime.server.registeredMethods)).toEqual(new Set(bpMethodNames));
 
 						const socketPath = join(dir, "bp1.sock");

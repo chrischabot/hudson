@@ -168,7 +168,6 @@ export function createControllerScroller(runtime: ShellControllerRuntime) {
 		source: LiveThreadProjection | Stream.Stream<LiveThreadProjectionSnapshot>,
 	): Effect.Effect<void> =>
 		Effect.gen(function* () {
-			const stream = isLiveThreadProjection(source) ? source.changes : source;
 			if (isLiveThreadProjection(source)) {
 				internalProjections.set(threadId, source);
 				const snap = source.getSnapshotSync();
@@ -183,8 +182,9 @@ export function createControllerScroller(runtime: ShellControllerRuntime) {
 					});
 				});
 				yield* Scope.addFinalizer(controllerScope, Effect.sync(unsub));
+				return;
 			}
-			yield* Stream.runForEach(stream, (snap) =>
+			yield* Stream.runForEach(source, (snap) =>
 				Effect.sync(() => {
 					applyReconciledThreadRows(threadId, snap.rows, {
 						conversationId: snap.conversationId,
@@ -324,10 +324,6 @@ export function createControllerScroller(runtime: ShellControllerRuntime) {
 				});
 				threadRuns.set(threadId, run);
 				const result = yield* projection.ingest(settled);
-				applyReconciledThreadRows(threadId, result.snapshot.rows, {
-					conversationId: result.snapshot.conversationId,
-					historyGeneration: result.snapshot.historyGeneration,
-				});
 				const ingested = state.workspace.threads[threadId];
 				if (ingested !== undefined && ingested.running !== run.user > run.end) {
 					state.workspace = {

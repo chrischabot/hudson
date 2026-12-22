@@ -153,7 +153,7 @@ test("J20 desktop dispatch, phone inspection and paired answer survive offline r
 	await confirmObjective(desktop);
 	await until(async () => (worker ? true : undefined));
 	await phone.getByRole("button", { name: /specialists? active/ }).click();
-	const drawer = phone.getByRole("complementary", { name: "Backstage Drawer" });
+	const drawer = phone.getByRole("complementary", { name: "Team & Plan Drawer" });
 	await drawer.getByRole("heading", { name: goal }).waitFor();
 	expect(await drawer.locator('[data-slot="ui-stage-track"]').count()).toBe(1);
 	const specialist = drawer
@@ -203,7 +203,7 @@ test("J20 desktop dispatch, phone inspection and paired answer survive offline r
 	});
 	await phone.keyboard.press("Escape");
 	await chief.page.getByRole("button", { name: /specialists? active/ }).click();
-	await chief.page.getByRole("complementary", { name: "Backstage Drawer" }).waitFor();
+	await chief.page.getByRole("complementary", { name: "Team & Plan Drawer" }).waitFor();
 	await chief.page.locator(`[data-room-action="log"][data-room-value="${opsThreadId}"]`).click();
 	await chief.page.locator("pre").filter({ hasText: chiefMarker }).waitFor();
 	await chief.page.keyboard.press("Escape");

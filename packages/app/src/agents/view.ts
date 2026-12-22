@@ -1,7 +1,10 @@
 import type * as Html from "@effect/ui/html/Html";
+import { HudsonTeamProposalCardView } from "@hudson/elements/ui-spec-view";
+import type { HarnessKind, ThinkingLevel } from "@hudson/protocol/harness-models";
+import type { TeamProposalCardProps } from "@hudson/shared/ui-catalog";
 import { renderIcon } from "@hudson/ui";
 import { sourceMark } from "../inbox/rows.ts";
-import { type Choice, pickerSections, type Section } from "./choices.ts";
+import { agentChoices, type Choice, pickerSections, type Section } from "./choices.ts";
 import type { PickerData } from "./model.ts";
 import { EFFORTS, HARNESSES } from "./names.ts";
 
@@ -281,5 +284,82 @@ export function AgentPickerView<Msg>(
 							: "",
 					),
 			),
+	);
+}
+
+export interface ProposalAgentSelection {
+	readonly roleId: string;
+	readonly hostId: string;
+	readonly harness: HarnessKind;
+	readonly profileId: string;
+	readonly generation: number;
+	readonly model: string;
+	readonly effort?: ThinkingLevel | undefined;
+}
+
+export function applyProposalRoleChoice(
+	proposal: TeamProposalCardProps,
+	roleId: string,
+	data: PickerData,
+	choiceKeyValue: string,
+	effortOverride?: string,
+): TeamProposalCardProps {
+	const found = agentChoices(data.accounts, data.favorites)
+		.flatMap((group) => group.choices)
+		.find((c) => c.key === choiceKeyValue);
+	const source = found?.source;
+	if (!found) return proposal;
+	return {
+		...proposal,
+		roles: proposal.roles.map((role) => {
+			if (role.id !== roleId) return role;
+			const effort = (
+				effortOverride && found.efforts.includes(effortOverride as ThinkingLevel)
+					? effortOverride
+					: role.effort
+			) as ThinkingLevel | undefined;
+			if (!source) {
+				const { effort: _drop, ...rest } = role;
+				return { ...rest, harness: "native", model: "default" };
+			}
+			return {
+				...role,
+				harness: source.entry.connection.harness,
+				model: source.slug,
+				...(effort ? { effort } : {}),
+			};
+		}),
+	};
+}
+
+export function TeamProposalCardWithPicker<Msg>(
+	h: Html.H<Msg>,
+	options: {
+		readonly proposal: TeamProposalCardProps;
+		readonly activePicker?: { readonly roleId: string; readonly data: PickerData } | undefined;
+		readonly onPickAgent: (payload: {
+			readonly proposalId: string;
+			readonly roleId: string;
+			readonly anchor: string;
+		}) => Msg;
+		readonly onLaunch: (proposal: TeamProposalCardProps) => Msg;
+		readonly onPickerEvent: PickerEmit<Msg>;
+	},
+) {
+	return h.div.attr("data-slot", "team-proposal-picker-host").children(
+		HudsonTeamProposalCardView(h, {
+			key: `team-proposal:${options.proposal.proposalId}`,
+			props: { proposal: options.proposal },
+			onEmit: {
+				PickAgent: (payload) => options.onPickAgent(payload),
+				Launch: ({ proposal }) => options.onLaunch(proposal),
+			},
+		}),
+		options.activePicker
+			? AgentPickerView(h, {
+					data: options.activePicker.data,
+					emit: options.onPickerEvent,
+				})
+			: null,
 	);
 }

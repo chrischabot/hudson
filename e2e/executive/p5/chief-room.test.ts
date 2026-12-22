@@ -99,7 +99,7 @@ test("The Chief's Backstage names the Chief, and its History and Log read as lab
 		);
 	}
 	await page.getByRole("button", { name: /specialists? active/ }).click();
-	const drawer = page.getByRole("complementary", { name: "Backstage Drawer" });
+	const drawer = page.getByRole("complementary", { name: "Team & Plan Drawer" });
 	await drawer.getByText("Your Chief of staff has not written down a plan or goals yet.").waitFor();
 	expect(await drawer.textContent()).not.toContain("project manager");
 	const inspector = drawer.getByRole("region", { name: "Inspector" });

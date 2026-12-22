@@ -174,6 +174,7 @@ interface InferenceTransferDeps {
 		profileId: typeof InferenceProfileId.Type,
 	) => Effect.Effect<TransferRegistration | undefined, HostCallError>;
 	readonly readKv: (key: string) => Effect.Effect<unknown, HostCallError>;
+	readonly deleteKv?: (key: string) => Effect.Effect<void>;
 	readonly install: (
 		record: ProtectedSessionRecord,
 		receipt: { readonly key: string; readonly value: unknown },
@@ -542,11 +543,21 @@ export function makeInferenceTransfer(deps: InferenceTransferDeps) {
 					profileId: record.profileId,
 					sealed: input.sealed,
 				});
-				const previous = yield* deps.readKv(`${IMPORT_PREFIX}${transferId}`);
+				const receiptKey = `${IMPORT_PREFIX}${transferId}`;
+				const previous = yield* deps.readKv(receiptKey);
 				if (Schema.is(ImportReceipt)(previous)) {
 					if (previous.profileId !== record.profileId)
 						return yield* forbidden("That transfer was already imported for another profile.");
-					return { profileId: previous.profileId, generation: 1 as const, sig: previous.sig };
+					const profileState = yield* deps
+						.readKv(`inference_profile:${previous.profileId}`)
+						.pipe(Effect.orElseSucceed(() => undefined));
+					const admissionPending =
+						profileState !== null &&
+						typeof profileState === "object" &&
+						(profileState as { readonly admission?: unknown }).admission === "unchecked";
+					if (!admissionPending) {
+						return { profileId: previous.profileId, generation: 1 as const, sig: previous.sig };
+					}
 				}
 				const derived = yield* Effect.try({
 					try: () => deriveProfileId(record.clientId, record.accountSubject, record.issuer),
@@ -567,38 +578,44 @@ export function makeInferenceTransfer(deps: InferenceTransferDeps) {
 				const now = yield* Clock.currentTimeMillis;
 				const sessionRef = Schema.decodeUnknownSync(SessionId)(deps.nextId("ses"));
 				const sig = base64UrlEncode(p256Sign(identity.signingPrivateKey, message));
-				yield* deps.install(
-					{
-						sessionRef,
-						profileId: record.profileId,
-						issuer: record.issuer,
-						clientId: record.clientId,
-						accessToken: record.accessToken,
-						refreshToken: record.refreshToken,
-						tokenId: record.tokenId,
-						accountSubject: record.accountSubject,
-						...(record.email !== undefined ? { email: record.email } : {}),
-						...(record.displayName !== undefined ? { displayName: record.displayName } : {}),
-						scopes: [...record.scopes],
-						expiresAtMs: record.expiresAtMs,
-						earliestRefreshAtMs: record.earliestRefreshAtMs,
-						obtainedAtMs: record.obtainedAtMs,
-						generation: 1,
-						updatedAtMs: now,
-						state: "ok",
-						refusedRefreshSha256: [],
-						pendingRotation: null,
-					},
-					{
-						key: `${IMPORT_PREFIX}${transferId}`,
-						value: { profileId: record.profileId, sig, source: transferred.source },
-					},
-				);
+				const sessionRecord: ProtectedSessionRecord = {
+					sessionRef,
+					profileId: record.profileId,
+					issuer: record.issuer,
+					clientId: record.clientId,
+					accessToken: record.accessToken,
+					refreshToken: record.refreshToken,
+					tokenId: record.tokenId,
+					accountSubject: record.accountSubject,
+					...(record.email !== undefined ? { email: record.email } : {}),
+					...(record.displayName !== undefined ? { displayName: record.displayName } : {}),
+					scopes: [...record.scopes],
+					expiresAtMs: record.expiresAtMs,
+					earliestRefreshAtMs: record.earliestRefreshAtMs,
+					obtainedAtMs: record.obtainedAtMs,
+					generation: 1,
+					updatedAtMs: now,
+					state: "ok",
+					refusedRefreshSha256: [],
+					pendingRotation: null,
+				};
+				yield* deps.install(sessionRecord, {
+					key: receiptKey,
+					value: { profileId: record.profileId, sig, source: transferred.source },
+				});
 				const admitted = yield* Effect.result(
 					deps.admit(record.profileId, yield* decode(RequestId, "Invalid request id.")(requestId)),
 				);
 				if (admitted._tag === "Failure") {
 					yield* deps.forget(record.profileId, sessionRef);
+					if (deps.deleteKv) {
+						yield* deps.deleteKv(receiptKey).pipe(Effect.ignore);
+					} else {
+						yield* deps
+							.install(sessionRecord, { key: receiptKey, value: null })
+							.pipe(Effect.ignore);
+						yield* deps.forget(record.profileId, sessionRef);
+					}
 					return yield* new HostCallError({
 						code: "unavailable",
 						message: `The transferred subscription failed admission on this host: ${admitted.failure.message}`,

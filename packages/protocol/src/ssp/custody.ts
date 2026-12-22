@@ -16,20 +16,33 @@ const CustodyStatus = stored({
 });
 
 export const custodyContracts = {
-	"inference.custody.status": { mutation: false, params: args({}), result: CustodyStatus },
-	"inference.custody.freeze": { mutation: true, params: args({}), result: CustodyStatus },
+	"inference.custody.status": {
+		mutation: false,
+		replay: "safe",
+		params: args({}),
+		result: CustodyStatus,
+	},
+	"inference.custody.freeze": {
+		mutation: true,
+		replay: "idempotent_receipt",
+		params: args({}),
+		result: CustodyStatus,
+	},
 	"inference.custody.adopt": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ epoch: IntAboveZero }),
 		result: CustodyStatus,
 	},
 	"inference.custody.retire": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ successorEpoch: IntAboveZero }),
 		result: CustodyStatus,
 	},
 	"inference.custody.unfreeze": {
 		mutation: true,
+		replay: "idempotent_receipt",
 		params: args({ successorEpoch: IntAboveZero }),
 		result: CustodyStatus,
 	},

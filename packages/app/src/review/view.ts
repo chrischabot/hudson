@@ -1,5 +1,6 @@
 import type * as Html from "@effect/ui/html/Html";
-import { renderIcon } from "@hudson/ui";
+import type * as View from "@effect/ui/View";
+import { Badge, renderIcon } from "@hudson/ui";
 import { sharedPins } from "../shared/pins.ts";
 import { sharePill, shareSheet } from "../shared/sheet-view.ts";
 import { hueOf } from "../shared/words.ts";
@@ -60,7 +61,7 @@ function stage<Msg>(
 							title: data.place.against
 								? data.names[key === "now" ? 1 : 0]
 								: `${artifact?.title ?? "Preview"}${key === "before" ? ", before the changes" : ""}`,
-							sandbox: "allow-scripts allow-forms",
+							sandbox: "allow-scripts",
 							referrerpolicy: "no-referrer",
 							"data-slot": "review-frame",
 						})
@@ -125,6 +126,19 @@ function stage<Msg>(
 		);
 }
 
+function rbtn<Msg>(
+	h: Html.H<Msg>,
+	emit: ReviewEmit<Msg>,
+	ev: Parameters<ReviewEmit<Msg>>[0],
+	attrs: Record<string, string>,
+	...children: readonly View.Input<Msg>[]
+) {
+	return h.button
+		.attrs({ type: "button", ...attrs })
+		.on("click", () => emit(ev))
+		.children(...children);
+}
+
 function pill<Msg>(
 	h: Html.H<Msg>,
 	options: {
@@ -163,66 +177,67 @@ export function ReviewView<Msg>(
 	const side = place.view === "side";
 	const title = data.artifact?.title ?? "Preview";
 	const waiting = staged(data.notes, place.digest).length;
-	const closeButton = h.button
-		.key("close")
-		.attrs({
-			type: "button",
+	const closeButton = rbtn(
+		h,
+		emit,
+		{ name: "close" },
+		{
 			"data-slot": "review-round",
 			"data-review-focus": "close",
 			"aria-label": "Close the preview",
 			title: "Close",
-		})
-		.on("click", () => emit({ name: "close" }))
-		.children(renderIcon(h, "close", { size: 17 }));
+		},
+		renderIcon(h, "close", { size: 17 }),
+	).key("close");
 	const tools = h.div
 		.key("tools")
 		.attr("data-slot", "review-tools")
 		.children(
 			h.div.attrs({ "data-slot": "review-devices", role: "group", "aria-label": "Size" }).children(
 				DEVICE_NAMES.map(([device, label]) =>
-					h.button
-						.key(device)
-						.attrs({
-							type: "button",
+					rbtn(
+						h,
+						emit,
+						{ name: "device", value: device },
+						{
 							"aria-label": label,
 							title: label,
 							"aria-pressed": data.device === device ? "true" : "false",
-						})
-						.on("click", () => emit({ name: "device", value: device }))
-						.children(glyph(h, device)),
+						},
+						glyph(h, device),
+					).key(device),
 				),
 			),
-			h.div.attr("data-slot", "review-route").children(
-				h.button
-					.attrs({ type: "button", "aria-label": "Reload this version", title: "Reload" })
-					.on("click", () => emit({ name: "reload" }))
-					.children(renderIcon(h, "refresh", { size: 14 })),
-				data.routes.length > 0
-					? h.button
-							.attrs({
-								type: "button",
-								"aria-expanded": data.menu === "routes" ? "true" : "false",
-							})
-							.on("click", () => emit({ name: "menu", value: "routes" }))
-							.children(
+			h.div
+				.attr("data-slot", "review-route")
+				.children(
+					rbtn(
+						h,
+						emit,
+						{ name: "reload" },
+						{ "aria-label": "Reload this version", title: "Reload" },
+						renderIcon(h, "refresh", { size: 14 }),
+					),
+					data.routes.length > 0
+						? rbtn(
+								h,
+								emit,
+								{ name: "menu", value: "routes" },
+								{ "aria-expanded": data.menu === "routes" ? "true" : "false" },
 								data.routes.find((entry) => entry.route === data.route)?.label ?? "Home",
 								renderIcon(h, "chevron-down", { size: 13 }),
 							)
-					: h.span.children("Home"),
-				data.menu === "routes"
-					? h.div
-							.attrs({ "data-slot": "review-menu", role: "group", "aria-label": "Pages" })
-							.children(
-								[{ label: "Home", route: "" }, ...data.routes].map(({ label, route }) =>
-									h.button
-										.key(route)
-										.attrs({ type: "button" })
-										.on("click", () => emit({ name: "route", value: route }))
-										.children(label),
-								),
-							)
-					: null,
-			),
+						: h.span.children("Home"),
+					data.menu === "routes"
+						? h.div
+								.attrs({ "data-slot": "review-menu", role: "group", "aria-label": "Pages" })
+								.children(
+									[{ label: "Home", route: "" }, ...data.routes].map(({ label, route }) =>
+										rbtn(h, emit, { name: "route", value: route }, {}, label).key(route),
+									),
+								)
+						: null,
+				),
 		);
 	const praise =
 		data.shared?.role === "guest" &&
@@ -230,11 +245,13 @@ export function ReviewView<Msg>(
 		!side &&
 		waiting === 0 &&
 		data.composer.text === ""
-			? h.button
-					.key("praise")
-					.attrs({ type: "button", "data-slot": "review-pill", "data-praise": "true" })
-					.on("click", () => emit({ name: "shared-praise" }))
-					.children("Looks good")
+			? rbtn(
+					h,
+					emit,
+					{ name: "shared-praise" },
+					{ "data-slot": "review-pill", "data-praise": "true" },
+					"Looks good",
+				).key("praise")
 			: null;
 	const comments = pill(h, {
 		label: returnedJob(data) ? "Changes" : "Comments",
@@ -248,36 +265,44 @@ export function ReviewView<Msg>(
 		.key("more")
 		.attr("data-slot", "review-more")
 		.children(
-			h.button
-				.attrs({
-					type: "button",
+			rbtn(
+				h,
+				emit,
+				{ name: "menu", value: "more" },
+				{
 					"data-slot": "review-round",
 					"aria-label": "More",
 					title: "More",
 					"aria-expanded": data.menu === "more" ? "true" : "false",
-				})
-				.on("click", () => emit({ name: "menu", value: "more" }))
-				.children(renderIcon(h, "more-horizontal", { size: 17 })),
+				},
+				renderIcon(h, "more-horizontal", { size: 17 }),
+			),
 			data.menu === "more"
 				? h.div.attrs({ "data-slot": "review-menu", role: "group", "aria-label": "More" }).children(
-						h.button
-							.attrs({ type: "button" })
-							.on("click", () => emit({ name: "actual" }))
-							.children(data.actual ? "Fit to the window" : "Show actual size"),
+						rbtn(
+							h,
+							emit,
+							{ name: "actual" },
+							{},
+							data.actual ? "Fit to the window" : "Show actual size",
+						),
 						returnedJob(data)
-							? h.button
-									.attrs({ type: "button" })
-									.on("click", () => emit({ name: "compare" }))
-									.children(data.before ? "Show only this version" : "Compare with before")
+							? rbtn(
+									h,
+									emit,
+									{ name: "compare" },
+									{},
+									data.before ? "Show only this version" : "Compare with before",
+								)
 							: null,
 						others.map((version) =>
-							h.button
-								.key(version.digest)
-								.attrs({ type: "button" })
-								.on("click", () => emit({ name: "version", value: version.digest }))
-								.children(
-									`Open version ${data.versions.indexOf(version) + 1} of ${data.versions.length}`,
-								),
+							rbtn(
+								h,
+								emit,
+								{ name: "version", value: version.digest },
+								{},
+								`Open version ${data.versions.indexOf(version) + 1} of ${data.versions.length}`,
+							).key(version.digest),
 						),
 					)
 				: null,
@@ -308,6 +333,7 @@ export function ReviewView<Msg>(
 					.children(glyph(h, icon, 17), label),
 			),
 		);
+	const pins = sharedPins(data);
 	return h.section
 		.attrs({
 			"data-slot": "review-root",
@@ -351,6 +377,28 @@ export function ReviewView<Msg>(
 				),
 			),
 			side ? tools : null,
+			pins.length > 0
+				? h.div
+						.attrs({ "data-slot": "review-pin-summary" })
+						.style({ display: "flex", alignItems: "center", gap: "6px" })
+						.children(
+							Badge(h, {
+								variant: "secondary",
+								children: `${pins.length} spatial pins`,
+							}),
+							...pins.slice(0, 6).map((pin, idx) =>
+								h.button
+									.key(pin.id)
+									.attrs({
+										type: "button",
+										"data-slot": "review-pin-jump",
+										"data-selected": String(data.selected === pin.id),
+									})
+									.on("click", () => emit({ name: "select", value: pin.id }))
+									.children(`#${idx + 1}`),
+							),
+						)
+				: null,
 			h.div
 				.key("body")
 				.attr("data-slot", "review-body")

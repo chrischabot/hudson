@@ -8,7 +8,6 @@ import type {
 } from "@anthropic-ai/sandbox-runtime";
 import { CommandId, ThreadId } from "@hudson/protocol/ids";
 import { args } from "@hudson/protocol/schema";
-
 import * as Schema from "effect/Schema";
 import {
 	type AccessContract,
@@ -457,6 +456,10 @@ interface ComposeWriteRootsInput {
 	readonly writeClosed?: HostWriteClosed;
 }
 
+function profileConflict(path: string, reason: string, code: string): never {
+	throw new ProfileConflictError({ path, reason, code });
+}
+
 async function composeProfileWriteRoots(
 	input: ComposeWriteRootsInput,
 	signal: AbortSignal,
@@ -483,53 +486,55 @@ async function composeProfileWriteRoots(
 			),
 		),
 	]);
-	if (!homes.includes(active)) {
-		throw new ProfileConflictError({
-			path: active,
-			reason: "Active channel is absent from signed homes",
-			code: "active_home_missing",
-		});
-	}
+	if (!homes.includes(active))
+		profileConflict(active, "Active channel is absent from signed homes", "active_home_missing");
 	const parsedThreadId = Schema.decodeUnknownSync(ThreadId)(closed.threadId);
-	const thread = join(active, "threads", parsedThreadId);
+	const threadsRoot = join(active, "threads");
+	const thread = join(threadsRoot, parsedThreadId);
 	const tmp = join(thread, "tmp");
-	if (temporary !== tmp || (await canonicalProfilePath(tmp)) !== tmp) {
-		throw new ProfileConflictError({
-			path: input.temporary,
-			reason: "Temporary directory must belong to the bound thread",
-			code: "temporary_mismatch",
-		});
-	}
+	if (temporary !== tmp || (await canonicalProfilePath(tmp)) !== tmp)
+		profileConflict(
+			input.temporary,
+			"Temporary directory must belong to the bound thread",
+			"temporary_mismatch",
+		);
 	const exceptions: string[] = [tmp];
 	if (closed.commandId !== undefined) {
 		const parsedCommandId = Schema.decodeUnknownSync(CommandId)(closed.commandId);
 		const journal = join(thread, "commands", parsedCommandId);
-		if ((await canonicalProfilePath(journal)) !== journal) {
-			throw new ProfileConflictError({
-				path: journal,
-				reason: "Command journal resolves outside its signed location",
-				code: "journal_escape",
-			});
-		}
+		if ((await canonicalProfilePath(journal)) !== journal)
+			profileConflict(
+				journal,
+				"Command journal resolves outside its signed location",
+				"journal_escape",
+			);
 		exceptions.push(journal);
 	}
 	for (const [index, workspace] of workspaces.entries()) {
 		const original =
 			index === 0 ? input.workspace : (input.additionalWorkspaces?.[index - 1] ?? workspace);
-		const insideHome = homes.some((home) => withinProfileRoot(workspace, home));
-		const lexicalHome = closed.channelHomes.some((home) => withinProfileRoot(original, home));
-		if (!insideHome && !lexicalHome) continue;
-		const checkout = ["work", "worktrees"].some((name) => {
-			const parent = join(active, name);
-			return workspace !== parent && withinProfileRoot(workspace, parent);
-		});
-		if (!checkout) {
-			throw new ProfileConflictError({
-				path: original,
-				reason: "Expected the bound checkout beneath work or worktrees",
-				code: "invalid_checkout_location",
-			});
-		}
+		if (
+			!homes.some((home) => withinProfileRoot(workspace, home)) &&
+			!closed.channelHomes.some((home) => withinProfileRoot(original, home))
+		)
+			continue;
+		const owner = withinProfileRoot(workspace, threadsRoot)
+			? relative(threadsRoot, workspace).split(sep)[0]
+			: undefined;
+		const checkout =
+			(owner !== undefined &&
+				Schema.is(ThreadId)(owner) &&
+				withinProfileRoot(workspace, join(threadsRoot, owner, "workspace"))) ||
+			["work", "worktrees", "workspaces"].some(
+				(name) =>
+					workspace !== join(active, name) && withinProfileRoot(workspace, join(active, name)),
+			);
+		if (!checkout)
+			profileConflict(
+				original,
+				"Expected the bound checkout beneath work or worktrees",
+				"invalid_checkout_location",
+			);
 		exceptions.push(workspace);
 	}
 	for (const path of exceptions) {
@@ -537,38 +542,36 @@ async function composeProfileWriteRoots(
 			fixed.some((root) => withinProfileRoot(path, root)) ||
 			homes.some((home) => home !== active && withinProfileRoot(path, home))
 		) {
-			throw new ProfileConflictError({
+			profileConflict(
 				path,
-				reason: "Thread exception overlaps another write-closed path",
-				code: "exception_overlap",
-			});
+				"Thread exception overlaps another write-closed path",
+				"exception_overlap",
+			);
 		}
 	}
 	for (const [index, path] of input.writable.entries()) {
 		if (closedHostPaths.some((root) => withinProfileRoot(path, root))) {
-			throw new ProfileConflictError({
+			profileConflict(
 				path,
-				reason: "Write grant opens a protected host location",
-				code: "protected_host_location",
-			});
+				"Write grant opens a protected host location",
+				"protected_host_location",
+			);
 		}
 		const resolvedPath = writable[index];
 		if (
 			resolvedPath !== undefined &&
-			closed.channelHomes.some((home, homeIndex) => {
-				const resolvedHome = homes[homeIndex];
-				return (
-					resolvedHome !== undefined &&
-					withinProfileRoot(path, home) &&
-					!withinProfileRoot(resolvedPath, resolvedHome)
-				);
-			})
+			closed.channelHomes.some(
+				(h, hi) =>
+					homes[hi] !== undefined &&
+					withinProfileRoot(path, h) &&
+					!withinProfileRoot(resolvedPath, homes[hi] as string),
+			)
 		) {
-			throw new ProfileConflictError({
+			profileConflict(
 				path,
-				reason: "Write grant follows a link out of a protected channel",
-				code: "channel_symlink_escape",
-			});
+				"Write grant follows a link out of a protected channel",
+				"channel_symlink_escape",
+			);
 		}
 	}
 	const implicitDenies = runtimeWritable.filter(
@@ -589,28 +592,24 @@ async function composeProfileWriteRoots(
 	);
 	for (const path of allowWrite) {
 		if (path === active) {
-			throw new ProfileConflictError({
-				path,
-				reason: "Write grant opens the active channel",
-				code: "active_channel_write",
-			});
+			profileConflict(path, "Write grant opens the active channel", "active_channel_write");
 		}
 		if (
 			homes.some((home) => home !== active && withinProfileRoot(path, home)) ||
 			(withinProfileRoot(path, active) && !exceptions.some((root) => withinProfileRoot(path, root)))
 		) {
-			throw new ProfileConflictError({
+			profileConflict(
 				path,
-				reason: "Write grant opens a protected channel location",
-				code: "protected_channel_location",
-			});
+				"Write grant opens a protected channel location",
+				"protected_channel_location",
+			);
 		}
 		if (fixed.some((root) => withinProfileRoot(path, root))) {
-			throw new ProfileConflictError({
+			profileConflict(
 				path,
-				reason: "Write grant opens a protected host location",
-				code: "protected_host_location",
-			});
+				"Write grant opens a protected host location",
+				"protected_host_location",
+			);
 		}
 	}
 	signal.throwIfAborted();

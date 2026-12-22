@@ -1,4 +1,5 @@
 export * from "./boot.ts";
+export * from "./boot-prompt-loader.ts";
 export * from "./codemode-journal.ts";
 export * from "./commands.ts";
 export * from "./engine.ts";
@@ -11,6 +12,7 @@ export * from "./projector.ts";
 export * from "./rewind.ts";
 export * from "./rp.ts";
 export * from "./sandbox-proxy.ts";
+export * from "./scheduler/structural-nudge.ts";
 export * from "./scheduler.ts";
 export * from "./tool-runner.ts";
 export * from "./types.ts";

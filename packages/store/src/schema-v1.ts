@@ -16,6 +16,7 @@ export const SUPPORTED_THREAD_CAPABILITIES: Readonly<Record<string, number>> = O
 	"hudson.journal.v1": 1,
 	"hudson.memory.v1": 1,
 	"hudson.interactions.v1": 1,
+	"hudson.archive.v1": 1,
 });
 
 export type ThreadKind = "direct" | "project" | "chief" | "errand" | "helper";
@@ -317,7 +318,8 @@ const THREAD_SCHEMA_V1_STATEMENTS: readonly string[] = Object.freeze([
   est_ratio REAL,
   compactions INTEGER NOT NULL DEFAULT 0,
   last_compaction_ms INTEGER,
-  last_compaction_method TEXT
+  last_compaction_method TEXT,
+  last_compacted_head_tokens INTEGER NOT NULL DEFAULT 0
 ) STRICT`,
 
 	`CREATE TABLE thread_usage_attempts (
@@ -367,265 +369,30 @@ const THREAD_SCHEMA_V1_STATEMENTS: readonly string[] = Object.freeze([
   created_ms INTEGER NOT NULL
 ) STRICT, WITHOUT ROWID`,
 
-	`CREATE TABLE mem_meta (
-  scope TEXT PRIMARY KEY,
-  version INTEGER NOT NULL DEFAULT 1,
-  standing_bytes INTEGER NOT NULL DEFAULT 0,
-  last_consolidated_at INTEGER,
-  consolidation_state TEXT,
-  consolidation_note TEXT,
-  created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
+	`CREATE TABLE IF NOT EXISTS thread_entry_archive_segments (
+  segment_id TEXT PRIMARY KEY,
+  conversation_id INTEGER NOT NULL REFERENCES thread_conversations(id),
+  min_entry_id INTEGER NOT NULL,
+  max_entry_id INTEGER NOT NULL,
+  row_count INTEGER NOT NULL CHECK (row_count >= 1),
+  uncompressed_bytes INTEGER NOT NULL CHECK (uncompressed_bytes >= 0),
+  compressed_bytes INTEGER NOT NULL CHECK (compressed_bytes >= 1),
+  sha256 TEXT NOT NULL,
+  codec TEXT NOT NULL DEFAULT 'zstd' CHECK (codec = 'zstd'),
+  compression_level INTEGER NOT NULL DEFAULT 9 CHECK (compression_level = 9),
+  payload_blob BLOB NOT NULL,
+  created_ms INTEGER NOT NULL
 ) STRICT, WITHOUT ROWID`,
+	`CREATE INDEX IF NOT EXISTS idx_entry_archive_conv_range ON thread_entry_archive_segments(conversation_id, min_entry_id, max_entry_id)`,
 
-	`CREATE TABLE mem_entry (
-  id TEXT PRIMARY KEY,
-  scope TEXT NOT NULL,
-  version INTEGER NOT NULL DEFAULT 1,
-  category TEXT NOT NULL,
-  subject TEXT NOT NULL,
-  slug TEXT,
-  text TEXT NOT NULL,
-  why TEXT,
-  how_to_apply TEXT,
-  applies_when TEXT,
-  avoid TEXT,
-  area TEXT,
-  tags_json TEXT NOT NULL DEFAULT '[]',
-  valid_from INTEGER,
-  valid_until INTEGER,
-  status TEXT NOT NULL CHECK (status IN ('active', 'retired', 'forgotten')),
-  retired_reason TEXT,
-  pinned INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)),
-  privacy TEXT NOT NULL,
-  authority TEXT NOT NULL,
-  revision INTEGER NOT NULL DEFAULT 1,
-  derived_from TEXT,
-  page_id TEXT,
-  conflict_note TEXT,
-  history_json TEXT,
-  use_count INTEGER NOT NULL DEFAULT 0,
-  last_used_at INTEGER,
-  created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
-) STRICT, WITHOUT ROWID`,
-	`CREATE UNIQUE INDEX idx_mem_subject ON mem_entry(scope, subject) WHERE status = 'active'`,
-	`CREATE INDEX idx_mem_slug ON mem_entry(scope, slug) WHERE slug IS NOT NULL`,
-	`CREATE INDEX idx_mem_lineage ON mem_entry(derived_from) WHERE derived_from IS NOT NULL`,
-	`CREATE INDEX idx_mem_active_retention_rank ON mem_entry(scope, (CASE WHEN pinned THEN 99 WHEN category = 'recent' THEN 0 WHEN category = 'references' THEN 1 WHEN category = 'operations' THEN 2 WHEN category = 'lessons' THEN 3 WHEN category = 'people' THEN 4 ELSE 90 END) DESC, coalesce(last_used_at, 0) DESC, id DESC) WHERE status = 'active'`,
-
-	`CREATE TABLE mem_source (
-  id INTEGER PRIMARY KEY,
-  version INTEGER NOT NULL DEFAULT 1,
-  entry_id TEXT NOT NULL,
-  revision INTEGER NOT NULL CHECK (revision >= 1),
-  kind TEXT NOT NULL,
-  ref TEXT NOT NULL,
-  surface TEXT,
-  quote TEXT CHECK (quote IS NULL OR length(quote) <= 400),
-  at INTEGER NOT NULL,
-  authority TEXT NOT NULL,
-  origin TEXT NOT NULL,
-  writer_origin TEXT CHECK (writer_origin IS NULL OR json_valid(writer_origin)),
-  created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
+	`CREATE TABLE IF NOT EXISTS thread_entry_archive_threads (
+  conversation_id INTEGER PRIMARY KEY REFERENCES thread_conversations(id),
+  anchor_entry_id INTEGER,
+  welcome_entry_id INTEGER,
+  archived_segments INTEGER NOT NULL DEFAULT 0,
+  archived_rows INTEGER NOT NULL DEFAULT 0,
+  updated_ms INTEGER NOT NULL
 ) STRICT`,
-	`CREATE INDEX idx_mem_source_ref ON mem_source(ref, entry_id)`,
-
-	`CREATE TABLE mem_op (
-  seq INTEGER PRIMARY KEY AUTOINCREMENT,
-  op_id TEXT NOT NULL UNIQUE,
-  scope TEXT NOT NULL,
-  kind TEXT NOT NULL,
-  entry_id TEXT,
-  writer TEXT NOT NULL,
-  reason TEXT NOT NULL,
-  preimage TEXT,
-  postimage TEXT,
-  at INTEGER NOT NULL
-) STRICT`,
-	`CREATE INDEX idx_mem_op_entry ON mem_op(entry_id, seq)`,
-
-	`CREATE TABLE mem_exclusion (
-  id INTEGER PRIMARY KEY,
-  version INTEGER NOT NULL DEFAULT 1,
-  scope TEXT NOT NULL,
-  source_ref TEXT NOT NULL,
-  subject TEXT,
-  reason TEXT NOT NULL,
-  at INTEGER NOT NULL,
-  job_id TEXT,
-  created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
-) STRICT`,
-	`CREATE UNIQUE INDEX idx_mem_exclusion_key ON mem_exclusion(scope, source_ref, subject)`,
-	`CREATE INDEX idx_mem_exclusion_job ON mem_exclusion(job_id, scope) WHERE job_id IS NOT NULL`,
-
-	`CREATE TABLE mem_forget (
-  job_id TEXT PRIMARY KEY,
-  entry_id TEXT NOT NULL,
-  scope TEXT NOT NULL,
-  subject_hash TEXT NOT NULL,
-  source_hashes TEXT NOT NULL,
-  state TEXT NOT NULL CHECK (state IN ('pending', 'complete')),
-  at INTEGER NOT NULL,
-  completed_at INTEGER,
-  retry_at INTEGER NOT NULL DEFAULT 0,
-  attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0)
-) STRICT, WITHOUT ROWID`,
-	`CREATE INDEX idx_mem_forget_due ON mem_forget(retry_at, at, job_id) WHERE state = 'pending'`,
-
-	`CREATE TABLE mem_forget_target (
-  job_id TEXT NOT NULL REFERENCES mem_forget(job_id) ON DELETE CASCADE,
-  target TEXT NOT NULL,
-  PRIMARY KEY (job_id, target)
-) STRICT, WITHOUT ROWID`,
-
-	`CREATE TABLE mem_forget_ack (
-  job_id TEXT NOT NULL REFERENCES mem_forget(job_id) ON DELETE CASCADE,
-  target TEXT NOT NULL,
-  acked_at INTEGER NOT NULL,
-  PRIMARY KEY (job_id, target)
-) STRICT, WITHOUT ROWID`,
-
-	`CREATE TABLE mem_salience (
-  id TEXT PRIMARY KEY,
-  scope TEXT NOT NULL,
-  thread_id TEXT NOT NULL,
-  span_ref TEXT NOT NULL,
-  score REAL NOT NULL,
-  intent TEXT NOT NULL,
-  target_scope TEXT NOT NULL,
-  privacy TEXT NOT NULL CHECK (privacy IN ('normal', 'owner_private')),
-  memory_type TEXT NOT NULL,
-  may_contradict INTEGER NOT NULL DEFAULT 0 CHECK (may_contradict IN (0, 1)),
-  state TEXT NOT NULL CHECK (state IN ('pending', 'processed', 'skipped')),
-  excerpt TEXT NOT NULL DEFAULT '',
-  owner_verified INTEGER NOT NULL DEFAULT 0 CHECK (owner_verified IN (0, 1)),
-  owner_input_text TEXT NOT NULL DEFAULT '',
-  harness TEXT,
-  created_at INTEGER NOT NULL
-) STRICT, WITHOUT ROWID`,
-	`CREATE INDEX idx_mem_salience_pending ON mem_salience(scope, state, created_at)`,
-
-	`CREATE TABLE mem_page (
-  id TEXT PRIMARY KEY,
-  version INTEGER NOT NULL DEFAULT 1,
-  scope TEXT NOT NULL,
-  slug TEXT,
-  title TEXT NOT NULL,
-  kind TEXT NOT NULL CHECK (kind IN ('person', 'vendor', 'product', 'topic', 'verbatim')),
-  summary TEXT NOT NULL DEFAULT '',
-  compiled TEXT NOT NULL,
-  tags_json TEXT NOT NULL DEFAULT '[]',
-  privacy TEXT NOT NULL DEFAULT 'normal' CHECK (privacy IN ('normal', 'owner_private')),
-  conflict_note TEXT,
-  created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
-) STRICT, WITHOUT ROWID`,
-	`CREATE UNIQUE INDEX idx_mem_page_slug ON mem_page(scope, slug) WHERE slug IS NOT NULL`,
-
-	`CREATE TABLE mem_page_line (
-  id INTEGER PRIMARY KEY,
-  version INTEGER NOT NULL DEFAULT 1,
-  page_id TEXT NOT NULL REFERENCES mem_page(id) ON DELETE CASCADE,
-  at INTEGER NOT NULL,
-  text TEXT NOT NULL,
-  source TEXT NOT NULL,
-  line_key TEXT,
-  created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
-) STRICT`,
-	`CREATE UNIQUE INDEX idx_mem_page_line_key ON mem_page_line(line_key) WHERE line_key IS NOT NULL`,
-
-	`CREATE TABLE mem_page_link (
-  scope TEXT NOT NULL,
-  from_page_id TEXT NOT NULL REFERENCES mem_page(id) ON DELETE CASCADE,
-  to_slug TEXT NOT NULL,
-  PRIMARY KEY (scope, from_page_id, to_slug)
-) STRICT, WITHOUT ROWID`,
-	`CREATE INDEX idx_mem_page_link_backlink ON mem_page_link(scope, to_slug)`,
-
-	`CREATE TABLE mem_dream_briefing (
-  id TEXT PRIMARY KEY,
-  scope TEXT NOT NULL,
-  pass_id TEXT NOT NULL,
-  kind TEXT NOT NULL,
-  subject TEXT NOT NULL,
-  summary TEXT NOT NULL,
-  privacy TEXT NOT NULL DEFAULT 'normal' CHECK (privacy IN ('normal', 'owner_private')),
-  undo_after_sequence INTEGER,
-  created_at INTEGER NOT NULL,
-  delivered_at INTEGER
-) STRICT, WITHOUT ROWID`,
-	`CREATE INDEX idx_mem_dream_briefing_scope ON mem_dream_briefing(scope, created_at DESC)`,
-	`CREATE INDEX idx_mem_dream_briefing_undelivered ON mem_dream_briefing(scope, created_at) WHERE delivered_at IS NULL`,
-
-	`CREATE TABLE mem_mirror_state (
-  scope TEXT PRIMARY KEY,
-  root_path TEXT NOT NULL,
-  synced_version INTEGER NOT NULL,
-  synced_at INTEGER NOT NULL,
-  file_digests TEXT NOT NULL
-) STRICT, WITHOUT ROWID`,
-
-	`CREATE TABLE mem_private_read (
-  request_id TEXT NOT NULL,
-  entry_id TEXT NOT NULL,
-  scope TEXT NOT NULL,
-  reader TEXT NOT NULL,
-  at INTEGER NOT NULL,
-  PRIMARY KEY (request_id, entry_id)
-) STRICT, WITHOUT ROWID`,
-
-	`CREATE TABLE mem_watermark (
-  scope TEXT NOT NULL,
-  subject TEXT NOT NULL,
-  at INTEGER NOT NULL,
-  authority TEXT NOT NULL,
-  PRIMARY KEY (scope, subject)
-) STRICT, WITHOUT ROWID`,
-
-	`CREATE TABLE mem_coverage (
-  scope TEXT NOT NULL,
-  stream TEXT NOT NULL,
-  version INTEGER NOT NULL DEFAULT 1,
-  through TEXT NOT NULL,
-  created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL,
-  PRIMARY KEY (scope, stream)
-) STRICT, WITHOUT ROWID`,
-
-	`CREATE TABLE mem_activity (
-  scope TEXT NOT NULL,
-  entry_id TEXT NOT NULL,
-  kind TEXT NOT NULL CHECK (kind IN ('retrieval', 'citation')),
-  cause TEXT NOT NULL,
-  at INTEGER NOT NULL,
-  PRIMARY KEY (scope, entry_id, kind, cause)
-) STRICT, WITHOUT ROWID`,
-
-	`CREATE VIRTUAL TABLE mem_fts USING fts5(
-  entry_id UNINDEXED,
-  scope UNINDEXED,
-  subject,
-  text,
-  why,
-  extra,
-  tokenize='porter unicode61'
-)`,
-
-	`CREATE VIRTUAL TABLE mem_page_fts USING fts5(
-  page_id UNINDEXED,
-  scope UNINDEXED,
-  slug,
-  title,
-  summary,
-  compiled,
-  tags,
-  lines,
-  tokenize='porter unicode61'
-)`,
 ]);
 
 export function truncateSearchTextUtf8(

@@ -1,3 +1,4 @@
+import { dlopen, FFIType, ptr } from "bun:ffi";
 import { closeSync, constants, lstatSync, readFileSync } from "node:fs";
 import { processExitCodes } from "@hudson/protocol/exit-codes";
 import { atomicPublishSync, openPrivateFileSync, readProcessIdentitySync } from "@hudson/store/fs";
@@ -42,6 +43,39 @@ export interface PreflightOptions {
 	readonly locale?: string;
 }
 
+const TARGET_SOFT_NOFILE = 65_536n;
+
+function raiseSoftNofileLimit(): number | undefined {
+	const rlimitResource =
+		process.platform === "darwin" ? 8 : process.platform === "linux" ? 7 : null;
+	if (rlimitResource === null) return undefined;
+	const libPath = process.platform === "darwin" ? "libSystem.B.dylib" : "libc.so.6";
+	const lib = dlopen(libPath, {
+		getrlimit: { args: [FFIType.i32, FFIType.ptr], returns: FFIType.i32 },
+		setrlimit: { args: [FFIType.i32, FFIType.ptr], returns: FFIType.i32 },
+	});
+	try {
+		const buf = new BigUint64Array(2);
+		if (lib.symbols.getrlimit(rlimitResource, ptr(buf)) !== 0) return undefined;
+		let soft = buf[0] ?? 0n;
+		const hard = buf[1] ?? 0n;
+		for (const candidate of [TARGET_SOFT_NOFILE, 10_240n, 4_096n]) {
+			const capped = hard > 0n && hard < candidate ? hard : candidate;
+			if (soft >= capped) break;
+			const next = new BigUint64Array([capped, hard]);
+			if (lib.symbols.setrlimit(rlimitResource, ptr(next)) === 0) {
+				soft = capped;
+				break;
+			}
+		}
+		return Number(soft);
+	} catch {
+		return undefined;
+	} finally {
+		lib.close();
+	}
+}
+
 export function acquireDaemonPreflight(
 	options: PreflightOptions,
 ): Effect.Effect<PreflightResult, DaemonPreflightError, Scope.Scope> {
@@ -69,8 +103,11 @@ export function acquireDaemonPreflight(
 		}
 
 		const warnings: string[] = [];
-		if (options.fdLimit !== undefined && options.fdLimit < MIN_RECOMMENDED_FD_LIMIT) {
-			warnings.push(`Low file descriptor limit (${options.fdLimit} < ${MIN_RECOMMENDED_FD_LIMIT})`);
+		const effectiveFdLimit = options.fdLimit ?? raiseSoftNofileLimit();
+		if (effectiveFdLimit !== undefined && effectiveFdLimit < MIN_RECOMMENDED_FD_LIMIT) {
+			warnings.push(
+				`Low file descriptor limit (${effectiveFdLimit} < ${MIN_RECOMMENDED_FD_LIMIT})`,
+			);
 		}
 
 		const ensured = yield* Effect.try({

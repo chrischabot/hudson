@@ -22,128 +22,19 @@ import {
 	type StoredOutboxRecord,
 	type StoredQueueActionRecord,
 	type StoredUiReceiptRecord,
+	scopePartition,
 } from "./persistence.ts";
+import {
+	openSqliteByteCache,
+	SQLITE_CACHE_PRE_DDL,
+	SQLITE_CACHE_SCHEMA_DDL,
+	SQLITE_CORE_SCHEMA_DDL,
+} from "./persistence-sqlite-cache.ts";
 
 const SQLITE_SCHEMA_DDL = [
-	"PRAGMA journal_mode = WAL;",
-	"PRAGMA foreign_keys = ON;",
-	`CREATE TABLE IF NOT EXISTS schema_meta (
-		key TEXT PRIMARY KEY,
-		value TEXT NOT NULL
-	) STRICT;`,
-	`CREATE TABLE IF NOT EXISTS leases (
-		lock_name TEXT PRIMARY KEY,
-		owner_id TEXT,
-		election_generation INTEGER NOT NULL,
-		expires_at INTEGER NOT NULL
-	) STRICT;`,
-	`CREATE TABLE IF NOT EXISTS pending_wipe (
-		account_id TEXT NOT NULL,
-		principal_id TEXT NOT NULL,
-		started_at INTEGER NOT NULL,
-		reason TEXT NOT NULL,
-		completed_at INTEGER,
-		PRIMARY KEY (account_id, principal_id)
-	) STRICT;`,
-	`CREATE TABLE IF NOT EXISTS outbox (
-		account_id TEXT NOT NULL,
-		principal_id TEXT NOT NULL,
-		request_id TEXT NOT NULL,
-		seq INTEGER NOT NULL,
-		receipt_target_key TEXT,
-		host_id TEXT NOT NULL,
-		thread_key TEXT NOT NULL,
-		thread_id TEXT,
-		local_id TEXT,
-		lane TEXT NOT NULL,
-		operation_kind TEXT NOT NULL,
-		payload_json TEXT NOT NULL,
-		status TEXT NOT NULL,
-		revision INTEGER NOT NULL,
-		created_at INTEGER NOT NULL,
-		updated_at INTEGER NOT NULL,
-		no_delivery_count INTEGER NOT NULL,
-		error_message TEXT,
-		receipt_json TEXT,
-		created_thread_id TEXT,
-		mailbox_eligible INTEGER NOT NULL,
-		PRIMARY KEY (account_id, principal_id, request_id)
-	) STRICT;`,
-	`CREATE INDEX IF NOT EXISTS idx_outbox_order ON outbox (account_id, principal_id, seq);`,
-	`CREATE INDEX IF NOT EXISTS idx_outbox_thread ON outbox (account_id, principal_id, host_id, thread_key, seq);`,
-	`CREATE TABLE IF NOT EXISTS drafts (
-		account_id TEXT NOT NULL,
-		principal_id TEXT NOT NULL,
-		thread_key TEXT NOT NULL,
-		text TEXT NOT NULL,
-		revision INTEGER NOT NULL,
-		departure_generation INTEGER NOT NULL,
-		attachments_json TEXT NOT NULL,
-		review_comments_json TEXT NOT NULL,
-		conflict_signature TEXT NOT NULL,
-		updated_at INTEGER NOT NULL,
-		PRIMARY KEY (account_id, principal_id, thread_key)
-	) STRICT;`,
-	`CREATE TABLE IF NOT EXISTS queue_actions (
-		account_id TEXT NOT NULL,
-		principal_id TEXT NOT NULL,
-		action_id TEXT NOT NULL,
-		host_id TEXT NOT NULL,
-		thread_key TEXT NOT NULL,
-		submission_id TEXT NOT NULL,
-		kind TEXT NOT NULL,
-		phase TEXT NOT NULL,
-		payload_json TEXT NOT NULL,
-		updated_at INTEGER NOT NULL,
-		PRIMARY KEY (account_id, principal_id, action_id)
-	) STRICT;`,
-	`CREATE TABLE IF NOT EXISTS ui_receipts (
-		account_id TEXT NOT NULL,
-		principal_id TEXT NOT NULL,
-		operation_kind TEXT NOT NULL,
-		target_key TEXT NOT NULL,
-		request_id TEXT NOT NULL,
-		status TEXT NOT NULL,
-		revision INTEGER NOT NULL,
-		created_id TEXT,
-		detail_json TEXT,
-		updated_at INTEGER NOT NULL,
-		PRIMARY KEY (account_id, principal_id, operation_kind, target_key, request_id)
-	) STRICT;`,
-	`CREATE TABLE IF NOT EXISTS prefs (
-		account_id TEXT NOT NULL,
-		principal_id TEXT NOT NULL,
-		raw_json TEXT NOT NULL,
-		updated_at INTEGER NOT NULL,
-		PRIMARY KEY (account_id, principal_id)
-	) STRICT;`,
-	`CREATE TABLE IF NOT EXISTS query_cache (
-		account_id TEXT NOT NULL,
-		principal_id TEXT NOT NULL,
-		cache_key TEXT NOT NULL,
-		value_json TEXT NOT NULL,
-		saved_at INTEGER NOT NULL,
-		PRIMARY KEY (account_id, principal_id, cache_key)
-	) STRICT;`,
-	`CREATE TABLE IF NOT EXISTS personal_attention (
-		account_id TEXT NOT NULL,
-		principal_id TEXT NOT NULL,
-		item_id TEXT NOT NULL,
-		until INTEGER,
-		updated_at INTEGER NOT NULL,
-		cleared INTEGER NOT NULL,
-		synced INTEGER NOT NULL,
-		pending_request_id TEXT,
-		PRIMARY KEY (account_id, principal_id, item_id)
-	) STRICT;`,
-	`CREATE TABLE IF NOT EXISTS departure_witness (
-		account_id TEXT NOT NULL,
-		principal_id TEXT NOT NULL,
-		witness_key TEXT NOT NULL,
-		raw_hash TEXT NOT NULL,
-		recorded_at INTEGER NOT NULL,
-		PRIMARY KEY (account_id, principal_id, witness_key)
-	) STRICT;`,
+	...SQLITE_CACHE_PRE_DDL,
+	...SQLITE_CORE_SCHEMA_DDL,
+	...SQLITE_CACHE_SCHEMA_DDL,
 ] as const;
 
 interface SqlOutboxRow {
@@ -333,6 +224,7 @@ function toPersistenceError(cause: unknown, store?: string): PersistenceError {
 
 export function createSqliteClientPersistence(
 	path: string = ":memory:",
+	cacheBudgetBytes?: number,
 ): Effect.Effect<ClientPersistenceService, PersistenceError, Scope.Scope> {
 	return Effect.acquireRelease(
 		Effect.try({
@@ -398,10 +290,15 @@ export function createSqliteClientPersistence(
 		}),
 		(db) =>
 			Effect.sync(() => {
+				try {
+					db.run("PRAGMA incremental_vacuum(2048);");
+					db.run("PRAGMA wal_checkpoint(TRUNCATE);");
+				} catch {}
 				db.close(false);
 			}),
 	).pipe(
 		Effect.map((db) => {
+			const byteCache = openSqliteByteCache(db, cacheBudgetBytes);
 			const txSem = Semaphore.makeUnsafe(1);
 			const storeToken = Symbol("sqlite_persistence_tx");
 			let txDepth = 0;
@@ -1085,6 +982,7 @@ export function createSqliteClientPersistence(
 								saved_at = excluded.saved_at`,
 							[scope.accountId, scope.principalId, cacheKey, valueJson, now],
 						);
+						byteCache.evictToBudget(scopePartition(scope), now);
 					}),
 				readQuery: <T = unknown>(scope: AccountScopeKey, cacheKey: string) =>
 					runSync("query_cache", (now) => {
@@ -1222,6 +1120,8 @@ export function createSqliteClientPersistence(
 									scope.principalId,
 								]);
 							}
+							byteCache.eraseScope(scopePartition(scope));
+							byteCache.shrink();
 							db.run(
 								"UPDATE pending_wipe SET completed_at = ? WHERE account_id = ? AND principal_id = ?",
 								[now, scope.accountId, scope.principalId],
