@@ -357,7 +357,10 @@ export const startDaemonBackgroundLoops = ({
 					Effect.map(asRecord),
 					Effect.orElseSucceed(() => ({})),
 				),
-			subscribers: (threadId) => publisher.watching(`thread:${threadId}`),
+			subscribers: (threadId) =>
+				publisher.watching(`thread:${threadId}`) +
+				publisher.watching(`thread.committed:${threadId}`) +
+				publisher.watching(`thread.live:${threadId}`),
 			unload: (threadId) => {
 				const conn = rpListener.getConnectionForThread(threadId);
 				if (!conn) return Effect.succeed(false);
@@ -404,8 +407,11 @@ export const startDaemonBackgroundLoops = ({
 			const now = yield* Clock.currentTimeMillis;
 			let earliest: number | null = null;
 			for (const row of rows) {
-				const after =
-					publisher.watching(`thread:${row.thread_id}`) > 0 ? withSubsMs : withoutSubsMs;
+				const watchers =
+					publisher.watching(`thread:${row.thread_id}`) +
+					publisher.watching(`thread.committed:${row.thread_id}`) +
+					publisher.watching(`thread.live:${row.thread_id}`);
+				const after = watchers > 0 ? withSubsMs : withoutSubsMs;
 				const candidate = row.has_work ? now + after : row.idle_since + after;
 				if (earliest === null || candidate < earliest) earliest = candidate;
 			}

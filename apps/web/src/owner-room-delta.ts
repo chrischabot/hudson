@@ -133,7 +133,7 @@ export function createOwnerRoomDeltaHandler(options: {
 	};
 
 	const threadWatchFiber = Effect.runSync(
-		session.subscribe(`thread:${threadId}`).pipe(
+		session.subscribe(`thread.live:${threadId}`).pipe(
 			Stream.runForEach((frame) =>
 				Effect.sync(() => {
 					if (closed) return;

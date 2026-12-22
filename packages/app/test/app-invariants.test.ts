@@ -11,6 +11,7 @@ import {
 	type HostRecord,
 	HUDSON_USER_IDB_NAME,
 	PersistenceError,
+	projectRoomPresentations,
 	type TranscriptEntry,
 } from "@hudson/client";
 import { createSqliteClientPersistence } from "@hudson/client/persistence-sqlite";
@@ -3495,17 +3496,23 @@ describe("@hudson/app — dock panels", () => {
 								memories: [],
 								events: [],
 								roomBinding: { scope: "proj_01J9MANT000000000000000302", thread: threadId },
-								presentations: [
+								presentations: projectRoomPresentations([
 									{
 										id: 1,
-										callId: "call_room_artifact",
-										value: {
-											presentation: "html_render",
-											title: "Room Artifact",
-											html: "<h1>Banner Content</h1><script>window.__xss=1</script>",
+										kind: "tool_result",
+										payload: {
+											callId: "call_room_artifact",
+											toolName: "html_render",
+											result: {
+												structured: {
+													presentation: "html_render",
+													title: "Room Artifact",
+													html: "<h1>Banner Content</h1><script>window.__xss=1</script>",
+												},
+											},
 										},
 									},
-								],
+								]),
 							},
 							threads: {
 								[threadId]: createThreadViewData({

@@ -1,86 +1,34 @@
 import type * as Html from "@effect/ui/html/Html";
 import type * as View from "@effect/ui/View";
 import {
+	projectRoomPresentations,
+	type RoomPresentationRecord,
+} from "@hudson/client/presentation-projector";
+import {
 	ArtifactViewer,
 	DiffViewer,
 	renderHtmlBodyRef,
 	renderHudsonUiSpec,
 	renderHudsonUiSpecRef,
 } from "@hudson/elements";
-import { sha256Hex } from "@hudson/protocol/canonical";
 import type { ExecutiveRoomState } from "@hudson/protocol/decisions-executive";
 import type { Backstage, InspectorPage, SetupState } from "@hudson/protocol/frontstage";
-import { BodyRefSchema } from "@hudson/shared/conversation";
-import { HudsonUiSpecSchema } from "@hudson/shared/ui-catalog";
 import { Badge, Button, ButtonGroup, Card, Drawer, renderIcon } from "@hudson/ui";
-import * as Schema from "effect/Schema";
+import * as Match from "effect/Match";
 import type { ElementsEvent } from "./elements-actions.ts";
 import { missionDrawerSections } from "./mission-briefings-view.ts";
 import { projectDocumentsSection } from "./project-documents-view.ts";
 import { roleLabel, roomAction, setupModal } from "./setup-view.ts";
 import type { ProjectReportData } from "./workspace-views/types.ts";
 
-const RoomPresentation = Schema.Union([
-	Schema.Struct({
-		presentation: Schema.Literal("html_render"),
-		html: Schema.optionalKey(Schema.String),
-		htmlRef: Schema.optionalKey(BodyRefSchema),
-		title: Schema.String,
-		height: Schema.optionalKey(Schema.Int),
-	}),
-	Schema.Struct({
-		presentation: Schema.Literal("ui_render"),
-		summary: Schema.String,
-		title: Schema.String,
-		spec: Schema.optionalKey(Schema.fromJsonString(HudsonUiSpecSchema)),
-		specRef: Schema.optionalKey(BodyRefSchema),
-	}),
-	Schema.Struct({
-		presentation: Schema.Literal("suggest_replies"),
-		options: Schema.Array(Schema.String),
-		prompt: Schema.optionalKey(Schema.String),
-	}),
-]);
-type Presentation = typeof RoomPresentation.Type;
-export function roomPresentations(rows: unknown) {
-	if (!Array.isArray(rows)) return [];
-	return rows.flatMap((row) => {
-		const structured = row?.payload?.result?.structured;
-		if (
-			!structured ||
-			row.kind !== "tool_result" ||
-			!Number.isSafeInteger(row.id) ||
-			row.payload.isError ||
-			row.payload.toolName !== structured?.presentation
-		)
-			return [];
-		const p = Schema.decodeUnknownOption(RoomPresentation)(structured);
-		if (p._tag === "None") return [];
-		const { value } = p;
-		const html = value.presentation === "html_render" ? value.html : undefined;
-		const callId = [row.payload.callId, row.payload.toolCallId].find(
-			(candidate): candidate is string => typeof candidate === "string" && candidate.length > 0,
-		);
-		return [
-			{
-				id: row.id as number,
-				callId: callId ?? String(row.id),
-				value,
-				...(html === undefined ? {} : { digest: sha256Hex(html) }),
-			},
-		];
-	});
+export function roomPresentations(rows: unknown): readonly RoomPresentationRecord[] {
+	return projectRoomPresentations(rows);
 }
 export interface FrontstageData {
 	readonly roomBinding?: { readonly thread: string; readonly scope: string };
 	readonly room?: ExecutiveRoomState | undefined;
 	readonly decisionLink?: { readonly id: string; readonly version: number } | undefined;
-	readonly presentations?: readonly {
-		id: number;
-		callId: string;
-		value: Presentation;
-		digest?: string;
-	}[];
+	readonly presentations?: readonly RoomPresentationRecord[];
 	readonly setup?: SetupState | null;
 	readonly setupOpen?: boolean;
 	readonly memoriesOpen?: boolean;
@@ -375,43 +323,37 @@ export function frontstageInlineContent<Msg>(
 		preauth?.status
 			? h.p.attrs({ role: "status", "data-slot": "room-status-pill" }).children(preauth.status)
 			: null,
-		data.presentations?.map(({ callId, digest, id, value: p }) =>
+		data.presentations?.map(({ callId, digest, id, key, artifact }) =>
 			h.section
-				.key(callId)
+				.key(key)
 				.attr("data-slot", "room-presentation")
 				.children(
-					p.presentation === "html_render"
-						? p.html !== undefined
-							? [
-									ArtifactViewer(h, {
-										viewerId: `room-${id}`,
-										title: p.title,
-										revision: id,
-										html: p.html,
-										...(p.height ? { height: p.height } : {}),
-									}),
-									Button(h, {
-										variant: "outline",
-										size: "sm",
-										children: "Open and comment",
-									}).attrs({
-										"data-review-digest": digest ?? "",
-										"aria-label": `Open ${p.title} and comment`,
-									}),
-								]
-							: p.htmlRef !== undefined
-								? renderHtmlBodyRef(
-										h,
-										p.htmlRef,
-										`room-${id}`,
-										p.title,
-										"",
-										"dark",
-										p.height ?? 360,
-									)
-								: null
-						: p.presentation === "ui_render"
-							? h.article.attrs({ "data-slot": "room-ui-card", "data-call-id": callId }).children(
+					Match.value(artifact).pipe(
+						Match.tagsExhaustive({
+							HtmlRender: (p) =>
+								p.html !== undefined
+									? [
+											ArtifactViewer(h, {
+												viewerId: `room-${id}`,
+												title: p.title,
+												revision: id,
+												html: p.html,
+												height: p.height,
+											}),
+											Button(h, {
+												variant: "outline",
+												size: "sm",
+												children: "Open and comment",
+											}).attrs({
+												"data-review-digest": digest ?? p.digest ?? "",
+												"aria-label": `Open ${p.title} and comment`,
+											}),
+										]
+									: p.htmlRef !== undefined
+										? renderHtmlBodyRef(h, p.htmlRef, `room-${id}`, p.title, "", "dark", p.height)
+										: null,
+							UiRender: (p) =>
+								h.article.attrs({ "data-slot": "room-ui-card", "data-call-id": callId }).children(
 									h.h3.children(p.title),
 									h.p.children(p.summary),
 									p.spec !== undefined
@@ -424,17 +366,23 @@ export function frontstageInlineContent<Msg>(
 												}),
 											)
 										: p.specRef !== undefined
-											? renderHudsonUiSpecRef(h, p.specRef, callId, "", (callId, action, params) =>
-													callbacks.onElements?.(data.roomBinding?.thread ?? "", {
-														_tag: "UiSpecAction",
-														callId,
-														action,
-														params,
-													}),
+											? renderHudsonUiSpecRef(
+													h,
+													p.specRef,
+													callId,
+													"",
+													(actionCallId, action, params) =>
+														callbacks.onElements?.(data.roomBinding?.thread ?? "", {
+															_tag: "UiSpecAction",
+															callId: actionCallId,
+															action,
+															params,
+														}),
 												)
 											: null,
-								)
-							: h.div
+								),
+							SuggestReplies: (p) =>
+								h.div
 									.attr("data-slot", "room-suggested-replies")
 									.children(
 										p.prompt ? h.p.children(p.prompt) : null,
@@ -442,6 +390,9 @@ export function frontstageInlineContent<Msg>(
 											.attr("data-slot", "room-suggested-options")
 											.children(p.options.map((label) => draft(label, label))),
 									),
+							McpApp: () => null,
+						}),
+					),
 				),
 		),
 		data.controlStatus

@@ -9,11 +9,9 @@ import * as Stream from "effect/Stream";
 import { AttachmentRetry } from "./attachment-retry.ts";
 import { FastReply, type FastReplyState } from "./fast-reply.ts";
 
-import type { ContextBreakdown } from "./quote-selection.ts";
+import { type ContextBreakdown, renderContextRing } from "./quote-selection.ts";
 
 export type { ContextBreakdown };
-
-let loadedContextRing: typeof import("./quote-selection.ts").renderContextRing | undefined;
 
 export type ComposerWhenBusy = "steer" | "followUp";
 
@@ -712,19 +710,14 @@ export function ComposerSurface<Msg>(h: Html.H<Msg>, props: ComposerSurfaceProps
 					h.span.children("Drop files or images to attach"),
 				)
 		: null;
-	if (props.contextBreakdown && !loadedContextRing)
-		void import("./quote-selection.ts").then((m) => {
-			loadedContextRing = m.renderContextRing;
-		});
-	const ring =
-		props.contextBreakdown && loadedContextRing
-			? loadedContextRing(
-					h,
-					props.contextBreakdown,
-					props.contextPopoverOpen === true,
-					props.onToggleContextPopover,
-				)
-			: null;
+	const ring = props.contextBreakdown
+		? renderContextRing(
+				h,
+				props.contextBreakdown,
+				props.contextPopoverOpen === true,
+				props.onToggleContextPopover,
+			)
+		: null;
 	return root.children(
 		dropOverlay,
 		queuedStrip,

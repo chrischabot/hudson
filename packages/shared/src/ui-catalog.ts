@@ -1,9 +1,33 @@
 import { ProposalRoleIdSchema, STAGE_KINDS, StageKind } from "@hudson/protocol/agents";
 import type { SetupProposalV2 } from "@hudson/protocol/frontstage";
 import { HarnessKindSchema, ThinkingLevelSchema } from "@hudson/protocol/harness-models";
+import {
+	makePresentationKey,
+	PresentationKey,
+	type PresentationKeyKind,
+	ToolCallId,
+} from "@hudson/protocol/ids";
 import * as Data from "effect/Data";
 import * as Schema from "effect/Schema";
 import * as SchemaGetter from "effect/SchemaGetter";
+import {
+	FORBIDDEN_PATH_SEGMENTS,
+	isExpressionObject,
+	isPlainObject,
+	isSafeStatePath,
+	normalizeControlBindPath,
+	type UiExpressionObject,
+} from "./ui-catalog-binding.ts";
+
+export {
+	isExpressionObject,
+	isSafeStatePath,
+	makePresentationKey,
+	PresentationKey,
+	type PresentationKeyKind,
+	ToolCallId,
+	type UiExpressionObject,
+};
 
 export const MAX_UI_SPEC_BYTES = 512 * 1024;
 export const MAX_UI_SPEC_ELEMENTS = 250;
@@ -16,55 +40,12 @@ export const MAX_UI_TEMPLATE_PLACEHOLDERS = 64;
 export const MAX_UI_ACTION_CHAIN_LENGTH = 8;
 export const DEFAULT_UI_TABLE_PAGE_SIZE = 25;
 
-const FORBIDDEN_PATH_SEGMENTS = new Set(["__proto__", "constructor", "prototype"]);
 const VISIBILITY_COMPARISON_KEYS = new Set(["eq", "neq", "gt", "gte", "lt", "lte", "not"]);
 const VISIBILITY_NUMERIC_KEYS = new Set(["gt", "gte", "lt", "lte"]);
 
 export class UiSpecValidationError extends Data.TaggedError("UiSpecValidationError")<{
 	readonly errors: readonly string[];
 }> {}
-
-export function isSafeStatePath(path: string): boolean {
-	if (typeof path !== "string" || !path.startsWith("/") || path.length > 256) return false;
-	const segments = path.slice(1).split("/");
-	if (segments.length === 0 || segments.length > 16) return false;
-	return segments.every((segment) => {
-		const decoded = segment.replace(/~1/gu, "/").replace(/~0/gu, "~");
-		return decoded.length > 0 && !FORBIDDEN_PATH_SEGMENTS.has(decoded);
-	});
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-	if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-	const proto = Object.getPrototypeOf(value);
-	return proto === Object.prototype || proto === null;
-}
-
-export interface UiExpressionObject {
-	readonly $state?: string;
-	readonly $item?: string;
-	readonly $index?: true;
-	readonly $bindState?: string;
-	readonly $bindItem?: string;
-	readonly $cond?: unknown;
-	readonly $then?: unknown;
-	readonly $else?: unknown;
-	readonly $template?: string;
-	readonly [key: string]: unknown;
-}
-
-export function isExpressionObject(value: unknown): value is UiExpressionObject {
-	if (!isPlainObject(value)) return false;
-	return (
-		"$state" in value ||
-		"$item" in value ||
-		"$index" in value ||
-		"$bindState" in value ||
-		"$bindItem" in value ||
-		"$cond" in value ||
-		"$template" in value
-	);
-}
 
 export const UiExpressionObjectSchema = Schema.declare<UiExpressionObject>(isExpressionObject);
 
@@ -1424,10 +1405,11 @@ function normalizeElementRecord(entry: Record<string, unknown>): Record<string, 
 	const hasVisible = "visible" in props && props.visible !== undefined;
 	const hasOn = "on" in props && props.on !== undefined;
 	const hasRepeat = "repeat" in props && props.repeat !== undefined;
-	if (!hasVisible && !hasOn && !hasRepeat) return entry;
+	const boundProps = normalizeControlBindPath(entry.type, props);
+	if (!hasVisible && !hasOn && !hasRepeat && boundProps === props) return entry;
 
 	const restProps: Record<string, unknown> = {};
-	for (const [k, v] of Object.entries(props)) {
+	for (const [k, v] of Object.entries(boundProps)) {
 		if ((k === "visible" && hasVisible) || (k === "on" && hasOn) || (k === "repeat" && hasRepeat)) {
 			continue;
 		}

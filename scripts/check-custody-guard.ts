@@ -77,6 +77,19 @@ export function checkCustodySqlNode(
 	node: ts.Node,
 	report: (node: ts.Node, message: string) => void,
 ): void {
+	if (rel.startsWith("packages/elements/src/") && ts.isVoidExpression(node)) {
+		const inner = node.expression;
+		if (
+			ts.isCallExpression(inner) &&
+			ts.isPropertyAccessExpression(inner.expression) &&
+			inner.expression.name.text === "then"
+		) {
+			report(
+				node,
+				"fire-and-forget `void promise.then(...)` is forbidden in packages/elements; bind async work to Mount Scope via Effect FiberHandle",
+			);
+		}
+	}
 	if (!rel.startsWith("packages/host/src/") || LEGACY_CUSTODY_SQL_ALLOWLIST.has(rel)) return;
 	if (
 		ts.isStringLiteral(node) ||

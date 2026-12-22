@@ -11,6 +11,7 @@
 		"@hudson/cli": "workspace:*",
 		"@hudson/channels": "workspace:*",
 		"@hudson/client": "workspace:*",
+		"@hudson/elements": "workspace:*",
 		"@hudson/events": "workspace:*",
 		"@hudson/hub": "workspace:*",
 		"@hudson/host": "workspace:*",

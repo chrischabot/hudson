@@ -15,6 +15,7 @@ import {
 	type ViewerPlacement,
 } from "@hudson/ui";
 import * as Effect from "effect/Effect";
+import * as FiberHandle from "effect/FiberHandle";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import {
@@ -2026,35 +2027,36 @@ export function createHtmlRenderController(options: {
 	return controller;
 }
 
-function createSrcdocApplier(node: HTMLIFrameElement) {
-	let disposed = false;
-	let generation = 0;
-	let lastKey: string | null = null;
-	return {
-		apply: (next: { readonly theme: ThemeMode; readonly html?: string | undefined }) => {
-			if (disposed) return;
-			if (next.html === undefined) {
-				lastKey = null;
-				generation += 1;
-				if (node.hasAttribute("srcdoc")) node.removeAttribute("srcdoc");
-				return;
-			}
-			const nextKey = `${next.theme}\0${next.html}`;
-			if (nextKey === lastKey) return;
-			lastKey = nextKey;
-			const currentGen = ++generation;
-			void buildArtifactSrcdoc(next.html, next.theme).then((srcdoc) => {
-				if (disposed || currentGen !== generation) return;
-				node.srcdoc = srcdoc;
-				if (node.getAttribute("srcdoc") !== srcdoc) node.setAttribute("srcdoc", srcdoc);
+const makeScopedSrcdocApplier = (node: HTMLIFrameElement) =>
+	Effect.gen(function* () {
+		const srcdocHandle = yield* FiberHandle.make();
+		let lastKey: string | null = null;
+		return (next: { readonly theme: ThemeMode; readonly html?: string | undefined }) =>
+			Effect.gen(function* () {
+				if (next.html === undefined) {
+					lastKey = null;
+					yield* FiberHandle.clear(srcdocHandle);
+					if (node.hasAttribute("srcdoc")) node.removeAttribute("srcdoc");
+					return;
+				}
+				const nextKey = `${next.theme}\0${next.html}`;
+				if (nextKey === lastKey) return;
+				lastKey = nextKey;
+				const html = next.html;
+				yield* FiberHandle.run(
+					srcdocHandle,
+					Effect.tryPromise(() => buildArtifactSrcdoc(html, next.theme)).pipe(
+						Effect.tap((srcdoc) =>
+							Effect.sync(() => {
+								node.srcdoc = srcdoc;
+								if (node.getAttribute("srcdoc") !== srcdoc) node.setAttribute("srcdoc", srcdoc);
+							}),
+						),
+						Effect.ignore,
+					),
+				);
 			});
-		},
-		dispose: () => {
-			disposed = true;
-			generation += 1;
-		},
-	};
-}
+	});
 
 export const HtmlRenderFrameMount = Mount.make(
 	"HudsonHtmlRenderFrame",
@@ -2069,27 +2071,26 @@ export const HtmlRenderFrameMount = Mount.make(
 		Effect.gen(function* () {
 			const ctrl =
 				args.viewerId !== undefined ? htmlRenderControllerRegistry.get(args.viewerId) : undefined;
-			const srcdoc = createSrcdocApplier(node);
+			const applySrcdoc = yield* makeScopedSrcdocApplier(node);
 			yield* Effect.acquireRelease(
 				Effect.sync(() => {
 					if (ctrl !== undefined) {
 						ctrl.attachIframe(node);
 						ctrl.syncTheme(args.theme);
 					}
-					srcdoc.apply(args);
 					return ctrl;
 				}),
 				(active) =>
 					Effect.sync(() => {
-						srcdoc.dispose();
 						active?.attachIframe(null);
 						active?.dispose();
 					}),
 			);
+			yield* applySrcdoc(args);
 			yield* Stream.runForEach(changes, (next) =>
-				Effect.sync(() => {
+				Effect.gen(function* () {
 					ctrl?.syncTheme(next.theme);
-					srcdoc.apply(next);
+					yield* applySrcdoc(next);
 				}),
 			);
 			return Component.noop;
@@ -2182,12 +2183,9 @@ export const ArtifactSrcdocMount = Mount.make(
 	(node: HTMLIFrameElement, args, changes) =>
 		Effect.scoped(
 			Effect.gen(function* () {
-				const srcdoc = createSrcdocApplier(node);
-				yield* Effect.acquireRelease(
-					Effect.sync(() => srcdoc.apply(args)),
-					() => Effect.sync(() => srcdoc.dispose()),
-				);
-				yield* Stream.runForEach(changes, (next) => Effect.sync(() => srcdoc.apply(next)));
+				const applySrcdoc = yield* makeScopedSrcdocApplier(node);
+				yield* applySrcdoc(args);
+				yield* Stream.runForEach(changes, (next) => applySrcdoc(next));
 				return Component.noop;
 			}),
 		),
@@ -2632,50 +2630,48 @@ export const CodeHighlightMount = Mount.make(
 	},
 	(node: HTMLElement, args, changes) =>
 		Effect.gen(function* () {
-			let disposed = false;
-			let activeAbort: AbortController | null = null;
-			let generation = 0;
+			const handle = yield* FiberHandle.make();
 			const run = (next: {
 				readonly code: string;
 				readonly lang: string;
 				readonly theme: ThemeMode;
 				readonly showLineNumbers: boolean;
-			}) => {
-				const currentGen = ++generation;
-				const normalizedLang = next.lang.trim().toLowerCase() || "text";
-				if (normalizedLang === "text" || normalizedLang === "plaintext" || next.code.length === 0) {
-					node.setAttribute("data-highlight-engine", "fallback");
-					return;
-				}
-				activeAbort?.abort();
-				const abort = new AbortController();
-				activeAbort = abort;
-				void highlightCode(next.code, next.lang, next.theme).then((highlighted) => {
-					if (activeAbort === abort) activeAbort = null;
-					if (abort.signal.aborted || disposed || currentGen !== generation) return;
-					node.setAttribute("data-highlight-engine", highlighted.engine);
-					if (highlighted.engine === "shiki") {
-						const codeEl = node.querySelector("code");
-						if (codeEl !== null) {
-							renderHighlightedTokensToCodeElement(
-								codeEl as HTMLElement,
-								highlighted,
-								next.showLineNumbers,
-							);
-						}
+			}) =>
+				Effect.gen(function* () {
+					const normalizedLang = next.lang.trim().toLowerCase() || "text";
+					if (
+						normalizedLang === "text" ||
+						normalizedLang === "plaintext" ||
+						next.code.length === 0
+					) {
+						yield* FiberHandle.clear(handle);
+						node.setAttribute("data-highlight-engine", "fallback");
+						return;
 					}
+					yield* FiberHandle.run(
+						handle,
+						Effect.tryPromise(() => highlightCode(next.code, next.lang, next.theme)).pipe(
+							Effect.tap((highlighted) =>
+								Effect.sync(() => {
+									node.setAttribute("data-highlight-engine", highlighted.engine);
+									if (highlighted.engine === "shiki") {
+										const codeEl = node.querySelector("code");
+										if (codeEl !== null) {
+											renderHighlightedTokensToCodeElement(
+												codeEl as HTMLElement,
+												highlighted,
+												next.showLineNumbers,
+											);
+										}
+									}
+								}),
+							),
+							Effect.ignore,
+						),
+					);
 				});
-			};
-			yield* Effect.acquireRelease(
-				Effect.sync(() => run(args)),
-				() =>
-					Effect.sync(() => {
-						disposed = true;
-						activeAbort?.abort();
-						activeAbort = null;
-					}),
-			);
-			yield* Stream.runForEach(changes, (next) => Effect.sync(() => run(next)));
+			yield* run(args);
+			yield* Stream.runForEach(changes, (next) => run(next));
 			return Component.noop;
 		}),
 );

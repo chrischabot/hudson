@@ -117,6 +117,34 @@ export const EventIdString = prefixedPattern("ev_", ULID_PATTERN);
 export const EventId = EventIdString.pipe(Schema.brand("EventId"));
 export type EventId = typeof EventId.Type;
 
+export const ToolCallIdString = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256));
+export const ToolCallId = ToolCallIdString.pipe(Schema.brand("ToolCallId"));
+export type ToolCallId = typeof ToolCallId.Type;
+
+export const PresentationKeyString = Schema.String.check(
+	Schema.isMinLength(1),
+	Schema.isMaxLength(320),
+);
+export const PresentationKey = PresentationKeyString.pipe(Schema.brand("PresentationKey"));
+export type PresentationKey = typeof PresentationKey.Type;
+
+export type PresentationKeyKind =
+	| "ui-spec"
+	| "ui-spec-ref"
+	| "html-render"
+	| "html-ref"
+	| "suggest-replies"
+	| "app";
+
+export function makePresentationKey(
+	kind: PresentationKeyKind,
+	callId: ToolCallId,
+	suffix?: string,
+): PresentationKey {
+	const raw = suffix ? `${kind}:${callId}:${suffix}` : `${kind}:${callId}`;
+	return Schema.decodeSync(PresentationKey)(raw);
+}
+
 export const EventGroupIdString = prefixedPattern("eg_", DIGEST_PATTERN);
 export const EventGroupId = EventGroupIdString.pipe(Schema.brand("EventGroupId"));
 export type EventGroupId = typeof EventGroupId.Type;

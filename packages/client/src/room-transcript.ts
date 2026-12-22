@@ -1,6 +1,7 @@
 import { isRunEnd } from "@hudson/shared/run-end";
 import { howItRan } from "./how-it-ran.ts";
 import { runEndEntryFields } from "./notice-text.ts";
+import { normalizeToolPresentationDetails } from "./presentation-projector.ts";
 
 type WireRow = Readonly<Record<string, unknown>>;
 
@@ -214,33 +215,7 @@ export function roomTranscriptEntries(
 						.filter((part) => part.length > 0);
 					if (fileDiffs.length > 0) merged.diff = fileDiffs.join("\n");
 				}
-				const htmlRender = wireRow(merged.htmlRender);
-				if (
-					merged.presentation === undefined &&
-					typeof htmlRender.html === "string" &&
-					htmlRender.html.startsWith("blob:")
-				) {
-					const hash = htmlRender.html.slice("blob:".length);
-					const bytes = typeof htmlRender.bytes === "number" ? htmlRender.bytes : 0;
-					merged.presentation = "html_render";
-					merged.title = wireText(htmlRender.title) || "Rendered view";
-					if (typeof htmlRender.height === "number") merged.height = htmlRender.height;
-					merged.htmlRef = { hash, bytes };
-				}
-				const uiSpec = wireRow(merged.uiSpec);
-				if (
-					merged.presentation === undefined &&
-					typeof uiSpec.spec === "string" &&
-					uiSpec.spec.startsWith("blob:")
-				) {
-					merged.presentation = "ui_render";
-					merged.title = wireText(uiSpec.title) || "UI view";
-					merged.summary = wireText(uiSpec.summary);
-					merged.specRef = {
-						hash: uiSpec.spec.slice("blob:".length),
-						bytes: typeof uiSpec.bytes === "number" ? uiSpec.bytes : 0,
-					};
-				}
+				normalizeToolPresentationDetails(merged);
 				const mergedDetails = Object.keys(merged).length > 0 ? merged : undefined;
 				const contentText = (Array.isArray(result.content) ? result.content : [])
 					.map((part) => wireText(wireRow(part).text))

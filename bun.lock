@@ -157,6 +157,7 @@
         "@hudson/cli": "workspace:*",
         "@hudson/client": "workspace:*",
         "@hudson/control": "workspace:*",
+        "@hudson/elements": "workspace:*",
         "@hudson/events": "workspace:*",
         "@hudson/host": "workspace:*",
         "@hudson/hub": "workspace:*",

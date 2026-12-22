@@ -706,7 +706,7 @@ export function followThreadEntries(
 				if (page.entries.length < PAGE) return { after, entries };
 			}
 		});
-		const wakes = session.subscribe(`thread:${options.thread}`).pipe(
+		const wakes = session.subscribe(`thread.committed:${options.thread}`).pipe(
 			Stream.filter(({ body }) => !LiveText(body) || body.cursor.head > after),
 			Stream.map((): void => undefined),
 		);

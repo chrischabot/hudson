@@ -44,7 +44,7 @@ function writePointer(target: unknown, segments: readonly string[], value: unkno
 	return { ...base, [head]: writePointer(base[head], rest, value) };
 }
 
-export function setUiSpecState(state: Json, path: string, value: unknown): Json {
+function setUiSpecState(state: Json, path: string, value: unknown): Json {
 	if (!isSafeStatePath(path)) return state;
 	const segments = path
 		.slice(1)
@@ -130,4 +130,53 @@ export function resolveParams(params: unknown, ctx: RenderContext): Json {
 	for (const [key, value] of Object.entries(resolved))
 		out[key] = typeof value === "string" && value.includes("${") ? interpolate(value, ctx) : value;
 	return out;
+}
+
+interface ControlBinding {
+	readonly writePath: string | undefined;
+	readonly read: () => unknown;
+}
+
+export function resolveControlBinding(
+	rawProps: Json,
+	resolvedProps: Json,
+	ctx: RenderContext,
+	valueKey: string,
+): ControlBinding {
+	const rawField = rawProps[valueKey];
+	if (isRecord(rawField)) {
+		if (typeof rawField.$bindState === "string" && isSafeStatePath(rawField.$bindState)) {
+			const path = rawField.$bindState;
+			return {
+				writePath: path,
+				read: () => readPointer(ctx.state, path),
+			};
+		}
+		if (typeof rawField.$bindItem === "string" && ctx.itemPath !== undefined) {
+			const path = `${ctx.itemPath}/${rawField.$bindItem.replace(/^\//u, "")}`;
+			return {
+				writePath: isSafeStatePath(path) ? path : undefined,
+				read: () => readPointer(ctx.item, rawField.$bindItem as string),
+			};
+		}
+	}
+	if (typeof rawProps.bindPath === "string" && isSafeStatePath(rawProps.bindPath)) {
+		const path = rawProps.bindPath;
+		return {
+			writePath: path,
+			read: () => readPointer(ctx.state, path) ?? resolvedProps[valueKey],
+		};
+	}
+	return {
+		writePath: undefined,
+		read: () => resolvedProps[valueKey],
+	};
+}
+
+export function applyStateOverlay(baseState: Json | undefined, overrides: Json): Json {
+	let merged: Json = baseState ? { ...baseState } : {};
+	for (const [path, value] of Object.entries(overrides)) {
+		merged = setUiSpecState(merged, path, value);
+	}
+	return merged;
 }

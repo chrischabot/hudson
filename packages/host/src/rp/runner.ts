@@ -7,6 +7,7 @@ import { RunnerWake } from "../runners.ts";
 import type { RpDaemonDispatcherDeps, RpHandler, RpHandlers } from "./context.ts";
 
 export const makeRunnerHandlers = (deps: RpDaemonDispatcherDeps): RpHandlers => {
+	const lastPublishedHeadByThread = new Map<string, number>();
 	const runnerSummary: RpHandler = ({ method, params, nowMs, threadId }) =>
 		Effect.gen(function* () {
 			if (!threadId) {
@@ -157,16 +158,21 @@ export const makeRunnerHandlers = (deps: RpDaemonDispatcherDeps): RpHandlers => 
 			Effect.sync(() => {
 				if (threadId) {
 					const convId = typeof params.conversationId === "number" ? params.conversationId : 1;
-					const payload =
-						body.byteLength > 0
-							? body
-							: { kind: "runner.update", threadId, conversationId: convId, ...params };
+					const meta = { kind: "runner.update", threadId, conversationId: convId, ...params };
+					const payload = body.byteLength > 0 ? body : meta;
 					deps.publisher.publish(`conversation:${threadId}:${convId}`, payload, { nowMs });
-					deps.publisher.publish(
-						`thread:${threadId}`,
-						{ kind: "runner.update", threadId, conversationId: convId, ...params },
-						{ nowMs },
-					);
+					deps.publisher.publish(`thread.live:${threadId}`, meta, { nowMs });
+					const cursor = asRecord(params.cursor);
+					const head =
+						typeof cursor.head === "number" && Number.isSafeInteger(cursor.head)
+							? cursor.head
+							: undefined;
+					const prevHead = lastPublishedHeadByThread.get(threadId) ?? -1;
+					const headAdvanced = head !== undefined && head > prevHead;
+					if (headAdvanced) lastPublishedHeadByThread.set(threadId, head);
+					if (params.class !== "live" || headAdvanced) {
+						deps.publisher.publish(`thread:${threadId}`, meta, { nowMs });
+					}
 				}
 				return { ok: true };
 			}),

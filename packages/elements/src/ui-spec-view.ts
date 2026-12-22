@@ -9,14 +9,15 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { decodeHudsonUiSpec, loadBody } from "./ui-spec-load.ts";
 import {
+	applyStateOverlay,
 	conditionHolds,
 	isRecord,
 	type Json,
 	type RenderContext,
 	readPointer,
 	resolve,
+	resolveControlBinding,
 	resolveParams,
-	setUiSpecState,
 } from "./ui-spec-state.ts";
 import { ArtifactViewer } from "./viewers.ts";
 
@@ -124,30 +125,19 @@ function bindingsFor(
 	}));
 }
 
-function bindTarget(props: Json, ctx: RenderContext, valueKey: string): string | undefined {
-	if (typeof props.bindPath === "string" && Catalog.isSafeStatePath(props.bindPath))
-		return props.bindPath;
-	const bound = props[valueKey];
-	if (isRecord(bound)) {
-		if (typeof bound.$bindState === "string") return bound.$bindState;
-		if (typeof bound.$bindItem === "string" && ctx.itemPath !== undefined)
-			return `${ctx.itemPath}/${bound.$bindItem.replace(/^\//u, "")}`;
-	}
-	return undefined;
-}
-
 function controlUpdate(
 	el: Catalog.HudsonUiElement,
-	props: Json,
+	rawProps: Json,
+	resolvedProps: Json,
 	ctx: RenderContext,
 	valueKey: string,
 	value: unknown,
 ): UiSpecMessage {
-	const path = bindTarget(props, ctx, valueKey);
+	const binding = resolveControlBinding(rawProps, resolvedProps, ctx, valueKey);
 	const chained = bindingsFor(el, "change", ctx);
 	const actions: UiSpecActionRequest[] = [
-		...(path !== undefined
-			? [{ action: "setState" as const, params: { statePath: path, value } }]
+		...(binding.writePath !== undefined
+			? [{ action: "setState" as const, params: { statePath: binding.writePath, value } }]
 			: []),
 		...chained,
 	];
@@ -215,10 +205,7 @@ function renderComponent(
 	const ui = (suffix: string) => r.ui[`${uiKey}:${suffix}`];
 	const setUi = (suffix: string, value: unknown) =>
 		UiSpecMessage.SetUi({ key: `${uiKey}:${suffix}`, value });
-	const bound = (valueKey: string) =>
-		(typeof p.bindPath === "string" && Catalog.isSafeStatePath(p.bindPath)
-			? readPointer(ctx.state, p.bindPath)
-			: undefined) ?? p[valueKey];
+	const bound = (valueKey: string) => resolveControlBinding(raw, p, ctx, valueKey).read();
 	const field = (label: string, desc: unknown, control: Content<UiSpecMessage>) =>
 		h.label
 			.attr("data-slot", "ui-spec-field")
@@ -233,7 +220,7 @@ function renderComponent(
 		typeof elementKey === "string"
 			? (renderElement(r, elementKey, ctx, depth + 1) ?? h.div)
 			: Ui.UiText(h, { text: str(content) });
-	const ctl = (fieldKey: string) => (v: unknown) => controlUpdate(el, raw, ctx, fieldKey, v);
+	const ctl = (fieldKey: string) => (v: unknown) => controlUpdate(el, raw, p, ctx, fieldKey, v);
 	const pagerBtn = (children: string, disabled: boolean, next: number) =>
 		Ui.Button(h, {
 			variant: "ghost",
@@ -499,7 +486,7 @@ function renderComponent(
 					placeholder: optStr(p.placeholder),
 					options: records(p.options).map((o) => ({ value: str(o.value), label: str(o.label) })),
 					onOpenChange: (open) => setUi("open", open),
-					onChange: (value) => controlUpdate(el, raw, ctx, "value", value ?? ""),
+					onChange: (value) => controlUpdate(el, raw, p, ctx, "value", value ?? ""),
 				}),
 				optDesc,
 			);
@@ -613,36 +600,44 @@ export const HudsonUiSpecView = Html.component({
 	name: "HudsonUiSpecView",
 	props: Schema.Struct({ callId: Schema.String, spec: Schema.Unknown }),
 	model: Schema.Struct({
-		state: Schema.Record(Schema.String, Schema.Unknown),
+		overrides: Schema.Record(Schema.String, Schema.Unknown),
 		ui: Schema.Record(Schema.String, Schema.Unknown),
 	}),
 	message: UiSpecMessage,
 	events: UiSpecEvents,
 }).make({
-	init: ({ props }) => ({
-		state: { ...((props.spec as Catalog.HudsonUiSpec).state ?? {}) },
+	init: () => ({
+		overrides: {},
 		ui: {},
 	}),
 	update: {
 		SetState: ($, { path, value }) =>
-			$.evolve({ state: setUiSpecState($.model.state, path, value) }),
+			Catalog.isSafeStatePath(path)
+				? $.evolve({ overrides: { ...$.model.overrides, [path]: value } })
+				: $,
 		SetUi: ($, { key, value }) => $.evolve({ ui: { ...$.model.ui, [key]: value } }),
 		Run: ($, { actions }) => {
-			let state = $.model.state;
+			let overrides = $.model.overrides;
 			const emitted: (typeof UiSpecEvents.Type)[] = [];
 			for (const raw of actions) {
 				const request = safeAction(raw as UiSpecActionRequest);
 				if (request === undefined) continue;
-				if (request.action === "setState")
-					state = setUiSpecState(state, String(request.params.statePath), request.params.value);
-				else emitted.push(UiSpecEvents.Action({ action: request.action, params: request.params }));
+				if (request.action === "setState") {
+					const path = String(request.params.statePath);
+					if (Catalog.isSafeStatePath(path)) {
+						overrides = { ...overrides, [path]: request.params.value };
+					}
+				} else {
+					emitted.push(UiSpecEvents.Action({ action: request.action, params: request.params }));
+				}
 			}
-			const step = state === $.model.state ? $ : $.evolve({ state });
+			const step = overrides === $.model.overrides ? $ : $.evolve({ overrides });
 			return emitted.length ? step.emit(...emitted) : step;
 		},
 	},
 	view: (h, model) => {
 		const spec = h.props.spec as Catalog.HudsonUiSpec;
+		const effectiveState = applyStateOverlay(spec.state, model.overrides);
 		const r: Renderer = {
 			h,
 			spec,
@@ -653,7 +648,7 @@ export const HudsonUiSpecView = Html.component({
 		const root = renderElement(
 			r,
 			spec.root,
-			{ state: model.state, item: undefined, index: undefined, itemPath: undefined },
+			{ state: effectiveState, item: undefined, index: undefined, itemPath: undefined },
 			0,
 		);
 		return h.div
@@ -672,6 +667,8 @@ export const HudsonUiSpecView = Html.component({
 			);
 	},
 });
+
+export const HudsonUiSpecHost = HudsonUiSpecView;
 
 function refShell<Msg, S>(
 	h: Html.H<Msg>,
@@ -747,8 +744,11 @@ export const HudsonUiSpecRefView = Html.component({
 			),
 			model,
 			"view",
-			HudsonUiSpecView(h, {
-				key: `ui-spec:${h.props.callId}`,
+			HudsonUiSpecHost(h, {
+				key: Catalog.makePresentationKey(
+					"ui-spec",
+					Schema.decodeSync(Catalog.ToolCallId)(h.props.callId),
+				),
 				props: { callId: h.props.callId, spec: model.spec },
 				onEmit: { Action: UiSpecRefMessage.Forward },
 			}),

@@ -297,7 +297,7 @@ export function followSspStreamingThread(options: {
 		};
 
 		startLive(activeConv);
-		const watchThread = session.subscribe(`thread:${threadId}`).pipe(
+		const watchThread = session.subscribe(`thread.committed:${threadId}`).pipe(
 			Stream.runForEach((frame) =>
 				Effect.sync(() => {
 					const body = parseLiveFrameBody(frame.body);

@@ -2,6 +2,7 @@ import * as Component from "@effect/ui/Component";
 import * as Mount from "@effect/ui/Mount";
 import type { ThemeMode } from "@hudson/ui";
 import * as Effect from "effect/Effect";
+import * as FiberHandle from "effect/FiberHandle";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import {
@@ -263,60 +264,59 @@ export const MermaidBlockMount = Mount.make(
 	},
 	(node: HTMLElement, args, changes) =>
 		Effect.gen(function* () {
-			let disposed = false;
-			let generation = 0;
+			const handle = yield* FiberHandle.make();
 			let lastKey: string | null = null;
 
-			const apply = (next: typeof args) => {
-				if (disposed) return;
-				const nextKey = `${next.blockId}\0${next.theme ?? ""}\0${next.diagram}\0${next.engine ?? ""}\0${next.svg ?? ""}`;
-				if (nextKey === lastKey) return;
-				lastKey = nextKey;
-				const currentGen = ++generation;
-				const theme: ThemeMode = next.theme === "dark" ? "dark" : "light";
-				const hadDiagram = node.getAttribute("data-engine") === "mermaid";
-				if (!hadDiagram) {
-					node.setAttribute("data-engine", "pending");
-					node.textContent = next.diagram;
-				}
-				const rendered =
-					next.engine === "mermaid" && next.svg !== undefined && next.svg.length > 0
-						? sanitizeMermaidSvg(next.svg).then((svg) => {
-								const svgId = /^<svg\b[^>]*?\sid="([^"]+)"/i.exec(svg)?.[1];
-								return {
-									diagram: next.diagram,
-									svg,
-									css:
-										svgId !== undefined && next.css !== undefined
-											? filterMermaidCss(next.css, svgId)
-											: undefined,
-									engine: svg.length > 0 ? "mermaid" : "fallback",
-								};
-							})
-						: renderMermaid(
-								next.diagram,
-								`hudson-mmd-${next.blockId.replace(/[^a-zA-Z0-9_-]/g, "_")}`,
-								theme,
-							);
-				void rendered.then((result) => {
-					if (disposed || currentGen !== generation) return;
-					if (result.engine === "mermaid" && result.svg.length > 0) {
-						showMermaid(node, result.svg, result.css);
-					} else {
-						node.setAttribute("data-engine", "fallback");
-						node.textContent = result.diagram;
+			const apply = (next: typeof args) =>
+				Effect.gen(function* () {
+					const nextKey = `${next.blockId}\0${next.theme ?? ""}\0${next.diagram}\0${next.engine ?? ""}\0${next.svg ?? ""}`;
+					if (nextKey === lastKey) return;
+					lastKey = nextKey;
+					const theme: ThemeMode = next.theme === "dark" ? "dark" : "light";
+					const hadDiagram = node.getAttribute("data-engine") === "mermaid";
+					if (!hadDiagram) {
+						node.setAttribute("data-engine", "pending");
+						node.textContent = next.diagram;
 					}
+					yield* FiberHandle.run(
+						handle,
+						Effect.tryPromise<RenderedMermaid>(() =>
+							next.engine === "mermaid" && next.svg !== undefined && next.svg.length > 0
+								? sanitizeMermaidSvg(next.svg).then((svg): RenderedMermaid => {
+										const svgId = /^<svg\b[^>]*?\sid="([^"]+)"/i.exec(svg)?.[1];
+										return {
+											diagram: next.diagram,
+											svg,
+											css:
+												svgId !== undefined && next.css !== undefined
+													? filterMermaidCss(next.css, svgId)
+													: undefined,
+											engine: svg.length > 0 ? "mermaid" : "fallback",
+										};
+									})
+								: renderMermaid(
+										next.diagram,
+										`hudson-mmd-${next.blockId.replace(/[^a-zA-Z0-9_-]/g, "_")}`,
+										theme,
+									),
+						).pipe(
+							Effect.tap((result) =>
+								Effect.sync(() => {
+									if (result.engine === "mermaid" && result.svg.length > 0) {
+										showMermaid(node, result.svg, result.css);
+									} else {
+										node.setAttribute("data-engine", "fallback");
+										node.textContent = result.diagram;
+									}
+								}),
+							),
+							Effect.ignore,
+						),
+					);
 				});
-			};
 
-			yield* Effect.acquireRelease(
-				Effect.sync(() => apply(args)),
-				() =>
-					Effect.sync(() => {
-						disposed = true;
-					}),
-			);
-			yield* Stream.runForEach(changes, (next) => Effect.sync(() => apply(next)));
+			yield* apply(args);
+			yield* Stream.runForEach(changes, (next) => apply(next));
 			return Component.noop;
 		}),
 );

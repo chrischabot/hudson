@@ -5,6 +5,7 @@ import { renderIcon } from "@hudson/ui/icons";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import { makeFocusCoordinator } from "./focus-coordinator.ts";
 
 export const RECENTLY_CLOSED_CAP = 20;
 
@@ -97,13 +98,15 @@ const TabSearchFocusMount = Mount.make(
 	{ args: { open: Schema.Boolean } },
 	(node: HTMLElement, args, changes) =>
 		Effect.gen(function* () {
-			const focusInput = (isOpen: boolean) => {
-				if (!isOpen) return;
-				const input = node.querySelector<HTMLInputElement>('input[data-slot="tab-search-input"]');
-				input?.focus();
-			};
-			yield* Effect.sync(() => focusInput(args.open));
-			yield* Stream.runForEach(changes, (next) => Effect.sync(() => focusInput(next.open)));
+			const focus = yield* makeFocusCoordinator();
+			const focusInput = (isOpen: boolean) =>
+				isOpen
+					? focus.focusNow(() =>
+							node.querySelector<HTMLInputElement>('input[data-slot="tab-search-input"]'),
+						)
+					: focus.cancel;
+			yield* focusInput(args.open);
+			yield* Stream.runForEach(changes, (next) => focusInput(next.open));
 			return Component.noop;
 		}),
 );

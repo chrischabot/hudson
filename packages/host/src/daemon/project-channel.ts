@@ -20,14 +20,28 @@ export const initProjectChannel = ({
 		const publisher: typeof channelPublisher = {
 			...channelPublisher,
 			publish: (channel, payload, publishOptions) => {
-				if (channel === "host:threads" || channel.startsWith("thread:")) late.threadsChanged();
+				if (
+					channel === "host:threads" ||
+					channel.startsWith("thread:") ||
+					channel.startsWith("thread.committed:")
+				) {
+					late.threadsChanged();
+				}
 				if (channel.startsWith("home:"))
 					channelPublisher.publish(
 						"host:threads",
 						{ kind: "inbox.changed" },
 						{ replaceable: true, equivalenceKey: channel },
 					);
-				return channelPublisher.publish(channel, payload, publishOptions);
+				const published = channelPublisher.publish(channel, payload, publishOptions);
+				if (channel.startsWith("thread:")) {
+					channelPublisher.publish(
+						`thread.committed:${channel.slice("thread:".length)}`,
+						payload,
+						publishOptions,
+					);
+				}
+				return published;
 			},
 		};
 		const publicationSelect =

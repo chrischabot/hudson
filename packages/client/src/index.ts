@@ -13,6 +13,7 @@ export {
 	IndexedDbClientPersistenceLayer,
 } from "./persistence-idb.ts";
 export * from "./prefs.ts";
+export * from "./presentation-projector.ts";
 export * from "./project.ts";
 export * from "./projection.ts";
 export * from "./queries.ts";
