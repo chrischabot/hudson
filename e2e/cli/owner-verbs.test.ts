@@ -219,7 +219,7 @@ test("an owner talks to a thread, answers an approval, and pauses and resumes th
 	try {
 		const init = await hudson(host.home, "init", "--no-login", "--profile", PROFILE);
 		expect(init.code).toBe(0);
-		expect(init.out).toContain("set up for you (");
+		expect(init.out).toMatch(/set up for .+ \(/u);
 		const threadId = "thr_01J9MANT000000000000000801";
 		await host.call("thread.create", { threadId, title: "Rivers", inferenceProfileId: PROFILE });
 

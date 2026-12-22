@@ -1260,4 +1260,168 @@ describe("rule helpers and grant boundaries", () => {
 			}
 		}
 	});
+
+	test("compiled preflight snapshots enforce immutability, digest toggling, fast paths, spend boundaries, and optional metadata", () => {
+		const rules: PolicyRule[] = [
+			{
+				id: ruleId(),
+				statement: "ask over 100 USD",
+				scope: { kind: "account" },
+				effect: "ask",
+				match: { amountOver: { minor: 100, currency: "USD" } },
+				createdAt: new Date(NOW - 1000).toISOString(),
+			},
+			{
+				id: ruleId(),
+				statement: "notify on email",
+				scope: { kind: "account" },
+				effect: "notify",
+				match: { destinations: ["email:team@x.com"] },
+				createdAt: new Date(NOW - 1000).toISOString(),
+			},
+		];
+		const spendGrant: SpendPreauthorisation = {
+			id: grantId(),
+			kind: "spend",
+			scope: { kind: "account" },
+			statement: "up to 50 USD",
+			source: { kind: "settings" },
+			createdAt: new Date(NOW - 1000).toISOString(),
+			expiresAt: new Date(NOW + 10_000).toISOString(),
+			total: { minor: 50, currency: "USD", per: "day" },
+		};
+		const emptySpend: SpendPreauthorisation = {
+			id: grantId(),
+			kind: "spend",
+			scope: { kind: "account" },
+			statement: "empty spend",
+			source: { kind: "settings" },
+			createdAt: new Date(NOW - 1000).toISOString(),
+		};
+		const snap = snapshotOf(rules, [spendGrant, emptySpend]);
+		rules.length = 0;
+
+		const emptySnap = snapshotOf([], []);
+		const activeScope: GuardScope = { thread: THREADS[0] as string, now: NOW };
+		const unflaggedNoDigest = evaluatePreflightFast(emptySnap, {
+			tool: "read_file",
+			descriptor: descriptor({ class: "A1" }),
+			scope: activeScope,
+			computeDigest: false,
+		});
+		expect(unflaggedNoDigest.verdict.kind).toBe("allow");
+		expect(unflaggedNoDigest.actionDigest).toBeUndefined();
+		expect(unflaggedNoDigest.requiresWordingCheck).toBe(false);
+		expect(unflaggedNoDigest.evaluatedPath).toBe("fast_unflagged");
+		expect(unflaggedNoDigest.coveredPreauths).toBeUndefined();
+		expect(unflaggedNoDigest.rule).toBeUndefined();
+
+		const unflaggedWithDigest = evaluatePreflightFast(emptySnap, {
+			tool: "read_file",
+			descriptor: descriptor({ class: "A1" }),
+			scope: activeScope,
+			computeDigest: true,
+		});
+		expect(typeof unflaggedWithDigest.actionDigest).toBe("string");
+		expect(unflaggedWithDigest.actionDigest?.length).toBeGreaterThan(0);
+
+		const shellFast = evaluatePreflightFast(emptySnap, {
+			tool: "bash",
+			descriptor: descriptor({ class: "A1" }),
+			shell: {
+				source: "echo hi",
+				environment: {
+					cwd: "/workspace/repo",
+					workspace: "/workspace/repo",
+					home: "/Users/owner",
+					hudsonHome: "/Users/owner/.hudson",
+					temp: "/tmp",
+					caches: ["/tmp/cache"],
+					mounts: ["/Volumes/Backup"],
+					systemDevices: ["/dev/disk0"],
+					host: "owner",
+					access: "workspace",
+				},
+			},
+			scope: activeScope,
+		});
+		expect(shellFast.verdict.kind).toBe("allow");
+		expect(shellFast.requiresWordingCheck).toBe(false);
+		expect(shellFast.evaluatedPath).toBe("fast_shell");
+
+		const atLimit = evaluatePreflightFast(snap, {
+			tool: "pay",
+			descriptor: descriptor({ class: "B", amount: { minor: 100, currency: "USD", known: true } }),
+			scope: activeScope,
+			computeDigest: true,
+		});
+		expect(atLimit.verdict.kind).toBe("allow");
+		expect(atLimit.requiresWordingCheck).toBe(false);
+		expect(atLimit.rule).toBeUndefined();
+		expect(atLimit.coveredPreauths).toBeUndefined();
+		expect(typeof atLimit.actionDigest).toBe("string");
+
+		const overLimit = evaluatePreflightFast(snap, {
+			tool: "pay",
+			descriptor: descriptor({ class: "B", amount: { minor: 101, currency: "USD", known: true } }),
+			scope: activeScope,
+		});
+		expect(overLimit.verdict.kind).toBe("ask");
+		expect(overLimit.actionDigest).toBeUndefined();
+		expect(overLimit.requiresWordingCheck).toBe(false);
+
+		const zeroPay = evaluatePreflightFast(snap, {
+			tool: "pay",
+			descriptor: descriptor({ class: "D", amount: { minor: 0, currency: "USD", known: true } }),
+			scope: activeScope,
+			computeDigest: true,
+		});
+		expect(zeroPay.verdict.kind).toBe("allow");
+		expect(typeof zeroPay.actionDigest).toBe("string");
+
+		const coveredPay = evaluatePreflightFast(snap, {
+			tool: "pay",
+			descriptor: descriptor({ class: "D", amount: { minor: 20, currency: "USD", known: true } }),
+			scope: activeScope,
+			payment: { used: () => 0 },
+		});
+		expect(coveredPay.verdict.kind).toBe("allow");
+		expect(coveredPay.coveredPreauths).toEqual([["pay", spendGrant.id]]);
+		expect(coveredPay.requiresWordingCheck).toBe(false);
+		expect(coveredPay.rule).toBeUndefined();
+
+		const wrongCurrency = evaluatePreflightFast(snap, {
+			tool: "pay",
+			descriptor: descriptor({ class: "D", amount: { minor: 20, currency: "EUR", known: true } }),
+			scope: activeScope,
+			payment: { used: () => 0 },
+		});
+		expect(wrongCurrency.verdict.kind).toBe("ask");
+		expect(wrongCurrency.coveredPreauths).toBeUndefined();
+
+		const negativeCommitted = evaluatePreflightFast(snap, {
+			tool: "pay",
+			descriptor: descriptor({ class: "D", amount: { minor: 20, currency: "USD", known: true } }),
+			scope: activeScope,
+			payment: { used: () => -1 },
+		});
+		expect(negativeCommitted.verdict.kind).toBe("ask");
+
+		const expiredPay = evaluatePreflightFast(snap, {
+			tool: "pay",
+			descriptor: descriptor({ class: "D", amount: { minor: 20, currency: "USD", known: true } }),
+			scope: { thread: THREADS[0] as string, now: NOW + 20_000 },
+			payment: { used: () => 0 },
+		});
+		expect(expiredPay.verdict.kind).toBe("ask");
+
+		const notified = evaluatePreflightFast(snap, {
+			tool: "send",
+			descriptor: descriptor({ class: "B", destination: "email:team@x.com" }),
+			scope: activeScope,
+		});
+		expect(notified.verdict.kind).toBe("allow");
+		expect(notified.rule?.effect).toBe("notify");
+		expect(notified.coveredPreauths).toBeUndefined();
+	});
 });

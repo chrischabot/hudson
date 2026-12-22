@@ -93,6 +93,9 @@ for (const [width, height] of [
 			await page.addStyleTag({
 				content: '[data-slot="message-scroller-viewport"]::-webkit-scrollbar { width: 15px }',
 			});
+			await page.evaluate(
+				() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))),
+			);
 			const viewport = page.locator('[data-slot="message-scroller-viewport"]');
 			const initialWidth = await viewport.evaluate((el) => el.clientWidth);
 			const result = await page.evaluate(() => window.replay.run(18));

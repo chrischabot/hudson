@@ -37,7 +37,7 @@ Because invariants are opt-in at each call site rather than unbypassable at the 
 
 ### Cluster 1 — Channel Streaming Delivery, Idempotency & Hosted/Local Split
 - **Commits:** `ee1c9904`, `3dd356d6`, `8da5717d`, `f2877369` (4 sequential `fix` commits in 2 hours).
-- **Root causes:** Four uncoordinated delivery/repair loops (`packages/channels/src/local-runtime.ts`, `packages/channels/src/stream-repair.ts`, `packages/cli/src/work-loop.ts`, `apps/control/src/durable-objects.ts`); volatile in-memory `Map`s (`turns`, `heldUntil`, `waiting`) on durable `StreamRecord`; leaky `CarrierFailure` algebra; no liveness invariant requiring `WakeDeadlineMs` for non-terminal states; `packages/channels` excluded from `CLOCKED_PACKAGES` and lacking a TLA+ spec.
+- **Root causes:** Four uncoordinated delivery/repair loops (`packages/channels/src/local-runtime.ts`, `packages/channels/src/stream-repair.ts`, `apps/cli/src/runner-maint/work-loop.ts`, `apps/control/src/durable-objects.ts`); volatile in-memory `Map`s (`turns`, `heldUntil`, `waiting`) on durable `StreamRecord`; leaky `CarrierFailure` algebra; no liveness invariant requiring `WakeDeadlineMs` for non-terminal states; `packages/channels` excluded from `CLOCKED_PACKAGES` and lacking a TLA+ spec.
 - **Residual defect on `076edc34`:** `ChannelGatewayObject.alarm()` in `apps/control/src/durable-objects.ts` still never drains `outboxLedger`, leaving `postAgain()` rows stranded on hosted Durable Objects.
 
 ### Cluster 2 — `ui_render` Presentation Pipeline, Multi-Harness Projection, Identity & Live-Stream Coupling

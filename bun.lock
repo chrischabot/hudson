@@ -68,6 +68,13 @@
         "happy-dom": "catalog:",
       },
     },
+    "apps/healer": {
+      "name": "@hudson/healer",
+      "dependencies": {
+        "@hudson/protocol": "workspace:*",
+        "effect": "catalog:",
+      },
+    },
     "apps/mobile": {
       "name": "@hudson/mobile",
       "dependencies": {
@@ -150,6 +157,7 @@
         "@hudson/cli": "workspace:*",
         "@hudson/client": "workspace:*",
         "@hudson/control": "workspace:*",
+        "@hudson/events": "workspace:*",
         "@hudson/host": "workspace:*",
         "@hudson/hub": "workspace:*",
         "@hudson/inference": "workspace:*",
@@ -612,6 +620,8 @@
     "@hudson/elements": ["@hudson/elements@workspace:packages/elements"],
 
     "@hudson/events": ["@hudson/events@workspace:packages/events"],
+
+    "@hudson/healer": ["@hudson/healer@workspace:apps/healer"],
 
     "@hudson/host": ["@hudson/host@workspace:packages/host"],
 

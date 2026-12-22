@@ -200,7 +200,7 @@ export async function measureCliVersionLatency(options?: {
 		splitting: true,
 		minify: true,
 		metafile: true,
-		external: ["@opentui/core-*"],
+		external: ["@opentui/core-*", "web-tree-sitter", "web-tree-sitter/*"],
 	});
 
 	if (!build.success) {
@@ -275,13 +275,13 @@ const GLOBAL_RING6A_CLOSURE_TARGETS: readonly GlobalClosureTargetSpec[] = Object
 		name: "apps/cli/main",
 		entryRelativePath: "apps/cli/src/main.ts",
 		target: "bun",
-		external: ["@opentui/core-*"],
+		external: ["@opentui/core-*", "web-tree-sitter", "web-tree-sitter/*"],
 	},
 	{
 		name: "packages/ui-tui/index",
 		entryRelativePath: "packages/ui-tui/src/index.ts",
 		target: "bun",
-		external: ["@opentui/core-*"],
+		external: ["@opentui/core-*", "web-tree-sitter", "web-tree-sitter/*"],
 	},
 ]);
 

@@ -52,6 +52,7 @@ const release = (target: string, sourcemap?: "external") =>
 		bytecode: true,
 		splitting: true,
 		format: "esm",
+		external: ["web-tree-sitter", "web-tree-sitter/*"],
 		env: "HUDSON_RELEASE_*",
 		define: { HUDSON_COMMIT: JSON.stringify(commit) },
 		...(sourcemap !== undefined ? { sourcemap } : {}),
