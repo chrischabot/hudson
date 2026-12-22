@@ -6,6 +6,7 @@ const baselinePath = join(root, "scripts", "module-size-baseline.json");
 const baselineRel = "scripts/module-size-baseline.json";
 
 const CAP = 800;
+const HYSTERESIS = 50;
 const SKIP_DIRS = new Set(["node_modules", "dist", "out", "vendor", ".scratch", ".cache"]);
 const SOURCE_RE = /\.(?:ts|tsx|mts|cts)$/u;
 const SPLIT_ADVICE =
@@ -73,8 +74,33 @@ function oversized(report: Report): Record<string, number> {
 	return out;
 }
 
+function readPerPackageBaselines(): Record<string, number> {
+	const merged: Record<string, number> = {};
+	for (const top of ["packages", "apps"]) {
+		let names: string[] = [];
+		try {
+			names = readdirSync(join(root, top));
+		} catch {}
+		for (const name of names.sort()) {
+			const pkgBasePath = join(root, top, name, ".module-size.json");
+			if (!existsSync(pkgBasePath)) continue;
+			const parsed = JSON.parse(readFileSync(pkgBasePath, "utf8")) as {
+				readonly files?: Readonly<Record<string, number>>;
+			};
+			for (const [file, lines] of Object.entries(parsed.files ?? {})) {
+				const relPath = file.startsWith(`${top}/${name}/`) ? file : `${top}/${name}/${file}`;
+				if (Number.isInteger(lines) && lines > CAP) merged[relPath] = lines;
+			}
+		}
+	}
+	return merged;
+}
+
 function readBaseline(): Baseline | undefined {
-	if (!existsSync(baselinePath)) return undefined;
+	const perPkg = readPerPackageBaselines();
+	if (!existsSync(baselinePath)) {
+		return Object.keys(perPkg).length > 0 ? { cap: CAP, files: perPkg } : undefined;
+	}
 	const parsed: unknown = JSON.parse(readFileSync(baselinePath, "utf8"));
 	if (parsed === null || typeof parsed !== "object" || !("files" in parsed) || !("cap" in parsed))
 		throw new Error(`${baselineRel} must be an object with "cap" and "files"`);
@@ -85,11 +111,11 @@ function readBaseline(): Baseline | undefined {
 		);
 	if (files === null || typeof files !== "object" || Array.isArray(files))
 		throw new Error(`${baselineRel}: "files" must map paths to line counts`);
-	const out: Record<string, number> = {};
+	const out: Record<string, number> = { ...perPkg };
 	for (const [file, lines] of Object.entries(files)) {
 		if (!Number.isInteger(lines) || lines <= CAP)
 			throw new Error(`${baselineRel}: ${file} must record an integer line count above ${CAP}`);
-		out[file] = lines;
+		out[file] = out[file] !== undefined ? Math.min(out[file], lines) : lines;
 	}
 	return { cap, files: out };
 }
@@ -130,7 +156,8 @@ function compare(report: Report, baseline: Baseline): Verdict {
 		const lines = current.get(file);
 		if (lines === undefined) stale.push(`${file} no longer exists`);
 		else if (lines <= CAP) stale.push(`${file} is now ${lines} lines, within the ${CAP}-line cap`);
-		else if (lines < allowed) stale.push(`${file} shrank from ${allowed} to ${lines} lines`);
+		else if (allowed - lines >= HYSTERESIS)
+			stale.push(`${file} shrank from ${allowed} to ${lines} lines (>= ${HYSTERESIS}-line step)`);
 	}
 	return { growth, stale };
 }
@@ -182,10 +209,43 @@ function printReport(report: Report): void {
 	);
 }
 
+function detectTinySingleCallerSplits(report: Report): readonly string[] {
+	const tinyCandidates = report.files.filter(
+		({ file, lines }) =>
+			lines > 0 &&
+			lines < 40 &&
+			(file.startsWith("packages/") || file.startsWith("apps/")) &&
+			!file.endsWith("/index.ts") &&
+			!file.endsWith("/types.ts"),
+	);
+	if (tinyCandidates.length === 0) return [];
+	const allTexts = report.files.map(({ file }) => ({
+		file,
+		text: readFileSync(join(root, file), "utf8"),
+	}));
+	const flagged: string[] = [];
+	for (const { file, lines } of tinyCandidates) {
+		const content = readFileSync(join(root, file), "utf8");
+		if (/^\s*export\s+\*\s+from\b/mu.test(content)) continue;
+		const base = file.split("/").at(-1) ?? file;
+		const stem = base.replace(/\.(?:ts|tsx|mts|cts)$/u, "");
+		const refRe = new RegExp(`["']\\.[^"']*/?${stem}(?:\\.ts)?["']`, "u");
+		const callers = allTexts.filter((other) => other.file !== file && refRe.test(other.text));
+		if (callers.length === 1) {
+			flagged.push(`${file} (${lines} lines, single caller: ${callers[0]?.file})`);
+		}
+	}
+	return flagged;
+}
+
 if (import.meta.main) {
 	const flags = new Set(process.argv.slice(2));
 	const report = analyze();
-	if (flags.has("--update-baseline")) {
+	if (flags.has("--check-splits")) {
+		const flagged = detectTinySingleCallerSplits(report);
+		console.log(`module-size: ${flagged.length} tiny (<40 LOC) single-caller non-facade modules`);
+		for (const item of flagged) console.log(`  ${item}`);
+	} else if (flags.has("--update-baseline")) {
 		if (!update(report)) process.exit(1);
 	} else if (flags.has("--check")) {
 		if (!check(report)) process.exit(1);

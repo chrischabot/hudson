@@ -24,6 +24,11 @@ const MEASURES_SPEED = new Set([
 	"packages/policy/test/preflight-latency.test.ts",
 ]);
 
+const PACE_TEST_RE = /\.pace\.test\.(?:ts|mjs)$/u;
+
+const measuresSpeed = (file: string): boolean =>
+	MEASURES_SPEED.has(file) || PACE_TEST_RE.test(file);
+
 function testFiles(path: string): string[] {
 	const rel = normalize(path).replace(/\/$/u, "");
 	if (/\.test\.(?:ts|mjs)$/u.test(rel)) return [rel];
@@ -87,8 +92,8 @@ export async function runTests(
 		throw new Error("HUDSON_TEST_WORKERS must be a positive integer.");
 	const workers = Math.min(capacity, limit);
 	const passes = [
-		{ name: "together", workers, files: files.filter((file) => !MEASURES_SPEED.has(file)) },
-		{ name: "alone", workers: 1, files: files.filter((file) => MEASURES_SPEED.has(file)) },
+		{ name: "together", workers, files: files.filter((file) => !measuresSpeed(file)) },
+		{ name: "alone", workers: 1, files: files.filter((file) => measuresSpeed(file)) },
 	];
 	const guardDir = mkdtempSync(join(tmpdir(), "hudson-test-guard-"));
 	const shimDir = join(guardDir, "shims");

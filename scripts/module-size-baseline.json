@@ -172,7 +172,7 @@
 		"packages/ui/src/layout.ts": 1934,
 		"packages/ui/src/overlays.ts": 1578,
 		"packages/ui/src/primitives.ts": 1097,
-		"scripts/deadcode.ts": 1096,
+		"scripts/deadcode.ts": 1091,
 		"scripts/eval-prompts.ts": 1240,
 		"scripts/mutate.ts": 970
 	}

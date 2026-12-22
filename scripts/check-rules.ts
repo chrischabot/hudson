@@ -3,6 +3,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import ts from "typescript-ast";
 import { checkCustodySqlNode } from "./check-custody-guard.ts";
 import { checkModelSelectorGuard } from "./check-model-selector-guard.ts";
+import { checkTestAstNode } from "./check-test-guards.ts";
 
 const root = resolve(import.meta.dir, "..");
 const vendorRoot = join(root, "vendor");
@@ -728,6 +729,8 @@ export function checkRuleAsts(
 				checkProductionAstNode(node, report);
 				checkCustodySqlNode(rel, node, report);
 				checkModelSelectorGuard(rel, node, report);
+			} else {
+				checkTestAstNode(sf, rel, node, report);
 			}
 			if (
 				production &&

@@ -2,10 +2,17 @@
   "baselines": {
     "agent_prose_total_lines": 46,
     "comment_lines": 22990,
-    "oversized_module_count": 222,
+    "oversized_module_count": 174,
     "todo_count": 4,
-    "type_escape_total": 1773,
-    "unsolicited_root_markdown_count": 2
+    "type_escape_total": 30,
+    "unsolicited_root_markdown_count": 2,
+    "scanned_source_files": 1489,
+    "dead_exports": 3,
+    "dead_files": 0,
+    "test_only_exports": 605,
+    "fixed_wait_total_ms": 111841,
+    "tla_parity_witnesses": 23,
+    "computed_at": "2026-12-22T09:32:50.727Z"
   },
   "controls": {
     "formal.model-checking": {

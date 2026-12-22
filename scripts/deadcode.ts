@@ -2,6 +2,11 @@ import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "
 import { builtinModules } from "node:module";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import ts from "typescript-ast";
+import {
+	computeTestOnlyExports,
+	formatDeadcodeReport,
+	type TestOnlyExport,
+} from "./deadcode-prod.ts";
 
 const root = resolve(import.meta.dir, "..");
 const baselinePath = join(root, "scripts", "deadcode-baseline.json");
@@ -103,6 +108,7 @@ type DeadcodeReport = {
 	readonly exports: readonly DeadExport[];
 	readonly files: readonly string[];
 	readonly dependencies: readonly DeadDependency[];
+	readonly testOnlyExports: readonly TestOnlyExport[];
 	readonly stats: { readonly files: number; readonly workspaces: number; readonly ms: number };
 };
 
@@ -978,6 +984,14 @@ export function analyze(): DeadcodeReport {
 		}
 	}
 
+	const testOnlyExports = computeTestOnlyExports({
+		files,
+		used,
+		fullyUsed,
+		isProductionPath,
+		resolveSpec,
+		allExportNames,
+	});
 	deadExports.sort(
 		(a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.name.localeCompare(b.name),
 	);
@@ -987,6 +1001,7 @@ export function analyze(): DeadcodeReport {
 		exports: deadExports,
 		files: deadFiles,
 		dependencies: deadDeps,
+		testOnlyExports,
 		stats: {
 			files: files.size,
 			workspaces: workspaces.length,
@@ -1023,27 +1038,7 @@ function readBaseline(): Baseline {
 }
 
 function printReport(report: DeadcodeReport): void {
-	const lines: string[] = [];
-	if (report.files.length > 0) {
-		lines.push(`Unreachable files (${report.files.length}):`);
-		for (const file of report.files) lines.push(`  ${file}`);
-	}
-	if (report.exports.length > 0) {
-		lines.push(`Unused exports (${report.exports.length}):`);
-		for (const e of report.exports) {
-			const note = e.usedInFile ? " (used inside its own file: drop the export keyword)" : "";
-			lines.push(`  ${e.file}:${e.line} ${e.name} [${e.declaration}]${note}`);
-		}
-	}
-	if (report.dependencies.length > 0) {
-		lines.push(`Unused dependencies (${report.dependencies.length}):`);
-		for (const d of report.dependencies)
-			lines.push(`  ${d.workspace}/package.json ${d.field}: ${d.name}`);
-	}
-	lines.push(
-		`deadcode: ${report.files.length} files, ${report.exports.length} exports, ${report.dependencies.length} dependencies (${report.stats.files} source files, ${report.stats.ms}ms)`,
-	);
-	console.log(lines.join("\n"));
+	console.log(formatDeadcodeReport(report));
 }
 
 function check(report: DeadcodeReport): boolean {

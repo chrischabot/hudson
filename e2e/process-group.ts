@@ -94,7 +94,7 @@ export async function terminateProcessGroup(
 	try {
 		if (proc.exitCode === null && proc.signalCode === null) {
 			try {
-				proc.kill("SIGTERM");
+				killProcessGroup(proc.pid, "SIGTERM");
 			} catch (error) {
 				if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
 			}
@@ -105,11 +105,11 @@ export async function terminateProcessGroup(
 			}, graceMs);
 		}
 		await proc.exited;
-		if (proc.signalCode === "SIGKILL" || proc.exitCode !== 0) {
-			killProcessGroup(proc.pid, "SIGKILL");
-		}
 	} finally {
 		if (timer !== undefined) clearTimeout(timer);
+		try {
+			killProcessGroup(proc.pid, "SIGKILL");
+		} catch {}
 		untrackProcessGroup(proc.pid);
 	}
 }

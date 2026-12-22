@@ -70,13 +70,21 @@ const now = measure();
 const was = readBaseline();
 const grown = Object.entries(now).filter(([file, ms]) => ms > (was[file] ?? 0));
 const shrunk = Object.keys(was).filter((file) => (now[file] ?? 0) < (was[file] ?? 0));
-const seconds = Object.values(now).reduce((sum, ms) => sum + ms, 0) / 1_000;
+const totalMs = Object.values(now).reduce((sum, ms) => sum + ms, 0);
+const baselineTotalMs = Object.values(was).reduce((sum, ms) => sum + ms, 0);
+const seconds = totalMs / 1_000;
 const flags = new Set(process.argv.slice(2));
 
 for (const [file, ms] of existsSync(baselinePath) ? grown : [])
 	console.error(
 		`test-waits: ${file} now waits ${ms} ms of real time, up from ${was[file] ?? 0}. A fixed wait is slow and still fails on a busy machine; ${ADVICE}.`,
 	);
+if (existsSync(baselinePath) && baselineTotalMs > 0 && totalMs > baselineTotalMs) {
+	console.error(
+		`test-waits: total fixed wait ceiling exceeded (${totalMs} ms > ${baselineTotalMs} ms); burn down fixed waits instead of adding new ones.`,
+	);
+	process.exit(1);
+}
 if (existsSync(baselinePath) && grown.length > 0) process.exit(1);
 if (flags.has("--update-baseline")) {
 	writeFileSync(baselinePath, `${JSON.stringify(now, null, "\t")}\n`);

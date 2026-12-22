@@ -1,0 +1,142 @@
+{
+	"witnesses": [
+		{
+			"cfg": "specs/tla/channels/ChannelDeliveryWithoutCasFenceLease.cfg",
+			"violation": "SingleActiveWriter",
+			"testFile": "e2e/channels/carrier-laws.test.ts",
+			"match": "ChannelDrainService respects active durable stream lease"
+		},
+		{
+			"cfg": "specs/tla/channels/ChannelDeliveryWithoutDrainOutbox.cfg",
+			"violation": "EventuallyTerminal",
+			"testFile": "e2e/channels/carrier-laws.test.ts",
+			"match": "ChannelGatewayObject.alarm() drains queued outboxLedger rows"
+		},
+		{
+			"cfg": "specs/tla/governor/PlanGovernorWithoutScopedProbeRelease.cfg",
+			"violation": "EventuallyRecovers",
+			"testFile": "e2e/inference/control-loop-governor.test.ts",
+			"match": "acquireProbeLease"
+		},
+		{
+			"cfg": "specs/tla/governor/PlanGovernorWithoutWakeHeldOnProbeDue.cfg",
+			"violation": "EventuallyRecovers",
+			"testFile": "e2e/inference/usage-age.test.ts",
+			"match": "an account last seen at its limit is asked again once"
+		},
+		{
+			"cfg": "specs/tla/release/ReleaseWithoutActivateBeforeRollback.cfg",
+			"violation": "OpenRunsActive",
+			"testFile": "packages/host/test/release-tla-recovery.test.ts",
+			"match": "activateBeforeRollback"
+		},
+		{
+			"cfg": "specs/tla/release/ReleaseWithoutBootRecovers.cfg",
+			"violation": "NoLostWork",
+			"testFile": "packages/host/test/release-tla-recovery.test.ts",
+			"match": "bootRecovers"
+		},
+		{
+			"cfg": "specs/tla/release/ReleaseWithoutCommitFromJournal.cfg",
+			"violation": "Converges",
+			"testFile": "packages/host/test/release-tla-recovery.test.ts",
+			"match": "commit signal never arrives opens once service.json records"
+		},
+		{
+			"cfg": "specs/tla/release/ReleaseWithoutHealerTimer.cfg",
+			"violation": "Converges",
+			"testFile": "e2e/lifecycle/update-service.test.ts",
+			"match": "TEST-05: recoverInterruptedTrial"
+		},
+		{
+			"cfg": "specs/tla/release/ReleaseWithoutPreparedIsTrial.cfg",
+			"violation": "OpenOnlyCommitted",
+			"testFile": "packages/host/test/release-tla-recovery.test.ts",
+			"match": "preparedIsTrial"
+		},
+		{
+			"cfg": "specs/tla/release/ReleaseWithoutRecoverRestarts.cfg",
+			"violation": "Converges",
+			"testFile": "packages/host/test/release-tla-recovery.test.ts",
+			"match": "recoverRestarts"
+		},
+		{
+			"cfg": "specs/tla/release/ReleaseWithoutSwapGuard.cfg",
+			"violation": "NoStrandedClient",
+			"testFile": "packages/host/test/release-swap-model.test.ts",
+			"match": "release swap and pretrial rollback model"
+		},
+		{
+			"cfg": "specs/tla/siwc/SiwcCustodyWithoutDurableFreeze.cfg",
+			"violation": "ExclusiveCustody",
+			"testFile": "packages/inference/test/inference-invariants.test.ts",
+			"match": "custody freeze/turnover"
+		},
+		{
+			"cfg": "specs/tla/siwc/SiwcLeaseWithoutDurableCustodian.cfg",
+			"violation": "NoGrantAfterFence",
+			"testFile": "packages/inference/test/inference-invariants.test.ts",
+			"match": "generation_conflict"
+		},
+		{
+			"cfg": "specs/tla/siwc/SiwcLeaseWithoutDurableLessee.cfg",
+			"violation": "NoServiceAfterRevocation",
+			"testFile": "packages/inference/test/inference-invariants.test.ts",
+			"match": "generation_stale"
+		},
+		{
+			"cfg": "specs/tla/siwc/SiwcLeaseWithoutIssuedExpiry.cfg",
+			"violation": "NoServiceAfterIssuedExpiry",
+			"testFile": "packages/inference/test/inference-invariants.test.ts",
+			"match": "shortGrant"
+		},
+		{
+			"cfg": "specs/tla/siwc/SiwcLeaseWithoutLeaseSequence.cfg",
+			"violation": "RenewalProgress",
+			"testFile": "packages/inference/test/inference-invariants.test.ts",
+			"match": "renewLeaseId"
+		},
+		{
+			"cfg": "specs/tla/teleport/MissionMoveWithoutCancelEpoch.cfg",
+			"violation": "SourceEpochAgrees",
+			"testFile": "packages/host/test/placement-arbiter-model.test.ts",
+			"match": "TELEPORT_MOVE_DEADLINE_MS"
+		},
+		{
+			"cfg": "specs/tla/teleport/MissionMoveWithoutDeadlineRecovery.cfg",
+			"violation": "Settles",
+			"testFile": "packages/host/test/placement-arbiter-model.test.ts",
+			"match": "TELEPORT_MOVE_DEADLINE_MS"
+		},
+		{
+			"cfg": "specs/tla/teleport/MissionMoveWithoutDrainGate.cfg",
+			"violation": "NoRunnerWriteAfterRelease",
+			"testFile": "e2e/host/custody-authority.test.ts",
+			"match": "DrainingRunnerFinish"
+		},
+		{
+			"cfg": "specs/tla/teleport/MissionMoveWithoutHeldDeadline.cfg",
+			"violation": "NoSpuriousCancel",
+			"testFile": "packages/host/test/placement-arbiter-model.test.ts",
+			"match": "TELEPORT_MOVE_DEADLINE_MS"
+		},
+		{
+			"cfg": "specs/tla/teleport/MissionMoveWithoutHomeExpiry.cfg",
+			"violation": "Settles",
+			"testFile": "packages/host/test/placement-arbiter-model.test.ts",
+			"match": "TELEPORT_MOVE_DEADLINE_MS"
+		},
+		{
+			"cfg": "specs/tla/teleport/MissionMoveWithoutHomeGate.cfg",
+			"violation": "Settles",
+			"testFile": "packages/project/test/project-invariants.test.ts",
+			"match": "epoch-fenced home move"
+		},
+		{
+			"cfg": "specs/tla/teleport/MissionMoveWithoutReseededRow.cfg",
+			"violation": "Settles",
+			"testFile": "packages/project/test/project-invariants.test.ts",
+			"match": "epoch-fenced move preserves all tables"
+		}
+	]
+}

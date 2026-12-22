@@ -151,6 +151,15 @@ export class DaemonControl {
 				);
 			}
 			const nowMs = yield* Clock.currentTimeMillis;
+			// invariant(specs/tla/release preparedIsTrial): a candidate restarted while service.json already records phase=prepared remains closed until committed unless expired.
+			if (self.#trial.phase === "prepared") {
+				if (nowMs > self.#trial.deadlineAtMs) {
+					return yield* Effect.fail(
+						new HostCallError({ code: "conflict", message: "Prepared trial deadline expired" }),
+					);
+				}
+				return self.#trial;
+			}
 			const res = transitionTrialJournal(self.#trial, {
 				_tag: "MarkPrepared",
 				trialId: self.#trial.trialId,

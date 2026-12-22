@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { buildWebApp } from "@hudson/web/build";
 import { serveOwnerRoom } from "@hudson/web/owner-room";
 import { chromium, type Locator, type Page } from "playwright";
+import { killProcessGroup, trackProcessGroup, untrackProcessGroup } from "../../process-group.ts";
 import type { startHost } from "./host.ts";
 import { installFront, projectId } from "./mission.ts";
 import { recordTrace } from "./trace.ts";
@@ -25,7 +26,23 @@ export async function chromeRoom(
 	const browser = await chromium.launch(
 		hosted ? { args: [`--host-resolver-rules=${hosted.resolver}`, "--no-proxy-server"] } : {},
 	);
-	stack.defer(() => browser.close());
+	const browserPid =
+		"process" in browser && typeof browser.process === "function"
+			? (browser.process() as { readonly pid?: number } | null)?.pid
+			: undefined;
+	if (typeof browserPid === "number") trackProcessGroup(browserPid);
+	stack.defer(async () => {
+		try {
+			await browser.close();
+		} finally {
+			if (typeof browserPid === "number") {
+				try {
+					killProcessGroup(browserPid, "SIGKILL");
+				} catch {}
+				untrackProcessGroup(browserPid);
+			}
+		}
+	});
 	const context = await browser.newContext({ ignoreHTTPSErrors: trustLocalCertificate });
 	if (beforeOpen) await context.addInitScript(beforeOpen);
 	const page = await context.newPage();

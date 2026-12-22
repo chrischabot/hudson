@@ -41,12 +41,6 @@
 			"kind": "path",
 			"ref": "assets/agent/",
 			"reason": "Changelog entry recording the removal of the unreferenced assets/agent/ mirror; the path is meant not to exist."
-		},
-		{
-			"path": "docs/design-review/weekly-churn-root-cause-analysis.md",
-			"kind": "path",
-			"ref": "specs/tla/parity-manifest.json",
-			"reason": "Planned roadmap TLA+ parity manifest to be added in Tier 3 Slice 8."
 		}
 	]
 }

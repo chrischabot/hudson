@@ -15,6 +15,7 @@ import { basename, join, relative, resolve } from "node:path";
 
 const root = resolve(import.meta.dir, "..");
 const specsRoot = join(root, "specs", "tla");
+const parityManifestPath = join(specsRoot, "parity-manifest.json");
 const cacheDir = join(root, ".cache", "tla");
 
 const TLA_TOOLS = {
@@ -250,10 +251,84 @@ const runModel = (java: string, jar: string, model: Model): RunResult => {
 	}
 };
 
+interface ParityEntry {
+	readonly cfg: string;
+	readonly violation: string;
+	readonly testFile: string;
+	readonly match: string;
+}
+
+const checkParity = (models: readonly Model[]): boolean => {
+	if (!existsSync(parityManifestPath)) {
+		process.stderr.write("tlc-parity: missing specs/tla/parity-manifest.json\n");
+		return false;
+	}
+	const parsed = JSON.parse(readFileSync(parityManifestPath, "utf8")) as {
+		readonly witnesses?: readonly ParityEntry[];
+	};
+	const witnesses = parsed.witnesses ?? [];
+	const byCfg = new Map<string, ParityEntry>();
+	let ok = true;
+	for (const entry of witnesses) {
+		if (byCfg.has(entry.cfg)) {
+			process.stderr.write(`tlc-parity: duplicate manifest entry for ${entry.cfg}\n`);
+			ok = false;
+			continue;
+		}
+		byCfg.set(entry.cfg, entry);
+		const testPath = join(root, entry.testFile);
+		if (!existsSync(testPath)) {
+			process.stderr.write(`tlc-parity: ${entry.cfg} references missing test ${entry.testFile}\n`);
+			ok = false;
+			continue;
+		}
+		const testSource = readFileSync(testPath, "utf8");
+		if (!testSource.includes(entry.match)) {
+			process.stderr.write(
+				`tlc-parity: ${entry.cfg} match "${entry.match}" not found in ${entry.testFile}\n`,
+			);
+			ok = false;
+		}
+	}
+	const expectedCfgs = new Set<string>();
+	for (const model of models) {
+		if (model.expected === undefined) continue;
+		const relCfg = relative(root, model.cfgPath);
+		expectedCfgs.add(relCfg);
+		const entry = byCfg.get(relCfg);
+		if (!entry) {
+			process.stderr.write(
+				`tlc-parity: negative witness ${relCfg} (${model.expected}) has no entry in specs/tla/parity-manifest.json\n`,
+			);
+			ok = false;
+		} else if (entry.violation !== model.expected) {
+			process.stderr.write(
+				`tlc-parity: ${relCfg} expects ${model.expected} but manifest declares ${entry.violation}\n`,
+			);
+			ok = false;
+		}
+	}
+	for (const cfg of byCfg.keys()) {
+		if (!expectedCfgs.has(cfg)) {
+			process.stderr.write(
+				`tlc-parity: stale manifest entry ${cfg} has no negative-witness .cfg\n`,
+			);
+			ok = false;
+		}
+	}
+	if (ok) {
+		process.stdout.write(
+			`tlc-parity: ${expectedCfgs.size}/${expectedCfgs.size} TLA+ witnesses verified against real-code reproductions.\n`,
+		);
+	}
+	return ok;
+};
+
 const parseArgs = (argv: readonly string[]) => {
 	const specs: string[] = [];
 	let verbose = false;
 	let list = false;
+	let parity = false;
 	for (let i = 0; i < argv.length; i += 1) {
 		const arg = argv[i];
 		if (arg === "--spec") {
@@ -264,19 +339,22 @@ const parseArgs = (argv: readonly string[]) => {
 		} else if (arg?.startsWith("--spec=")) specs.push(arg.slice("--spec=".length).toLowerCase());
 		else if (arg === "--verbose") verbose = true;
 		else if (arg === "--list") list = true;
+		else if (arg === "--check-parity") parity = true;
 		else if (arg === "--help" || arg === "-h") {
 			process.stdout.write(
-				"Usage: bun scripts/tlc.ts [--spec <spec|Module|Config>]... [--list] [--verbose]\n",
+				"Usage: bun scripts/tlc.ts [--spec <spec|Module|Config>]... [--list] [--check-parity] [--verbose]\n",
 			);
 			process.exit(0);
 		} else throw new Error(`Unknown argument ${String(arg)}`);
 	}
-	return { specs, verbose, list };
+	return { specs, verbose, list, parity };
 };
 
 const main = async (): Promise<number> => {
-	const { specs, verbose, list } = parseArgs(process.argv.slice(2));
-	const models = discoverModels().filter(
+	const { specs, verbose, list, parity } = parseArgs(process.argv.slice(2));
+	const allModels = discoverModels();
+	if (parity) return checkParity(allModels) ? 0 : 1;
+	const models = allModels.filter(
 		(model) =>
 			specs.length === 0 ||
 			specs.some(
