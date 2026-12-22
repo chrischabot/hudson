@@ -5,6 +5,7 @@ export * from "./export.ts";
 export * from "./fs.ts";
 export * from "./journal.ts";
 export * from "./lock.ts";
+export * from "./query-plan-guard.ts";
 export * from "./reader-child.ts";
 export * from "./recovery.ts";
 export * from "./schema-v1.ts";

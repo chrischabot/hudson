@@ -7,7 +7,7 @@ import {
 } from "@hudson/protocol/executive-effects";
 import type { SqliteReadSyncTx, SqliteSyncTx } from "@hudson/store/sqlite";
 import * as Schema from "effect/Schema";
-import { keepCard, readCard } from "./decision-cards.ts";
+import { deleteDecisionCard, keepCard, readCard } from "./decision-cards.ts";
 import { acceptInstruction } from "./instructions.ts";
 import { RefusalSignal } from "./refusals.ts";
 
@@ -230,8 +230,7 @@ export function openOrFoldDecisionSync(
 function reviseDecision(tx: SqliteSyncTx, existing: DecisionRow, input: OpenDecisionInput) {
 	const options = canonicalJson(input.options);
 	const recommendation = input.recommendation ?? null;
-	if (options !== existing.options_json)
-		tx.run("DELETE FROM decision_cards WHERE decision_id=?", existing.id);
+	if (options !== existing.options_json) deleteDecisionCard(tx, existing.id);
 	if (
 		options === existing.options_json &&
 		input.question === existing.question &&

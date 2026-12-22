@@ -7,7 +7,7 @@ import { candidateWakes } from "./strategic-candidates.ts";
 // invariant(mission-control-16): questions that waited for an approved action are looked at again when the outside service has said what happened. The manager hears that once, never when the owner merely said yes.
 function outcomeWakes(tx: SqliteReadSyncTx, scope: string, host: string, now: number) {
 	const waiting = tx.all<{ first: string; id: string; question: string }>(
-		"SELECT DISTINCT json_extract(r.value,'$.decision') AS first,d.id,d.question FROM decision_cards c JOIN decisions d ON d.id=c.decision_id,json_each(c.body_json,'$.related') r JOIN decisions f ON f.id=json_extract(r.value,'$.decision') WHERE d.state='open' AND d.authority='owner' AND json_extract(r.value,'$.first')=1 AND f.effect_approval IS NOT NULL ORDER BY d.created_at,d.id LIMIT 64",
+		"SELECT r.to_decision_id AS first,d.id,d.question FROM decision_relations r JOIN decisions d ON d.id=r.from_decision_id JOIN decisions f ON f.id=r.to_decision_id WHERE r.first=1 AND d.state='open' AND d.authority='owner' AND f.effect_approval IS NOT NULL ORDER BY r.from_created_at,r.from_decision_id LIMIT 64",
 	);
 	if (waiting.length === 0) return [];
 	const seat = tx.get<{ thread: string; generation: number; epoch: number }>(

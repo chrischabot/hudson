@@ -135,7 +135,7 @@ export function candidateWakes(tx: SqliteReadSyncTx, scope: string, host: string
 	}>(
 		`SELECT 'fact-'||c.id||'-'||c.revision AS batch,p.thread_id AS thread,p.generation,m.epoch,json_object('task','Review the strategic candidate inbox','candidate',c.id,'revision',c.revision) AS body,'editorial' AS class
  FROM strategic_fact_candidates c JOIN executive_principals p ON p.scope=c.scope AND p.active=1 JOIN mission_placements m ON m.thread_id=p.thread_id
- WHERE c.scope=? AND m.host_id=? AND ((p.role='ops' AND c.disposition='pending') OR (p.role IN ('chief','manager') AND c.disposition='forwarded' AND ${roomIdle})) AND EXISTS(SELECT 1 FROM json_each(c.audience) a,json_each(p.audience) s WHERE s.value<>'owner' AND a.value IN ('*',s.value)) AND NOT EXISTS(SELECT 1 FROM executive_offer_deliveries d WHERE d.batch='fact-'||c.id||'-'||c.revision AND d.thread=p.thread_id AND d.generation=p.generation) AND NOT EXISTS(SELECT 1 FROM seat_changes sc WHERE sc.scope=p.scope AND sc.thread=p.thread_id) ORDER BY c.created_ms,c.id LIMIT 12`,
+ WHERE c.scope=? AND c.disposition IN ('pending','forwarded') AND m.host_id=? AND ((p.role='ops' AND c.disposition='pending') OR (p.role IN ('chief','manager') AND c.disposition='forwarded' AND ${roomIdle})) AND EXISTS(SELECT 1 FROM json_each(c.audience) a,json_each(p.audience) s WHERE s.value<>'owner' AND a.value IN ('*',s.value)) AND NOT EXISTS(SELECT 1 FROM executive_offer_deliveries d WHERE d.batch='fact-'||c.id||'-'||c.revision AND d.thread=p.thread_id AND d.generation=p.generation) AND NOT EXISTS(SELECT 1 FROM seat_changes sc WHERE sc.scope=p.scope AND sc.thread=p.thread_id) ORDER BY c.created_ms,c.id LIMIT 12`,
 		scope,
 		host,
 		now,

@@ -288,24 +288,22 @@ function relatedDecisions(
 		};
 	});
 	const waiting = tx
-		.all<{ id: string; question: string; body_json: string }>(
-			"SELECT d.id,d.question,c.body_json FROM decisions d CROSS JOIN decision_cards c ON c.decision_id=d.id WHERE d.state='open' AND d.authority='owner' AND instr(c.body_json,?1)>0 AND EXISTS(SELECT 1 FROM json_each(c.body_json,'$.related') r WHERE json_extract(r.value,'$.decision')=?1) ORDER BY d.created_at,d.id LIMIT 8",
+		.all<{ id: string; question: string; reason: string; title: string | null }>(
+			"SELECT d.id,d.question,r.reason,json_extract(c.body_json,'$.title') AS title FROM decision_relations r JOIN decisions d ON d.id=r.from_decision_id LEFT JOIN decision_cards c ON c.decision_id=d.id WHERE r.to_decision_id=?1 AND d.state='open' AND d.authority='owner' ORDER BY r.from_created_at,r.from_decision_id LIMIT 8",
 			id,
 		)
 		.filter((row) => !related.some(({ decision }) => decision === row.id))
-		.map((row): RelatedDecision => {
-			const card = JSON.parse(row.body_json) as DecisionCard;
-			const link = card.related?.find(({ decision }) => decision === id);
-			return {
+		.map(
+			(row): RelatedDecision => ({
 				id: row.id,
-				title: card.title ?? row.question,
-				reason: link?.reason ?? "",
+				title: row.title ?? row.question,
+				reason: row.reason,
 				first: false,
 				state: "open",
 				answer: null,
 				changed: false,
-			};
-		});
+			}),
+		);
 	return [...named, ...waiting];
 }
 

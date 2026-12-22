@@ -20,7 +20,7 @@ export const ownerVisible = (column: string) =>
 	`EXISTS(SELECT 1 FROM json_each(${column}) WHERE value IN ('owner','*'))`;
 export const missionVisible = `m.current=1 AND ${ownerVisible("m.audience")}`;
 export const roomIdle =
-	"NOT EXISTS(SELECT 1 FROM executive_presence WHERE expires_ms>?) AND NOT EXISTS(SELECT 1 FROM executive_question_window WHERE started_ms+(SELECT question_ms FROM executive_room_settings WHERE id=1)>?)";
+	"NOT EXISTS(SELECT 1 FROM executive_presence WHERE expires_ms>?) AND NOT EXISTS(SELECT 1 FROM executive_question_window WHERE id=1 AND started_ms+(SELECT question_ms FROM executive_room_settings WHERE id=1)>?)";
 const liveMission = `${missionVisible} AND m.state IN ('reserved','running','waiting')`;
 export function activity(tx: SqliteSyncTx, scope: string) {
 	const row = tx.get<{ missions: number; specialists: number }>(
