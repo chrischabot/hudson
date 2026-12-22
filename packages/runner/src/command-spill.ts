@@ -333,9 +333,7 @@ export function writeDiskCommandMeta(
 			`${canonicalJson({ schemaVersion: 1, ...data })}\n`,
 			paths.dir,
 		);
-	} catch {
-		// invariant(commands): disk sidecar metadata is best-effort because thread_commands and thread_events in SQLite are authoritative.
-	}
+	} catch {}
 }
 
 interface SpillSegment {
@@ -449,9 +447,7 @@ export function createCommandSpillWriter(options: CommandSpillOptions): CommandS
 			activeSegLen = 0;
 			try {
 				closeSync(fd);
-			} catch {
-				// invariant(commands): closing an already-closed spill segment descriptor is safe to ignore.
-			}
+			} catch {}
 		}
 	};
 
@@ -583,9 +579,7 @@ export function createCommandSpillWriter(options: CommandSpillOptions): CommandS
 			if (fd !== undefined) {
 				try {
 					closeSync(fd);
-				} catch {
-					// invariant(commands): ignore close error after bounded spill read.
-				}
+				} catch {}
 			}
 		}
 		return readTotal;
@@ -700,9 +694,7 @@ export function createCommandSpillWriter(options: CommandSpillOptions): CommandS
 			outWriteFd = undefined;
 			try {
 				closeSync(fd);
-			} catch {
-				// invariant(commands): ignore already-closed command output descriptor.
-			}
+			} catch {}
 		}
 		closeSegmentWriter();
 	};
@@ -717,9 +709,7 @@ export function createCommandSpillWriter(options: CommandSpillOptions): CommandS
 				if (st?.isDirectory() && !st.isSymbolicLink()) {
 					rmSync(dir, { recursive: true, force: true });
 				}
-			} catch {
-				// invariant(commands): temporary spill cleanup is best-effort during shutdown.
-			}
+			} catch {}
 		}
 	};
 

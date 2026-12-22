@@ -1,4 +1,4 @@
-import type { AgentKind } from "@hudson/agent/types";
+import type { AgentKind, ToolExecutionResult } from "@hudson/agent/types";
 import type { UsageMeasurement } from "@hudson/inference/types";
 import type { ThinkingLevel } from "@hudson/protocol/harness-models";
 import type { ConversationId } from "@hudson/protocol/ids";
@@ -21,6 +21,18 @@ import {
 export function isRecord(value: unknown): value is Record<string, unknown> {
 	return value !== null && typeof value === "object" && !Array.isArray(value);
 }
+
+export function isToolExecutionResult(value: unknown): value is ToolExecutionResult {
+	return isRecord(value) && Array.isArray(value.content);
+}
+
+const isTurnToolSlot = (value: unknown): value is TurnToolSlot =>
+	isRecord(value) &&
+	typeof value.callId === "string" &&
+	typeof value.name === "string" &&
+	typeof value.argumentsJson === "string" &&
+	typeof value.status === "string" &&
+	typeof value.replayClass === "string";
 
 export function mapJournalError(error: JournalCommitFailure): RunnerError {
 	switch (error._tag) {
@@ -140,9 +152,7 @@ export function parseTurnCheckpoint(raw: string, fallbackPhase: string): TurnChe
 			const pendingCallIds = Array.isArray(obj.pendingCallIds)
 				? obj.pendingCallIds.filter((v): v is string => typeof v === "string")
 				: [];
-			const slots = Array.isArray(obj.slots)
-				? (obj.slots.filter(isRecord) as unknown as TurnToolSlot[])
-				: [];
+			const slots = Array.isArray(obj.slots) ? obj.slots.filter(isTurnToolSlot) : [];
 			return {
 				phase: "tools",
 				assistantEntryId: typeof obj.assistantEntryId === "number" ? obj.assistantEntryId : 0,

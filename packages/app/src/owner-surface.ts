@@ -930,7 +930,7 @@ export function bindOwnerRoom(
 
 		yield* controller.services.hostQueries.attachHost(room.info.hostId);
 		const openExternalAuthUrl = (authUrl: string) => {
-			const bridge = (win as unknown as Record<string, unknown>)[DESKTOP_BRIDGE_GLOBAL_KEY] as
+			const bridge = Reflect.get(win, DESKTOP_BRIDGE_GLOBAL_KEY) as
 				| { readonly invoke?: (channel: string, payload?: unknown) => Promise<unknown> }
 				| undefined;
 			if (typeof bridge?.invoke === "function") {

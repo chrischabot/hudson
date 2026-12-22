@@ -73,9 +73,7 @@ function closeQuietly(fd: number | undefined): void {
 	if (fd === undefined) return;
 	try {
 		closeSync(fd);
-	} catch {
-		// invariant(commands): ignore closing an already-closed descriptor.
-	}
+	} catch {}
 }
 
 function serializeSecrets(secrets: readonly TeeSecretInput[]): readonly SerializedTeeSecret[] {
@@ -123,9 +121,7 @@ export function startDetachedCommandTee(options: {
 			if (!teeChild.stdin || teeChild.stdin.destroyed || teeChild.stdin.writableEnded) return;
 			try {
 				teeChild.stdin.write(`${JSON.stringify(msg)}\n`);
-			} catch {
-				// invariant(commands): tee control pipe may already be closed if sidecar exited.
-			}
+			} catch {}
 		};
 
 		yield* Effect.callback<void, Error>((resume) => {
@@ -185,9 +181,7 @@ export function startDetachedCommandTee(options: {
 			if (!teeChild.stdin || teeChild.stdin.destroyed || teeChild.stdin.writableEnded) return;
 			try {
 				teeChild.stdin.end();
-			} catch {
-				// invariant(commands): ignore closing control pipe if sidecar already exited.
-			}
+			} catch {}
 		};
 
 		return {

@@ -138,13 +138,27 @@ export const makeCoverageHandlers = ({
 			);
 		});
 
+	const isObservation = (value: unknown): value is Observation =>
+		typeof value === "object" &&
+		value !== null &&
+		typeof (value as Record<string, unknown>).account === "string" &&
+		typeof (value as Record<string, unknown>).host === "string" &&
+		((value as Record<string, unknown>).kind === "mcp.silent" ||
+			(value as Record<string, unknown>).kind === "connector.refresh_failed") &&
+		typeof (value as Record<string, unknown>).name === "string" &&
+		typeof (value as Record<string, unknown>).available === "boolean" &&
+		typeof (value as Record<string, unknown>).observedAt === "number";
+
 	return {
 		"account.coverage.observe": ownerOnly(({ params, nowMs }) =>
 			Effect.gen(function* () {
-				const o = (yield* decodeSspParams(
-					"account.coverage.observe",
-					params,
-				)) as unknown as Observation;
+				const raw = yield* decodeSspParams("account.coverage.observe", params);
+				if (!isObservation(raw))
+					return yield* new HostCallError({
+						code: "invalid",
+						message: "Malformed account coverage observation.",
+					});
+				const o = raw;
 				if (o.host !== identity.hostId)
 					return yield* new HostCallError({
 						code: "forbidden",

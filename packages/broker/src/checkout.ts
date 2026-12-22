@@ -116,13 +116,16 @@ const amount = (
 	return raw === undefined ? undefined : parseLocaleAmount(raw, lang);
 };
 
+const isPageRead = (value: unknown): value is PageRead =>
+	isRecord(value) && typeof value.origin === "string";
+
 export function makeBrowserCheckoutInspector(browser: BrowserEngineService): CheckoutInspectorPort {
 	const read = (tabId: string): Effect.Effect<PageRead, BrokerFault> =>
 		browser.invokeSidecarRaw("eval", tabId, { expression: READ_CHECKOUT }).pipe(
 			Effect.flatMap(({ output }) => {
 				const value = structuredOf(output)?.value;
-				return isRecord(value) && typeof value.origin === "string"
-					? Effect.succeed(value as unknown as PageRead)
+				return isPageRead(value)
+					? Effect.succeed(value)
 					: Effect.fail(
 							brokerFault(
 								"unavailable",

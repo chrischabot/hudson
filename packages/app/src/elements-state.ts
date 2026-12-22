@@ -1,4 +1,4 @@
-import type { VoiceDictationState } from "@hudson/elements";
+import type { ComposerAttachment, VoiceDictationState } from "@hudson/elements";
 import * as Schema from "effect/Schema";
 
 export const ElementsEvent = Schema.Union([
@@ -133,3 +133,40 @@ export const composerUi = (event: Extract<ElementsEvent, { readonly _tag: "Compo
 	...(event.dropActive !== undefined ? { composerDropActive: event.dropActive } : {}),
 	...(event.speed !== undefined ? { composerSpeed: event.speed } : {}),
 });
+
+const pickOpt = <T>(
+	patch: Readonly<Record<string, unknown>>,
+	key: string,
+	patchVal: T | undefined,
+	baseVal: T | undefined,
+): T | undefined => (key in patch ? patchVal : baseVal);
+
+export const mergeAttachment = (
+	att: ComposerAttachment,
+	patch: { readonly [K in keyof ComposerAttachment]?: ComposerAttachment[K] | undefined },
+): ComposerAttachment => {
+	const progress = pickOpt(patch, "progress", patch.progress, att.progress);
+	const error = pickOpt(patch, "error", patch.error, att.error);
+	const previewUrl = pickOpt(patch, "previewUrl", patch.previewUrl, att.previewUrl);
+	const width = pickOpt(patch, "width", patch.width, att.width);
+	const height = pickOpt(patch, "height", patch.height, att.height);
+	const thumbhash = pickOpt(patch, "thumbhash", patch.thumbhash, att.thumbhash);
+	const source = pickOpt(patch, "source", patch.source, att.source);
+	const evicted = pickOpt(patch, "evicted", patch.evicted, att.evicted);
+	return {
+		id: patch.id ?? att.id,
+		name: patch.name ?? att.name,
+		mediaType: patch.mediaType ?? att.mediaType,
+		size: patch.size ?? att.size,
+		role: patch.role ?? att.role,
+		state: patch.state ?? att.state,
+		...(progress !== undefined ? { progress } : {}),
+		...(error !== undefined ? { error } : {}),
+		...(previewUrl !== undefined ? { previewUrl } : {}),
+		...(width !== undefined ? { width } : {}),
+		...(height !== undefined ? { height } : {}),
+		...(thumbhash !== undefined ? { thumbhash } : {}),
+		...(source !== undefined ? { source } : {}),
+		...(evicted !== undefined ? { evicted } : {}),
+	};
+};

@@ -1,5 +1,7 @@
+import { readFileSync } from "node:fs";
 import { randomBytes } from "@hudson/protocol/crypto";
 import { encodeUlidAt } from "@hudson/shared/identity";
+import type { GuestParentPin, SignedContainerEnrollment } from "./environments.ts";
 import { HostCallError, type HostStoreError } from "./errors.ts";
 
 export const utf8Encoder = new TextEncoder();
@@ -25,6 +27,57 @@ export function mapStoreErr(err: HostStoreError | HostCallError): HostCallError 
 				: undefined;
 	}
 	return new HostCallError({ code: "unavailable", message: err.message });
+}
+
+function parseGuestParentPin(raw: unknown): GuestParentPin | undefined {
+	const rec = asRecord(raw);
+	if (
+		typeof rec.parentHostId !== "string" ||
+		typeof rec.parentKeyPem !== "string" ||
+		typeof rec.containerHostId !== "string"
+	)
+		return undefined;
+	return {
+		parentHostId: rec.parentHostId,
+		parentKeyPem: rec.parentKeyPem,
+		containerHostId: rec.containerHostId,
+		...(typeof rec.parentNoiseKey === "string" ? { parentNoiseKey: rec.parentNoiseKey } : {}),
+	};
+}
+
+export function readGuestParentPin(path: string): GuestParentPin {
+	const parsed = parseGuestParentPin(JSON.parse(readFileSync(path, "utf8")));
+	if (!parsed) throw new Error("malformed");
+	return parsed;
+}
+
+export function parseSignedContainerEnrollment(
+	raw: unknown,
+): SignedContainerEnrollment | undefined {
+	const g = asRecord(raw);
+	if (
+		g.v !== 2 ||
+		typeof g.accountId !== "string" ||
+		typeof g.parentHostId !== "string" ||
+		typeof g.containerHostId !== "string" ||
+		typeof g.guestPrincipal !== "string" ||
+		typeof g.epoch !== "number" ||
+		typeof g.issuedAtMs !== "number" ||
+		typeof g.expiresAtMs !== "number" ||
+		typeof g.signatureB64Url !== "string"
+	)
+		return undefined;
+	return {
+		v: 2,
+		accountId: g.accountId,
+		parentHostId: g.parentHostId,
+		containerHostId: g.containerHostId,
+		guestPrincipal: g.guestPrincipal,
+		epoch: g.epoch,
+		issuedAtMs: g.issuedAtMs,
+		expiresAtMs: g.expiresAtMs,
+		signatureB64Url: g.signatureB64Url,
+	};
 }
 
 export function composeHandlers<H>(

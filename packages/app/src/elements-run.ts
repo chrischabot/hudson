@@ -8,6 +8,7 @@ import {
 	currentElementsRoomBridge,
 	defaultVoiceState,
 	type ElementsEvent,
+	mergeAttachment,
 } from "./elements-state.ts";
 import type { HudsonAppController } from "./shell.ts";
 import type { DockItem, ThreadViewData } from "./workspace-views.ts";
@@ -48,11 +49,7 @@ const patchAttachment = (
 	patchThread(ctrl, threadId, (thread) => ({
 		...thread,
 		composerAttachments: thread.composerAttachments.map((att) =>
-			att.id === id
-				? (Object.fromEntries(
-						Object.entries({ ...att, ...patch }).filter(([, value]) => value !== undefined),
-					) as unknown as ComposerAttachment)
-				: att,
+			att.id === id ? mergeAttachment(att, patch) : att,
 		),
 	}));
 

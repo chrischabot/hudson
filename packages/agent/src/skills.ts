@@ -1390,18 +1390,18 @@ export class SkillRevisionStore {
 						}
 						const raw = await handle.readFile({ encoding: "utf8", signal });
 						const parsed: unknown = JSON.parse(raw);
-						if (
-							!isPlainRecord(parsed) ||
-							parsed.rev !== rev ||
-							typeof parsed.name !== "string" ||
-							!Array.isArray(parsed.files)
-						) {
+						const isStoredSkillManifest = (value: unknown): value is StoredSkillManifest =>
+							isPlainRecord(value) &&
+							value.rev === rev &&
+							typeof value.name === "string" &&
+							Array.isArray(value.files);
+						if (!isStoredSkillManifest(parsed)) {
 							throw new SkillError({
 								code: "digest_mismatch",
 								message: "Stored skill manifest failed structure validation",
 							});
 						}
-						return { manifestFile, manifest: parsed as unknown as StoredSkillManifest };
+						return { manifestFile, manifest: parsed };
 					} finally {
 						await handle.close();
 					}

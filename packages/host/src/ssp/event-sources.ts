@@ -4,7 +4,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { generateDaemonUlid } from "../call-support.ts";
 import { HostCallError } from "../errors.ts";
-import { makeEventTools, type ReportSubmit, type RoutesDeclare } from "../event-tools.ts";
+import { makeEventTools, ReportSubmit, RoutesDeclare } from "../event-tools.ts";
 import { HOOK_DELETE, HOOK_REGISTER } from "../host-outbox.ts";
 import { ownerOnly, type SspDeps, type SspHandler, type SspHandlers } from "./context.ts";
 
@@ -146,14 +146,28 @@ export const makeEventSourceHandlers = (deps: SspDeps): SspHandlers => {
 		);
 	const reportSubmit: SspHandler = ({ params }) =>
 		Effect.gen(function* () {
-			const q = yield* decode("events.report.submit", params);
-			const submission = q as unknown as typeof ReportSubmit.Type;
+			const submission = yield* Schema.decodeUnknownEffect(ReportSubmit)(params).pipe(
+				Effect.mapError(
+					(error) =>
+						new HostCallError({
+							code: "invalid",
+							message: error instanceof Error ? error.message : String(error),
+						}),
+				),
+			);
 			return yield* tools.acceptReport(yield* accountOf(submission.projectId), submission);
 		});
 	const routesDeclare: SspHandler = ({ params }) =>
 		Effect.gen(function* () {
-			const q = yield* decode("events.routes.declare", params);
-			const declaration = q as unknown as typeof RoutesDeclare.Type;
+			const declaration = yield* Schema.decodeUnknownEffect(RoutesDeclare)(params).pipe(
+				Effect.mapError(
+					(error) =>
+						new HostCallError({
+							code: "invalid",
+							message: error instanceof Error ? error.message : String(error),
+						}),
+				),
+			);
 			return yield* tools.acceptRoutes(
 				yield* accountOf(declaration.declaration.projectId),
 				deps.identity.hostId,

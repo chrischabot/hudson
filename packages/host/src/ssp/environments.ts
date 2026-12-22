@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { InferenceProfileId, ThreadId } from "@hudson/protocol/ids";
 import {
@@ -12,7 +12,13 @@ import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
-import { asRecord, generateDaemonUlid, mapStoreErr } from "../call-support.ts";
+import {
+	asRecord,
+	generateDaemonUlid,
+	mapStoreErr,
+	parseSignedContainerEnrollment,
+	readGuestParentPin,
+} from "../call-support.ts";
 import {
 	acceptGuestEnrolment,
 	type ContainerRow,
@@ -20,7 +26,6 @@ import {
 	containerJournal,
 	GUEST_ENROLMENT_KEY,
 	GUEST_PARENT_FILE,
-	type GuestParentPin,
 	isQualifiedContainerImage,
 	REGISTERED_SANDBOX_PROVIDERS,
 	type SandboxRow,
@@ -670,18 +675,7 @@ export const makeEnvironmentsHandlers = (deps: SspDeps): SspHandlers => {
 		"host.enrol": ownerOnly(({ params, nowMs }) =>
 			Effect.gen(function* () {
 				const pin = yield* Effect.try({
-					try: () => {
-						const raw = JSON.parse(
-							readFileSync(join(layout.home, GUEST_PARENT_FILE), "utf8"),
-						) as Record<string, unknown>;
-						if (
-							typeof raw.parentHostId !== "string" ||
-							typeof raw.parentKeyPem !== "string" ||
-							typeof raw.containerHostId !== "string"
-						)
-							throw new Error("malformed");
-						return raw as unknown as GuestParentPin;
-					},
+					try: () => readGuestParentPin(join(layout.home, GUEST_PARENT_FILE)),
 					catch: () =>
 						new HostCallError({
 							code: "not_authorised",
@@ -691,24 +685,26 @@ export const makeEnvironmentsHandlers = (deps: SspDeps): SspHandlers => {
 				const prior = (yield* store
 					.getKv(GUEST_ENROLMENT_KEY)
 					.pipe(Effect.mapError(mapStoreErr))) as SignedContainerEnrollment | null;
-				const grant = asRecord(params.enrolment) as unknown as SignedContainerEnrollment;
-				const refusal = yield* Effect.sync(() => {
-					try {
-						return acceptGuestEnrolment({
-							grant,
-							pin,
-							guestPrincipal: identity.principalId,
-							nowMs,
-							...(prior ? { prior } : {}),
-						});
-					} catch {
-						return "it is malformed";
-					}
-				});
-				if (refusal !== undefined)
+				const grant = parseSignedContainerEnrollment(params.enrolment);
+				const refusal = grant
+					? yield* Effect.sync(() => {
+							try {
+								return acceptGuestEnrolment({
+									grant,
+									pin,
+									guestPrincipal: identity.principalId,
+									nowMs,
+									...(prior ? { prior } : {}),
+								});
+							} catch {
+								return "it is malformed";
+							}
+						})
+					: "it is malformed";
+				if (refusal !== undefined || !grant)
 					return yield* new HostCallError({
 						code: "not_authorised",
-						message: `This host refused the enrolment certificate: ${refusal}`,
+						message: `This host refused the enrolment certificate: ${refusal ?? "it is malformed"}`,
 					});
 				yield* store.setKv(GUEST_ENROLMENT_KEY, grant).pipe(Effect.mapError(mapStoreErr));
 				return {

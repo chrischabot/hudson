@@ -52,11 +52,10 @@ interface BunBuildApi {
 }
 
 function getBunBuildApi(): BunBuildApi {
-	const bunGlobal = (globalThis as unknown as { readonly Bun?: BunBuildApi }).Bun;
-	if (bunGlobal === undefined || typeof bunGlobal.build !== "function") {
-		throw new Error("Bun.build is unavailable in this runtime.");
-	}
-	return bunGlobal;
+	const g: unknown = Reflect.get(globalThis, "Bun");
+	if (typeof g === "object" && g !== null && typeof Reflect.get(g, "build") === "function")
+		return { build: Reflect.get(g, "build") as BunBuildApi["build"] };
+	throw new Error("Bun.build is unavailable in this runtime.");
 }
 
 function normalizeArtifactKey(path: string): string {

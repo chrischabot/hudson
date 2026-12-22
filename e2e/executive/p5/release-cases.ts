@@ -1,5 +1,6 @@
 import { cases } from "../driver/cases.ts";
-export type CaseEvidence = readonly [
+
+type CaseEvidence = readonly [
 	name: string,
 	receipt: string,
 	browser?: "visible" | "submission" | "dispatch",

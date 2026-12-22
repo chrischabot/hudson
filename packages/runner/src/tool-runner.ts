@@ -33,6 +33,7 @@ import type { ThreadJournalService, ThreadTaskRow } from "@hudson/store/journal"
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import type { HookRegistry } from "./hooks.ts";
+import { isToolExecutionResult } from "./scheduler/parsing.ts";
 import { type HookBeforeToolVerdict, RunnerError, type ToolTaskCheckpoint } from "./types.ts";
 
 const INTERNAL_MEMO_VERDICT_KEY = "__hudsonBeforeToolVerdict";
@@ -742,10 +743,10 @@ export function createToolRunner(deps: ToolRunnerDependencies): ToolRunnerServic
 							currentStatus === "failed") &&
 						existingRowResult.resultEntryId === existingEntryId;
 					if (alreadyTerminalAndStamped) {
-						const storedResult = isRecord(existingRowResult.result)
-							? (existingRowResult.result as unknown as ToolExecutionResult)
-							: isRecord(existingPayload.result)
-								? (existingPayload.result as unknown as ToolExecutionResult)
+						const storedResult = isToolExecutionResult(existingRowResult.result)
+							? existingRowResult.result
+							: isToolExecutionResult(existingPayload.result)
+								? existingPayload.result
 								: boundedResult;
 						return {
 							kind: "completed" as const,
@@ -1022,10 +1023,10 @@ export function createToolRunner(deps: ToolRunnerDependencies): ToolRunnerServic
 							const entryPayload = existingEntry
 								? parseJsonObject(existingEntry.payload_json)
 								: undefined;
-							const storedResult = isRecord(parsedResult.result)
-								? (parsedResult.result as unknown as ToolExecutionResult)
-								: entryPayload && isRecord(entryPayload.result)
-									? (entryPayload.result as unknown as ToolExecutionResult)
+							const storedResult = isToolExecutionResult(parsedResult.result)
+								? parsedResult.result
+								: entryPayload && isToolExecutionResult(entryPayload.result)
+									? entryPayload.result
 									: { content: [], isError: taskRow.status !== "completed" };
 							return {
 								kind: "completed" as const,
@@ -1606,12 +1607,11 @@ export function createToolRunner(deps: ToolRunnerDependencies): ToolRunnerServic
 				} else if (
 					isRecord(recovered) &&
 					recovered.status === "settled" &&
-					isRecord(recovered.result) &&
-					Array.isArray(recovered.result.content)
+					isToolExecutionResult(recovered.result)
 				) {
-					rawResult = recovered.result as unknown as ToolExecutionResult;
-				} else if (isRecord(recovered) && Array.isArray(recovered.content)) {
-					rawResult = recovered as unknown as ToolExecutionResult;
+					rawResult = recovered.result;
+				} else if (isToolExecutionResult(recovered)) {
+					rawResult = recovered;
 				} else {
 					const reason =
 						isRecord(recovered) && typeof recovered.reason === "string"

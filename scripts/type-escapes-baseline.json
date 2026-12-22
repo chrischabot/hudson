@@ -3,28 +3,13 @@
 		"apps/cli/src/sandbox-tools.ts": {
 			"double-assertion": 1
 		},
-		"apps/cli/src/w8-and-closure.ts": {
-			"double-assertion": 1
-		},
 		"apps/web/src/web-deployment.ts": {
 			"double-assertion": 1
 		},
 		"packages/agent/src/images.ts": {
 			"double-assertion": 1
 		},
-		"packages/agent/src/skills.ts": {
-			"double-assertion": 1
-		},
-		"packages/app/src/elements-run.ts": {
-			"double-assertion": 1
-		},
-		"packages/app/src/owner-surface.ts": {
-			"double-assertion": 1
-		},
 		"packages/broker/src/browser/extension.ts": {
-			"double-assertion": 1
-		},
-		"packages/broker/src/checkout.ts": {
 			"double-assertion": 1
 		},
 		"packages/channels/src/local.ts": {
@@ -40,23 +25,8 @@
 		"packages/host/src/runners.ts": {
 			"double-assertion": 1
 		},
-		"packages/host/src/ssp/coverage.ts": {
-			"double-assertion": 1
-		},
-		"packages/host/src/ssp/environments.ts": {
-			"double-assertion": 2
-		},
-		"packages/host/src/ssp/event-sources.ts": {
-			"double-assertion": 2
-		},
 		"packages/protocol/src/trust.ts": {
 			"double-assertion": 1
-		},
-		"packages/runner/src/scheduler/parsing.ts": {
-			"double-assertion": 1
-		},
-		"packages/runner/src/tool-runner.ts": {
-			"double-assertion": 6
 		},
 		"packages/runner/src/workspace-ingress.ts": {
 			"double-assertion": 1

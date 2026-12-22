@@ -28,7 +28,7 @@ export async function until<T>(
 	);
 }
 
-export interface TelegramCall {
+interface TelegramCall {
 	readonly method: string;
 	readonly body: Record<string, unknown>;
 }
@@ -388,7 +388,7 @@ export async function connectTelegram(
 	return bindingId;
 }
 
-export interface SlackPost {
+interface SlackPost {
 	readonly method: string;
 	readonly channel: string;
 	readonly text: string;
