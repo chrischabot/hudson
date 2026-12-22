@@ -17,16 +17,29 @@ const RoleView = stored({
 	changed: Schema.Boolean,
 });
 
+const PolicyAccountView = Schema.Union([
+	Schema.TaggedStruct("Ready", {
+		profileId: InferenceProfileIdString,
+		label: NonEmptyText,
+	}),
+	Schema.TaggedStruct("Reconnect", {
+		profileId: InferenceProfileIdString,
+		label: NonEmptyText,
+	}),
+	Schema.TaggedStruct("Limited", {
+		profileId: InferenceProfileIdString,
+		label: NonEmptyText,
+		retryAt: Schema.optionalKey(NonNegInt),
+	}),
+	Schema.TaggedStruct("NotEligible", {
+		profileId: InferenceProfileIdString,
+		label: NonEmptyText,
+	}),
+]);
+
 const PolicyView = stored({
 	revision: NonNegInt,
-	account: Schema.NullOr(
-		stored({
-			profileId: InferenceProfileIdString,
-			label: NonEmptyText,
-			state: Schema.Literals(["ready", "reconnect", "limited", "not_eligible"]),
-			retryAt: Schema.optionalKey(NonNegInt),
-		}),
-	),
+	account: Schema.NullOr(PolicyAccountView),
 	roles: Schema.Array(RoleView),
 	models: Schema.Array(
 		stored({ slug: NonEmptyText, name: NonEmptyText, efforts: Schema.Array(ThinkingLevelSchema) }),

@@ -45,12 +45,6 @@
 		{
 			"path": "docs/design-review/weekly-churn-root-cause-analysis.md",
 			"kind": "path",
-			"ref": "specs/tla/governor/PlanGovernor.tla",
-			"reason": "Planned roadmap TLA+ spec to be added in Tier 1 Slice 3."
-		},
-		{
-			"path": "docs/design-review/weekly-churn-root-cause-analysis.md",
-			"kind": "path",
 			"ref": "specs/tla/parity-manifest.json",
 			"reason": "Planned roadmap TLA+ parity manifest to be added in Tier 3 Slice 8."
 		}

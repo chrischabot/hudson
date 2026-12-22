@@ -2,6 +2,7 @@ import type * as Html from "@effect/ui/html/Html";
 import type { SspResult } from "@hudson/protocol/ssp";
 import { minifyCss } from "@hudson/shared/css";
 import { Banner, Card } from "@hudson/ui";
+import * as Match from "effect/Match";
 import { EFFORTS } from "./agents/names.ts";
 import { codingAgentsCard } from "./agents/settings.ts";
 import { action, asRec, type Live, list, type Rec, sentence, str } from "./host-screen-fields.ts";
@@ -25,14 +26,23 @@ const ROLES: Readonly<Record<Role["role"], readonly [name: string, example: stri
 	work: ["Work", "“Build it, check it and bring it back.”"],
 	browser: ["Browser", "“What does Marketing see on a phone?”"],
 };
-const STATES: Readonly<Record<NonNullable<Policy["account"]>["state"], string>> = {
-	ready: "",
-	reconnect: "Sign in again to keep going",
-	limited: "Your plan has reached its limit for now",
-	not_eligible: "This plan can’t be used here",
-};
 const when = (at: number) =>
 	new Date(at).toLocaleString(undefined, { weekday: "long", hour: "numeric", minute: "2-digit" });
+
+const describeAccountTrouble = (account: Policy["account"] | undefined): string => {
+	if (!account) return "";
+	return Match.value(account).pipe(
+		Match.tagsExhaustive({
+			Ready: () => "",
+			Reconnect: () => "Sign in again to keep going",
+			Limited: ({ retryAt }) =>
+				retryAt !== undefined
+					? `Your plan has reached its limit for now. Hudson tries again ${when(retryAt)}`
+					: "Your plan has reached its limit for now",
+			NotEligible: () => "This plan can’t be used here",
+		}),
+	);
+};
 const SPEEDS: readonly Option[] = [
 	["standard", "Standard"],
 	["conversation", "Fast when we’re talking"],
@@ -152,12 +162,7 @@ export function modelsView<Msg>(h: Html.H<Msg>, d: Live["data"]) {
 	const authUrl = str(pending.authUrl);
 	const policy = d.policy as Policy | undefined;
 	const account = policy?.account;
-	const accountTrouble =
-		account?.state === "limited" && account.retryAt
-			? `${STATES.limited}. Hudson tries again ${when(account.retryAt)}`
-			: account
-				? STATES[account.state]
-				: "";
+	const accountTrouble = describeAccountTrouble(account);
 	return h.div.children(
 		d.profiles === undefined
 			? null

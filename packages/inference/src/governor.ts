@@ -1,5 +1,5 @@
 import type { InferenceProfileId, ThreadId } from "@hudson/protocol/ids";
-import type { SqlError, SqlExecutor, SqlTransaction } from "@hudson/shared/sql";
+import type { SqlError, SqlExecutor } from "@hudson/shared/sql";
 import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
@@ -12,18 +12,32 @@ import type * as Scope from "effect/Scope";
 import {
 	applyLimitSignalTransition,
 	computeNextLimitedProbeMs,
+	isLimitProbeDue,
 	type LimitPhase,
+	type LimitPhaseState,
 	type LimitStreakAlert,
-	limitBackoffDelayMs,
 	makeRecoveryPaceTracker,
 	makeStreakAlertTracker,
 	normalizeUtilizationPercent,
 	type PersistedProfileLimit,
+	type ProbeOutcome,
+	toLimitPhaseState,
 } from "./governor-cooldown.ts";
+import {
+	computeProbeSettlement,
+	defaultProfileLimit,
+	ensureGovernorSchema,
+	limitRefusal,
+	mapRawLimitRow,
+	PROBE_LEASE_TIMEOUT_MS,
+	type ProbeLease,
+	type ProbeLeaseRequest,
+	persistProfileLimit,
+	type RawLimitRow,
+} from "./governor-probe.ts";
 import {
 	BACKGROUND_CONSENT_TEXT_VERSION,
 	GovernorError,
-	LIMIT_PROBE_CONFIRMATION_COUNT,
 	PLAN_IDLE_EXPIRY_MS,
 	type PlanGovernorService,
 	type PlanLease,
@@ -445,141 +459,6 @@ function adoptPeerLimit(local: PeerLimitState, peer: PeerLimitState): PeerLimitS
 	return peer;
 }
 
-const GOVERNOR_SCHEMA_V1_STATEMENTS: readonly string[] = Object.freeze([
-	`CREATE TABLE IF NOT EXISTS inference_governor_limits (
-	profile_id TEXT PRIMARY KEY,
-	phase TEXT NOT NULL CHECK (phase IN ('ok', 'limited', 'unavailable')),
-	code TEXT,
-	since_ms INTEGER,
-	reset_at_ms INTEGER,
-	next_probe_at_ms INTEGER,
-	last_probe_at_ms INTEGER,
-	last_probe_ok INTEGER CHECK (last_probe_ok IS NULL OR last_probe_ok IN (0, 1)),
-	last_manual_probe_at_ms INTEGER,
-	probe_attempts INTEGER NOT NULL DEFAULT 0 CHECK (probe_attempts >= 0),
-	pending_phase TEXT CHECK (pending_phase IS NULL OR pending_phase IN ('ok', 'limited', 'unavailable')),
-	pending_confirmations INTEGER NOT NULL DEFAULT 0 CHECK (pending_confirmations >= 0),
-	generation INTEGER NOT NULL DEFAULT 0 CHECK (generation >= 0),
-	utilization_pct REAL,
-	velocity REAL,
-	updated_at_ms INTEGER NOT NULL
-) STRICT, WITHOUT ROWID`,
-]);
-
-function ensureGovernorSchema(tx: SqlTransaction): Effect.Effect<void, SqlError> {
-	return Effect.gen(function* () {
-		for (const statement of GOVERNOR_SCHEMA_V1_STATEMENTS) {
-			yield* tx.run(statement);
-		}
-	});
-}
-
-interface RawLimitRow {
-	readonly profile_id: string;
-	readonly phase: LimitPhase;
-	readonly code: string | null;
-	readonly since_ms: number | null;
-	readonly reset_at_ms: number | null;
-	readonly next_probe_at_ms: number | null;
-	readonly last_probe_at_ms: number | null;
-	readonly last_probe_ok: number | null;
-	readonly last_manual_probe_at_ms: number | null;
-	readonly probe_attempts: number;
-	readonly pending_phase: LimitPhase | null;
-	readonly pending_confirmations: number;
-	readonly generation: number;
-	readonly utilization_pct: number | null;
-	readonly velocity: number | null;
-	readonly updated_at_ms: number;
-}
-
-function defaultProfileLimit(profileId: InferenceProfileId, nowMs: number): PersistedProfileLimit {
-	return {
-		profileId,
-		phase: "ok",
-		code: null,
-		sinceMs: null,
-		resetAtMs: null,
-		nextProbeAtMs: null,
-		lastProbeAtMs: null,
-		lastProbeOk: null,
-		lastManualProbeAtMs: null,
-		probeAttempts: 0,
-		pendingPhase: null,
-		pendingConfirmations: 0,
-		generation: 0,
-		utilizationPct: null,
-		velocity: null,
-		updatedAtMs: nowMs,
-	};
-}
-
-function mapRawLimitRow(row: RawLimitRow): PersistedProfileLimit {
-	return {
-		profileId: row.profile_id as InferenceProfileId,
-		phase: row.phase,
-		code: row.code,
-		sinceMs: row.since_ms,
-		resetAtMs: row.reset_at_ms,
-		nextProbeAtMs: row.next_probe_at_ms,
-		lastProbeAtMs: row.last_probe_at_ms,
-		lastProbeOk: row.last_probe_ok === null ? null : row.last_probe_ok === 1,
-		lastManualProbeAtMs: row.last_manual_probe_at_ms,
-		probeAttempts: row.probe_attempts,
-		pendingPhase: row.pending_phase,
-		pendingConfirmations: row.pending_confirmations,
-		generation: row.generation,
-		utilizationPct: row.utilization_pct,
-		velocity: row.velocity,
-		updatedAtMs: row.updated_at_ms,
-	};
-}
-
-function persistProfileLimit(
-	tx: SqlTransaction,
-	state: PersistedProfileLimit,
-): Effect.Effect<void, SqlError> {
-	return tx.run(
-		`INSERT INTO inference_governor_limits(
-			profile_id, phase, code, since_ms, reset_at_ms, next_probe_at_ms, last_probe_at_ms,
-			last_probe_ok, last_manual_probe_at_ms, probe_attempts, pending_phase,
-			pending_confirmations, generation, utilization_pct, velocity, updated_at_ms
-		) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(profile_id) DO UPDATE SET
-			phase = excluded.phase,
-			code = excluded.code,
-			since_ms = excluded.since_ms,
-			reset_at_ms = excluded.reset_at_ms,
-			next_probe_at_ms = excluded.next_probe_at_ms,
-			last_probe_at_ms = excluded.last_probe_at_ms,
-			last_probe_ok = excluded.last_probe_ok,
-			last_manual_probe_at_ms = excluded.last_manual_probe_at_ms,
-			probe_attempts = excluded.probe_attempts,
-			pending_phase = excluded.pending_phase,
-			pending_confirmations = excluded.pending_confirmations,
-			generation = excluded.generation,
-			utilization_pct = excluded.utilization_pct,
-			velocity = excluded.velocity,
-			updated_at_ms = excluded.updated_at_ms`,
-		state.profileId,
-		state.phase,
-		state.code,
-		state.sinceMs,
-		state.resetAtMs,
-		state.nextProbeAtMs,
-		state.lastProbeAtMs,
-		state.lastProbeOk === null ? null : state.lastProbeOk ? 1 : 0,
-		state.lastManualProbeAtMs,
-		state.probeAttempts,
-		state.pendingPhase,
-		state.pendingConfirmations,
-		state.generation,
-		state.utilizationPct,
-		state.velocity,
-		state.updatedAtMs,
-	);
-}
-
 interface WaiterSortKey {
 	readonly priority: WorkPriorityClass;
 	readonly enqueuedAtMs: number;
@@ -602,25 +481,6 @@ function compareWaiters(
 		if (servedA !== servedB) return servedA - servedB;
 	}
 	return a.arrivalSeq - b.arrivalSeq;
-}
-
-interface ProbeAnswerInput {
-	readonly profileId: InferenceProfileId;
-	readonly kind: "ok" | "limited" | "unavailable";
-	readonly aborted?: boolean;
-	readonly manual?: boolean;
-	readonly expectedGeneration?: number;
-	readonly resetAtMs?: number;
-	readonly retryAfterMs?: number;
-	readonly code?: string;
-}
-
-interface ProbeAnswerResult {
-	readonly applied: boolean;
-	readonly phase: LimitPhase;
-	readonly generation: number;
-	readonly retryAtMs?: number;
-	readonly cooldownUntilMs?: number;
 }
 
 interface PlanGovernorOptions {
@@ -647,7 +507,9 @@ interface PlanGovernorOptions {
 }
 
 export interface PlanGovernorHandle extends PlanGovernorService {
-	readonly recordProbeAnswer: (input: ProbeAnswerInput) => Effect.Effect<ProbeAnswerResult>;
+	readonly acquireProbeLease: (
+		input: ProbeLeaseRequest,
+	) => Effect.Effect<ProbeLease, GovernorError, Scope.Scope>;
 	readonly observePacingWindows: (
 		profileId: InferenceProfileId,
 		windows: readonly PacingWindow[],
@@ -659,6 +521,7 @@ export interface PlanGovernorHandle extends PlanGovernorService {
 	readonly profileLimitSnapshot: (
 		profileId: InferenceProfileId,
 	) => Effect.Effect<PersistedProfileLimit>;
+	readonly profilePhaseState: (profileId: InferenceProfileId) => Effect.Effect<LimitPhaseState>;
 	readonly syncPeerLimit: (
 		profileId: InferenceProfileId,
 		peer: PeerLimitState,
@@ -686,19 +549,12 @@ interface InternalLease {
 	activeRequest: boolean;
 	nestedChildren: number;
 	released: boolean;
-	probing: boolean;
+	probeId: string | undefined;
 	idleFiber: Fiber.Fiber<void, never> | undefined;
 }
 
-const probeDue = ({ nextProbeAtMs }: PersistedProfileLimit, nowMs: number): boolean =>
-	nextProbeAtMs !== null && nextProbeAtMs <= nowMs;
-
-const limitRefusal = ({ nextProbeAtMs, phase, profileId }: PersistedProfileLimit): GovernorError =>
-	new GovernorError({
-		code: phase === "limited" ? "profile_limited" : "profile_unavailable",
-		message: `Profile ${profileId} is ${phase === "limited" ? "rate or plan limited" : "temporarily unavailable"}`,
-		...(nextProbeAtMs !== null ? { retryAtMs: nextProbeAtMs } : {}),
-	});
+const probeDue = (row: PersistedProfileLimit, nowMs: number): boolean =>
+	isLimitProbeDue(row, nowMs);
 
 interface InternalWaiter extends WaiterSortKey {
 	readonly request: PlanLeaseRequest;
@@ -870,10 +726,10 @@ export function makePlanGovernor(
 			markActiveRequest: (active: boolean) =>
 				Effect.gen(function* () {
 					if (internal.released) return;
-					const answered = internal.probing && internal.activeRequest && !active;
+					const answered = internal.probeId !== undefined && internal.activeRequest && !active;
 					internal.activeRequest = active;
 					if (answered) {
-						internal.probing = false;
+						internal.probeId = undefined;
 						yield* recordLimitSignal({ profileId: internal.profileId, kind: "recovered" });
 					}
 					if (active) {
@@ -951,7 +807,7 @@ export function makePlanGovernor(
 			request: PlanLeaseRequest,
 			nowMs: number,
 			parent?: InternalLease,
-			probing = false,
+			probeId?: string,
 		): Effect.Effect<PlanLease> =>
 			Effect.gen(function* () {
 				leaseCounter += 1;
@@ -969,7 +825,7 @@ export function makePlanGovernor(
 					activeRequest: false,
 					nestedChildren: 0,
 					released: false,
-					probing,
+					probeId,
 					idleFiber: undefined,
 				};
 				if (parent !== undefined) {
@@ -1253,9 +1109,11 @@ export function makePlanGovernor(
 						servedMap.set(request.projectId ?? "", roundRobinCounter);
 						projectLastServed.set(request.profileId, servedMap);
 					}
+					let activeProbeId: string | undefined;
 					if (probing) {
 						const current = getLimitState(request.profileId, nowMs);
 						if (!probeDue(current, nowMs)) return yield* limitRefusal(current);
+						activeProbeId = `probe_${++leaseCounter}_${nowMs}`;
 						const nextProbeAtMs = computeNextLimitedProbeMs({
 							nowMs,
 							resetAtMs: current.resetAtMs,
@@ -1264,12 +1122,22 @@ export function makePlanGovernor(
 							...(options.hostId !== undefined ? { hostId: options.hostId } : {}),
 							profileId: current.profileId,
 						});
-						yield* saveLimitState({ ...current, nextProbeAtMs, updatedAtMs: nowMs });
+						const priorPhase: "ok" | "limited" | "unavailable" =
+							current.phase === "probing" ? (current.probePriorPhase ?? "limited") : current.phase;
+						yield* saveLimitState({
+							...current,
+							phase: "probing",
+							probeId: activeProbeId,
+							probeDeadlineMs: nowMs + PROBE_LEASE_TIMEOUT_MS,
+							probePriorPhase: priorPhase,
+							nextProbeAtMs,
+							updatedAtMs: nowMs,
+						});
 						paceTracker.markGranted(request.profileId, nowMs);
 					} else if (paceTracker.isArmed(request.profileId)) {
 						paceTracker.markGranted(request.profileId, nowMs);
 					}
-					return yield* grantLease(request, nowMs, undefined, probing);
+					return yield* grantLease(request, nowMs, undefined, activeProbeId);
 				}
 				if (probing) return yield* limitRefusal(limitState);
 
@@ -1348,7 +1216,7 @@ export function makePlanGovernor(
 				}
 				if (signal.kind !== "recovered")
 					for (const lease of activeLeases.values())
-						if (lease.profileId === signal.profileId) lease.probing = false;
+						if (lease.profileId === signal.profileId) lease.probeId = undefined;
 				if (signal.utilization !== undefined) {
 					const nextUtilization = normalizeUtilizationPercent(signal.utilization);
 					const nextVelocity = signal.velocity !== undefined ? signal.velocity : current.velocity;
@@ -1367,168 +1235,113 @@ export function makePlanGovernor(
 					...(options.hostId !== undefined ? { hostId: options.hostId } : {}),
 				});
 				if (transition.armRecovery) paceTracker.arm(signal.profileId, nowMs);
-				if (transition.next) yield* saveLimitState(transition.next);
+				if (transition.next)
+					yield* saveLimitState({
+						...transition.next,
+						probeId: null,
+						probeDeadlineMs: null,
+						probePriorPhase: null,
+					});
 				if (transition.notifyAlert && transition.next) yield* emitAlert(transition.next);
 				if (transition.wake) yield* signalWakeup();
 			});
 
-		const recordProbeAnswer = (input: ProbeAnswerInput): Effect.Effect<ProbeAnswerResult> =>
+		let probeSeq = 0;
+
+		const settleProbe = (
+			profileId: InferenceProfileId,
+			probeId: string,
+			manual: boolean,
+			outcome: ProbeOutcome,
+		) =>
 			Effect.gen(function* () {
 				const nowMs = yield* Clock.currentTimeMillis;
-				const current = getLimitState(input.profileId, nowMs);
+				const settled = computeProbeSettlement({
+					current: getLimitState(profileId, nowMs),
+					probeId,
+					manual,
+					outcome,
+					nowMs,
+					...(options.hostId !== undefined ? { hostId: options.hostId } : {}),
+				});
+				if (settled.armRecovery) paceTracker.arm(profileId, nowMs);
+				if (settled.next) yield* saveLimitState(settled.next);
+				if (settled.emitAlert && settled.next) yield* emitAlert(settled.next);
+				if (settled.wake) yield* signalWakeup();
+				return settled.result;
+			});
 
-				if (input.aborted) {
-					return {
-						applied: false,
-						phase: current.phase,
-						generation: current.generation,
-						...(current.nextProbeAtMs !== null ? { retryAtMs: current.nextProbeAtMs } : {}),
-					};
-				}
-
-				if (input.manual) {
+		const acquireProbeLease: PlanGovernorHandle["acquireProbeLease"] = (input) =>
+			Effect.acquireRelease(
+				Effect.gen(function* () {
+					const nowMs = yield* Clock.currentTimeMillis;
+					const current = getLimitState(input.profileId, nowMs);
+					const phaseState = toLimitPhaseState(current, nowMs);
+					if (phaseState._tag === "Probing") {
+						return yield* Effect.fail(
+							new GovernorError({
+								code: "profile_limited",
+								message: `Probe ${phaseState.probeId} already active for ${input.profileId}`,
+								retryAtMs: phaseState.deadlineMs,
+							}),
+						);
+					}
 					if (
+						input.manual &&
 						current.lastManualProbeAtMs !== null &&
 						current.lastManualProbeAtMs + MANUAL_PROBE_COOLDOWN_MS > nowMs
 					) {
-						const cooldownUntilMs = current.lastManualProbeAtMs + MANUAL_PROBE_COOLDOWN_MS;
-						return {
-							applied: false,
-							phase: current.phase,
-							generation: current.generation,
-							cooldownUntilMs,
-							...(current.nextProbeAtMs !== null ? { retryAtMs: current.nextProbeAtMs } : {}),
-						};
+						return yield* Effect.fail(
+							new GovernorError({
+								code: "profile_limited",
+								message: `Manual probe cooldown active for ${input.profileId}`,
+								retryAtMs: current.lastManualProbeAtMs + MANUAL_PROBE_COOLDOWN_MS,
+							}),
+						);
 					}
-				}
-
-				if (
-					input.expectedGeneration !== undefined &&
-					input.expectedGeneration !== current.generation
-				) {
-					return {
-						applied: false,
-						phase: current.phase,
+					if (
+						input.expectedGeneration !== undefined &&
+						input.expectedGeneration !== current.generation
+					) {
+						return yield* Effect.fail(
+							new GovernorError({
+								code: "invalid_request",
+								message: `Stale probe generation ${input.expectedGeneration} (current ${current.generation})`,
+							}),
+						);
+					}
+					const probeId = `probe_${++probeSeq}_${nowMs}`;
+					const deadlineMs = nowMs + PROBE_LEASE_TIMEOUT_MS;
+					const priorPhase: "ok" | "limited" | "unavailable" =
+						current.phase === "probing" ? (current.probePriorPhase ?? "limited") : current.phase;
+					yield* saveLimitState({
+						...current,
+						phase: "probing",
+						probeId,
+						probeDeadlineMs: deadlineMs,
+						probePriorPhase: priorPhase,
+						updatedAtMs: nowMs,
+					});
+					let settled = false;
+					const lease: ProbeLease = {
+						probeId,
+						profileId: input.profileId,
+						deadlineMs,
 						generation: current.generation,
-						...(current.nextProbeAtMs !== null ? { retryAtMs: current.nextProbeAtMs } : {}),
+						settle: (outcome) => {
+							settled = true;
+							return settleProbe(input.profileId, probeId, input.manual === true, outcome);
+						},
 					};
-				}
-
-				const manualStamp = input.manual ? nowMs : current.lastManualProbeAtMs;
-
-				if (input.kind === current.phase) {
-					if (input.kind === "ok") {
-						const next: PersistedProfileLimit = {
-							...current,
-							lastManualProbeAtMs: manualStamp,
-							lastProbeAtMs: nowMs,
-							lastProbeOk: true,
-							pendingPhase: null,
-							pendingConfirmations: 0,
-							updatedAtMs: nowMs,
-						};
-						yield* saveLimitState(next);
-						return { applied: true, phase: next.phase, generation: next.generation };
-					}
-					const nextAttempts = current.probeAttempts + 1;
-					const resetAtMs = input.resetAtMs ?? current.resetAtMs;
-					const nextProbeAtMs =
-						input.kind === "limited"
-							? probeMsFor(
-									nowMs,
-									input.profileId,
-									resetAtMs,
-									input.retryAfterMs,
-									current.code === "rate_limited" ? "rate_limited" : "plan_limited",
-									nextAttempts,
-								)
-							: nowMs + limitBackoffDelayMs(nextAttempts);
-					const next: PersistedProfileLimit = {
-						...current,
-						lastManualProbeAtMs: manualStamp,
-						lastProbeAtMs: nowMs,
-						lastProbeOk: false,
-						probeAttempts: nextAttempts,
-						resetAtMs,
-						nextProbeAtMs,
-						pendingPhase: null,
-						pendingConfirmations: 0,
-						updatedAtMs: nowMs,
-					};
-					yield* saveLimitState(next);
-					yield* emitAlert(next);
-					return {
-						applied: true,
-						phase: next.phase,
-						generation: next.generation,
-						retryAtMs: nextProbeAtMs,
-					};
-				}
-
-				const nextConfirmations =
-					current.pendingPhase === input.kind ? current.pendingConfirmations + 1 : 1;
-				if (nextConfirmations < LIMIT_PROBE_CONFIRMATION_COUNT) {
-					const next: PersistedProfileLimit = {
-						...current,
-						lastManualProbeAtMs: manualStamp,
-						lastProbeAtMs: nowMs,
-						lastProbeOk: input.kind === "ok",
-						pendingPhase: input.kind,
-						pendingConfirmations: nextConfirmations,
-						updatedAtMs: nowMs,
-					};
-					yield* saveLimitState(next);
-					return {
-						applied: false,
-						phase: next.phase,
-						generation: next.generation,
-						...(next.nextProbeAtMs !== null ? { retryAtMs: next.nextProbeAtMs } : {}),
-					};
-				}
-
-				const resetAtMs = input.kind === "limited" ? (input.resetAtMs ?? null) : null;
-				const nextProbeAtMs =
-					input.kind === "ok"
-						? null
-						: input.kind === "limited"
-							? probeMsFor(
-									nowMs,
-									input.profileId,
-									resetAtMs,
-									input.retryAfterMs,
-									input.code === "rate_limited" ? "rate_limited" : "plan_limited",
-									0,
-								)
-							: nowMs + limitBackoffDelayMs(0);
-				if (input.kind === "ok" && current.phase !== "ok") {
-					paceTracker.arm(input.profileId, nowMs);
-				}
-				const next: PersistedProfileLimit = {
-					...current,
-					phase: input.kind,
-					code: input.kind === "ok" ? null : (input.code ?? input.kind),
-					sinceMs: nowMs,
-					resetAtMs,
-					nextProbeAtMs,
-					lastProbeAtMs: nowMs,
-					lastProbeOk: input.kind === "ok",
-					lastManualProbeAtMs: manualStamp,
-					probeAttempts: 0,
-					pendingPhase: null,
-					pendingConfirmations: 0,
-					generation: current.generation + 1,
-					updatedAtMs: nowMs,
-				};
-				yield* saveLimitState(next);
-				yield* emitAlert(next);
-				yield* signalWakeup();
-				return {
-					applied: true,
-					phase: next.phase,
-					generation: next.generation,
-					...(nextProbeAtMs !== null ? { retryAtMs: nextProbeAtMs } : {}),
-				};
-			});
+					return { lease, isSettled: () => settled };
+				}),
+				({ lease, isSettled }) =>
+					isSettled()
+						? Effect.void
+						: settleProbe(lease.profileId, lease.probeId, false, { _tag: "Aborted" }).pipe(
+								Effect.asVoid,
+							),
+			).pipe(Effect.map(({ lease }) => lease));
 
 		const profileState: PlanGovernorService["profileState"] = (profileId) =>
 			Effect.gen(function* () {
@@ -1546,10 +1359,16 @@ export function makePlanGovernor(
 					phase: state.phase,
 					...(state.nextProbeAtMs !== null ? { retryAtMs: state.nextProbeAtMs } : {}),
 					generation: state.generation,
+					probeDue: isLimitProbeDue(state, nowMs),
 					activeCount,
 					queuedCount,
 				};
 			});
+
+		const profilePhaseState: PlanGovernorHandle["profilePhaseState"] = (profileId) =>
+			Effect.map(Clock.currentTimeMillis, (nowMs) =>
+				toLimitPhaseState(getLimitState(profileId, nowMs), nowMs),
+			);
 
 		const observePacingWindows = (
 			profileId: InferenceProfileId,
@@ -1676,10 +1495,11 @@ export function makePlanGovernor(
 			acquireLease,
 			recordLimitSignal,
 			profileState,
-			recordProbeAnswer,
+			acquireProbeLease,
 			observePacingWindows,
 			setProfileCapacity,
 			profileLimitSnapshot,
+			profilePhaseState,
 			syncPeerLimit,
 			demandForProfile,
 		};

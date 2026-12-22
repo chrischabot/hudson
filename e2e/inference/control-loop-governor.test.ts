@@ -316,11 +316,30 @@ test("PlanGovernor deduplicates a 10-thread simultaneous 429 wave and honors a 4
 				expect(alerts).toHaveLength(1);
 
 				yield* TestClock.adjust(Duration.millis(60_000));
+				const dueState = yield* governor.profileState(PROFILE_ID);
+				expect(dueState.probeDue).toBe(true);
+
+				yield* Effect.scoped(
+					Effect.gen(function* () {
+						const abandoned = yield* governor.acquireProbeLease({ profileId: PROFILE_ID });
+						expect(abandoned.probeId.startsWith("probe_")).toBe(true);
+						const midPhase = yield* governor.profilePhaseState(PROFILE_ID);
+						expect(midPhase._tag).toBe("Probing");
+					}),
+				);
+				const afterAutoAbort = yield* governor.profilePhaseState(PROFILE_ID);
+				expect(afterAutoAbort._tag).toBe("Limited");
+
 				for (let i = 0; i < 3; i++) {
-					yield* governor.recordProbeAnswer({ profileId: PROFILE_ID, kind: "ok" });
+					yield* Effect.scoped(
+						governor
+							.acquireProbeLease({ profileId: PROFILE_ID })
+							.pipe(Effect.flatMap((lease) => lease.settle({ _tag: "Recovered" }))),
+					);
 				}
 				const recovered = yield* governor.profileLimitSnapshot(PROFILE_ID);
 				expect(recovered.phase).toBe("ok");
+				expect((yield* governor.profilePhaseState(PROFILE_ID))._tag).toBe("Ok");
 
 				const nowMs = yield* Clock.currentTimeMillis;
 				const reset48hMs = nowMs + 48 * HOUR_MS;

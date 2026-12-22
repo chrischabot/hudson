@@ -16,7 +16,41 @@ const RESET_JITTER_MAX_MS = 30_000;
 
 const textEncoder = new TextEncoder();
 
-export type LimitPhase = "ok" | "limited" | "unavailable";
+export type LimitPhase = "ok" | "limited" | "probing" | "unavailable";
+
+export type LimitPhaseState =
+	| { readonly _tag: "Ok" }
+	| {
+			readonly _tag: "Limited";
+			readonly resetAtMs: number | null;
+			readonly nextProbeAtMs: number;
+	  }
+	| {
+			readonly _tag: "Probing";
+			readonly probeId: string;
+			readonly deadlineMs: number;
+			readonly priorPhase: "ok" | "limited" | "unavailable";
+	  }
+	| {
+			readonly _tag: "Unavailable";
+			readonly nextProbeAtMs: number;
+			readonly attempts: number;
+	  };
+
+export type ProbeOutcome =
+	| { readonly _tag: "Recovered" }
+	| {
+			readonly _tag: "StillLimited";
+			readonly resetAtMs?: number;
+			readonly retryAfterMs?: number;
+			readonly code?: string;
+	  }
+	| {
+			readonly _tag: "Unavailable";
+			readonly retryAfterMs?: number;
+			readonly code?: string;
+	  }
+	| { readonly _tag: "Aborted" };
 
 export interface PersistedProfileLimit {
 	readonly profileId: InferenceProfileId;
@@ -35,6 +69,47 @@ export interface PersistedProfileLimit {
 	readonly utilizationPct: number | null;
 	readonly velocity: number | null;
 	readonly updatedAtMs: number;
+	readonly probeId?: string | null;
+	readonly probeDeadlineMs?: number | null;
+	readonly probePriorPhase?: "ok" | "limited" | "unavailable" | null;
+}
+
+export function toLimitPhaseState(row: PersistedProfileLimit, nowMs: number): LimitPhaseState {
+	if (row.phase === "ok") return { _tag: "Ok" };
+	if (row.phase === "probing" && row.probeId != null && (row.probeDeadlineMs ?? 0) > nowMs) {
+		return {
+			_tag: "Probing",
+			probeId: row.probeId,
+			deadlineMs: row.probeDeadlineMs ?? nowMs,
+			priorPhase: row.probePriorPhase ?? "limited",
+		};
+	}
+	const effective = row.phase === "probing" ? (row.probePriorPhase ?? "limited") : row.phase;
+	if (effective === "ok") return { _tag: "Ok" };
+	if (effective === "unavailable") {
+		return {
+			_tag: "Unavailable",
+			nextProbeAtMs: row.nextProbeAtMs ?? nowMs,
+			attempts: row.probeAttempts,
+		};
+	}
+	return {
+		_tag: "Limited",
+		resetAtMs: row.resetAtMs,
+		nextProbeAtMs: row.nextProbeAtMs ?? nowMs,
+	};
+}
+
+export function isLimitProbeDue(row: PersistedProfileLimit, nowMs: number): boolean {
+	const state = toLimitPhaseState(row, nowMs);
+	switch (state._tag) {
+		case "Ok":
+		case "Probing":
+			return false;
+		case "Limited":
+		case "Unavailable":
+			return state.nextProbeAtMs <= nowMs;
+	}
 }
 
 interface LimitedProbeDelayInput {
@@ -151,6 +226,7 @@ function isSameLimitWave(
 		attemptGeneration !== undefined &&
 		attemptGeneration !== current.generation &&
 		current.phase !== "ok" &&
+		current.phase !== "probing" &&
 		current.nextProbeAtMs !== null &&
 		current.nextProbeAtMs > nowMs
 	);
@@ -168,12 +244,15 @@ export function applyLimitSignalTransition(input: {
 	readonly armRecovery: boolean;
 } {
 	const { current, signal, nowMs, hostId } = input;
+	const effectivePhase =
+		current.phase === "probing" ? (current.probePriorPhase ?? "limited") : current.phase;
 	const utilizationPct =
 		signal.utilization !== undefined
 			? normalizeUtilizationPercent(signal.utilization)
 			: current.utilizationPct;
 	const velocity = signal.velocity !== undefined ? signal.velocity : current.velocity;
 	const common = { utilizationPct, velocity, updatedAtMs: nowMs };
+	const clearProbe = { probeId: null, probeDeadlineMs: null, probePriorPhase: null } as const;
 
 	if (signal.kind === "rate_limited" || signal.kind === "plan_limited") {
 		if (isSameLimitWave(current, signal.attemptGeneration, nowMs)) {
@@ -210,7 +289,7 @@ export function applyLimitSignalTransition(input: {
 				armRecovery: false,
 			};
 		}
-		const probeAttempts = current.phase === "limited" ? current.probeAttempts + 1 : 0;
+		const probeAttempts = effectivePhase === "limited" ? current.probeAttempts + 1 : 0;
 		const resetAtMs = signal.resetAtMs ?? current.resetAtMs;
 		const nextProbeAtMs = computeNextLimitedProbeMs({
 			nowMs,
@@ -226,13 +305,14 @@ export function applyLimitSignalTransition(input: {
 				...current,
 				phase: "limited",
 				code: signal.kind,
-				sinceMs: current.phase === "limited" && current.sinceMs !== null ? current.sinceMs : nowMs,
+				sinceMs: effectivePhase === "limited" && current.sinceMs !== null ? current.sinceMs : nowMs,
 				resetAtMs,
 				nextProbeAtMs,
 				probeAttempts,
 				pendingPhase: null,
 				pendingConfirmations: 0,
 				generation: current.generation + 1,
+				...clearProbe,
 				...common,
 			},
 			wake: true,
@@ -242,9 +322,14 @@ export function applyLimitSignalTransition(input: {
 	}
 
 	if (signal.kind === "unavailable") {
-		if (current.phase === "limited") {
+		if (effectivePhase === "limited") {
 			return {
-				next: { ...current, ...common },
+				next: {
+					...current,
+					phase: "limited",
+					...clearProbe,
+					...common,
+				},
 				wake: false,
 				notifyAlert: false,
 				armRecovery: false,
@@ -253,12 +338,19 @@ export function applyLimitSignalTransition(input: {
 		if (isSameLimitWave(current, signal.attemptGeneration, nowMs)) {
 			return { wake: false, notifyAlert: false, armRecovery: false };
 		}
-		if (current.phase === "ok") {
+		if (effectivePhase === "ok") {
 			const pendingConfirmations =
 				current.pendingPhase === "unavailable" ? current.pendingConfirmations + 1 : 1;
 			if (pendingConfirmations < LIMIT_PROBE_CONFIRMATION_COUNT) {
 				return {
-					next: { ...current, pendingPhase: "unavailable", pendingConfirmations, ...common },
+					next: {
+						...current,
+						phase: "ok",
+						pendingPhase: "unavailable",
+						pendingConfirmations,
+						...clearProbe,
+						...common,
+					},
 					wake: false,
 					notifyAlert: false,
 					armRecovery: false,
@@ -276,6 +368,7 @@ export function applyLimitSignalTransition(input: {
 					pendingPhase: null,
 					pendingConfirmations: 0,
 					generation: current.generation + 1,
+					...clearProbe,
 					...common,
 				},
 				wake: true,
@@ -287,10 +380,12 @@ export function applyLimitSignalTransition(input: {
 		return {
 			next: {
 				...current,
+				phase: "unavailable",
 				probeAttempts,
 				nextProbeAtMs: nowMs + limitBackoffDelayMs(probeAttempts),
 				lastProbeAtMs: nowMs,
 				lastProbeOk: false,
+				...clearProbe,
 				...common,
 			},
 			wake: false,
@@ -304,7 +399,7 @@ export function applyLimitSignalTransition(input: {
 			...current,
 			phase: "ok",
 			code: null,
-			sinceMs: current.phase === "ok" ? current.sinceMs : nowMs,
+			sinceMs: effectivePhase === "ok" ? current.sinceMs : nowMs,
 			resetAtMs: null,
 			nextProbeAtMs: null,
 			lastProbeAtMs: nowMs,
@@ -312,12 +407,13 @@ export function applyLimitSignalTransition(input: {
 			probeAttempts: 0,
 			pendingPhase: null,
 			pendingConfirmations: 0,
-			generation: current.phase === "ok" ? current.generation : current.generation + 1,
+			generation: effectivePhase === "ok" ? current.generation : current.generation + 1,
+			...clearProbe,
 			...common,
 		},
 		wake: true,
 		notifyAlert: true,
-		armRecovery: current.phase !== "ok",
+		armRecovery: effectivePhase !== "ok",
 	};
 }
 
@@ -331,7 +427,9 @@ export function makeStreakAlertTracker() {
 		}
 	>();
 	const shouldEmit = (alert: LimitStreakAlert): boolean => {
-		if (alert.phase === "ok") return lastSent.delete(alert.profileId);
+		if (alert.phase === "ok" || alert.phase === "probing") {
+			return alert.phase === "ok" ? lastSent.delete(alert.profileId) : false;
+		}
 		const prev = lastSent.get(alert.profileId);
 		if (
 			prev &&

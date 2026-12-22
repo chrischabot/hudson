@@ -288,18 +288,21 @@ export function makeModelPolicy(
 					.pipe(Effect.orElseSucceed(() => null))
 			: null;
 		const { phase, retryAtMs } = yield* inference.governor.profileState(profileId);
+		const label = session?.email ?? settings.get(profileId)?.label ?? "ChatGPT";
+		if (profile && profile.connection !== "connected") {
+			return { _tag: "Reconnect" as const, profileId, label };
+		}
+		if (profile && profile.admission !== "ok" && profile.admission !== "unchecked") {
+			return { _tag: "NotEligible" as const, profileId, label };
+		}
+		if (phase === "ok") {
+			return { _tag: "Ready" as const, profileId, label };
+		}
 		return {
+			_tag: "Limited" as const,
 			profileId,
-			label: session?.email ?? settings.get(profileId)?.label ?? "ChatGPT",
-			state:
-				profile && profile.connection !== "connected"
-					? ("reconnect" as const)
-					: profile && profile.admission !== "ok" && profile.admission !== "unchecked"
-						? ("not_eligible" as const)
-						: phase === "ok"
-							? ("ready" as const)
-							: ("limited" as const),
-			...(phase !== "ok" && retryAtMs !== undefined ? { retryAt: retryAtMs } : {}),
+			label,
+			...(retryAtMs !== undefined ? { retryAt: retryAtMs } : {}),
 		};
 	}).pipe(
 		Effect.mapError(

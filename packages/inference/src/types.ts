@@ -712,9 +712,10 @@ export interface PlanGovernorService {
 		readonly attemptGeneration?: number;
 	}) => Effect.Effect<void>;
 	readonly profileState: (profileId: InferenceProfileId) => Effect.Effect<{
-		readonly phase: "ok" | "limited" | "unavailable";
+		readonly phase: "ok" | "limited" | "probing" | "unavailable";
 		readonly retryAtMs?: number;
 		readonly generation?: number;
+		readonly probeDue?: boolean;
 		readonly activeCount: number;
 		readonly queuedCount: number;
 	}>;

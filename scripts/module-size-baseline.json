@@ -87,7 +87,7 @@
 		"packages/inference/src/catalogue.ts": 2365,
 		"packages/inference/src/credstore.ts": 1306,
 		"packages/inference/src/custody.ts": 1645,
-		"packages/inference/src/governor.ts": 1687,
+		"packages/inference/src/governor.ts": 1507,
 		"packages/inference/src/lease.ts": 2232,
 		"packages/inference/src/replay.ts": 818,
 		"packages/inference/src/siwc.ts": 2061,

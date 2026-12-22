@@ -32,8 +32,8 @@ test("MC23 A19 an account last seen at its limit is asked again once, is not cal
 		return answer;
 	};
 	const account = async () => (await engine.policy()).account;
-	const becomes = (state: string) =>
-		until(async () => ((await account())?.state === state ? true : undefined), 30_000);
+	const becomes = (tag: "Ready" | "Limited" | "Reconnect" | "NotEligible") =>
+		until(async () => ((await account())?._tag === tag ? true : undefined), 30_000);
 	const ask = async (text: string) => {
 		const { threadId } = await engine.chat(text);
 		await host.call("thread.submit", { thread: threadId, text });
@@ -51,12 +51,12 @@ test("MC23 A19 an account last seen at its limit is asked again once, is not cal
 		until(async () => (engine.sent().length === count ? true : undefined), 30_000);
 
 	const first = await ask("Which day works?");
-	await becomes("limited");
+	await becomes("Limited");
 	await paused(first);
 	const sent = engine.sent().length;
 	await host.crash();
 	await host.restart();
-	expect(await account()).toMatchObject({ profileId: PROFILE, state: "limited" });
+	expect(await account()).toMatchObject({ _tag: "Limited", profileId: PROFILE });
 	await paused(await ask("And which room?"));
 	expect(engine.sent()).toHaveLength(sent);
 
@@ -64,20 +64,20 @@ test("MC23 A19 an account last seen at its limit is asked again once, is not cal
 	await host.advance(3 * HOUR);
 	const second = await ask("Is Friday free?");
 	await reaches(sent + 1);
-	expect(await account()).toMatchObject({ profileId: PROFILE, state: "limited" });
+	expect(await account()).toMatchObject({ _tag: "Limited", profileId: PROFILE });
 	await paused(await ask("Is Monday free?"));
 	expect(engine.sent()).toHaveLength(sent + 1);
 	stillFull.resolve(full());
 	await paused(second);
-	expect(await account()).toMatchObject({ state: "limited" });
+	expect(await account()).toMatchObject({ _tag: "Limited" });
 
 	const free = hold();
 	await host.advance(3 * HOUR);
 	const third = await ask("Is Tuesday free?");
 	await reaches(sent + 2);
-	expect(await account()).toMatchObject({ profileId: PROFILE, state: "limited" });
+	expect(await account()).toMatchObject({ _tag: "Limited", profileId: PROFILE });
 	free.resolve(undefined);
-	await becomes("ready");
+	await becomes("Ready");
 	await until(async () =>
 		(await engine.entries(third)).some((entry) => entry.payload.text === "All set.")
 			? true

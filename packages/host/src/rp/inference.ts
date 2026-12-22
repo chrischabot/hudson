@@ -246,7 +246,11 @@ export const makeInferenceHandlers = (deps: RpDaemonDispatcherDeps): RpHandlers 
 			}
 			if (params.reason === "usage_limit") {
 				const state = yield* inference.governor.profileState(profileId);
-				return { held: state.phase !== "ok" };
+				const probeDue = state.probeDue === true;
+				return {
+					held: state.phase !== "ok" && !probeDue,
+					...(probeDue ? { probeDue: true as const } : {}),
+				};
 			}
 			const request = yield* leaseRequest(inference, call, {
 				profileId,
@@ -444,11 +448,6 @@ export const makeInferenceHandlers = (deps: RpDaemonDispatcherDeps): RpHandlers 
 						? { attemptGeneration: call.params.attemptGeneration }
 						: {}),
 				});
-				yield* inference
-					.updateProfile(profileId, (c) =>
-						c.limitState === "limited" ? c : { ...c, limitState: "limited" },
-					)
-					.pipe(Effect.ignore);
 				return {};
 			}),
 		"inference.unavailable": (call) =>
@@ -470,12 +469,6 @@ export const makeInferenceHandlers = (deps: RpDaemonDispatcherDeps): RpHandlers 
 						? { attemptGeneration: call.params.attemptGeneration }
 						: {}),
 				});
-				if (sharing)
-					yield* inference
-						.updateProfile(profileId, (c) =>
-							c.limitState === "unavailable" ? c : { ...c, limitState: "unavailable" },
-						)
-						.pipe(Effect.ignore);
 				return {};
 			}),
 		"inference.accessDenied": (call) =>

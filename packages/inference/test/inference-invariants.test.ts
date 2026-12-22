@@ -3202,18 +3202,26 @@ describe("@hudson/inference Ring 2 invariants", () => {
 					expect(peerCap.slots).toBe(2);
 					expect(peerCap.yieldAtBoundary).toBe(true);
 
-					const probe1 = yield* governor.recordProbeAnswer({
-						profileId: TEST_PROFILE,
-						kind: "limited",
-						retryAfterMs: 60_000,
-					});
+					const probe1 = yield* Effect.scoped(
+						governor
+							.acquireProbeLease({ profileId: TEST_PROFILE })
+							.pipe(
+								Effect.flatMap((lease) =>
+									lease.settle({ _tag: "StillLimited", retryAfterMs: 60_000 }),
+								),
+							),
+					);
 					expect(probe1.applied).toBe(false);
 					expect(probe1.phase).toBe("ok");
-					const probe2 = yield* governor.recordProbeAnswer({
-						profileId: TEST_PROFILE,
-						kind: "limited",
-						retryAfterMs: 60_000,
-					});
+					const probe2 = yield* Effect.scoped(
+						governor
+							.acquireProbeLease({ profileId: TEST_PROFILE })
+							.pipe(
+								Effect.flatMap((lease) =>
+									lease.settle({ _tag: "StillLimited", retryAfterMs: 60_000 }),
+								),
+							),
+					);
 					expect(probe2.applied).toBe(false);
 					expect(LIMIT_PROBE_CONFIRMATION_COUNT).toBe(3);
 
@@ -3521,11 +3529,15 @@ describe("@hudson/inference Ring 2 invariants", () => {
 					}
 
 					const gov2 = yield* makePlanGovernor({ db: sql2, defaultCapacity: 1 });
-					const probe3 = yield* gov2.recordProbeAnswer({
-						profileId: TEST_PROFILE,
-						kind: "limited",
-						retryAfterMs: 60_000,
-					});
+					const probe3 = yield* Effect.scoped(
+						gov2
+							.acquireProbeLease({ profileId: TEST_PROFILE })
+							.pipe(
+								Effect.flatMap((lease) =>
+									lease.settle({ _tag: "StillLimited", retryAfterMs: 60_000 }),
+								),
+							),
+					);
 					expect(probe3.applied).toBe(true);
 					expect(probe3.phase).toBe("limited");
 					const stateAfterConfirm = yield* gov2.profileState(TEST_PROFILE);

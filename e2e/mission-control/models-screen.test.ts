@@ -89,14 +89,16 @@ test("MC23 A19 an account at its limit says when Hudson tries again, and stops s
 	});
 	const { threadId } = await engine.chat("Move");
 	const account = async () => (await engine.policy()).account;
-	const state = (wanted: string) =>
+	const state = <Tag extends "Ready" | "Limited" | "Reconnect" | "NotEligible">(wanted: Tag) =>
 		until(async () => {
 			const now = await account();
-			return now?.state === wanted ? now : undefined;
+			return now?._tag === wanted
+				? (now as Extract<NonNullable<typeof now>, { _tag: Tag }>)
+				: undefined;
 		}, 30_000);
 	const asked = Date.now();
 	await engine.host.call("thread.submit", { thread: threadId, text: "Which day works?" });
-	const { retryAt } = await state("limited");
+	const { retryAt } = await state("Limited");
 	if (retryAt === undefined) throw new Error("Expected a time to try again.");
 	expect(retryAt).toBeGreaterThan(asked);
 	const { page } = await chromeRoom(clean, engine.host, threadId);
@@ -111,7 +113,7 @@ test("MC23 A19 an account at its limit says when Hudson tries again, and stops s
 	full = false;
 	await engine.host.advance(3 * HOUR);
 	await engine.host.advanceRunners(3 * HOUR);
-	expect((await state("ready")).retryAt).toBeUndefined();
+	expect((await state("Ready"))._tag).toBe("Ready");
 	await page.reload();
 	await page.getByText("ChatGPT plan").waitFor();
 	expect(await again.count()).toBe(0);
