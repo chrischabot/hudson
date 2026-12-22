@@ -4,15 +4,15 @@
     "comment_lines": 22990,
     "oversized_module_count": 174,
     "todo_count": 4,
-    "type_escape_total": 30,
+    "type_escape_total": 13,
     "unsolicited_root_markdown_count": 2,
-    "scanned_source_files": 1489,
-    "dead_exports": 3,
+    "scanned_source_files": 1484,
+    "dead_exports": 0,
     "dead_files": 0,
     "test_only_exports": 605,
-    "fixed_wait_total_ms": 111841,
+    "fixed_wait_total_ms": 78176,
     "tla_parity_witnesses": 23,
-    "computed_at": "2026-12-22T09:32:50.727Z"
+    "computed_at": "2026-12-22T13:58:38.972Z"
   },
   "controls": {
     "formal.model-checking": {
