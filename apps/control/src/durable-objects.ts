@@ -25,6 +25,7 @@ import {
 	makeAuthService,
 	makeChannelBindingStore,
 	makeEventIntakeService,
+	makeHubChannelDrain,
 	makeHubChannelGateway,
 	makeInboundEmailRoutesService,
 	makeIngestShardService,
@@ -34,7 +35,6 @@ import {
 	publishHomeDecision,
 	type R2BucketPort,
 	REPAIR_CHECK_MS,
-	repairHubStreams,
 	type WebSocketAutoResponsePair,
 	type WebSocketPairFactory,
 	type WebSocketPort,
@@ -271,7 +271,7 @@ export class ChannelGatewayObject {
 	private readonly bindingStore: ChannelBindingStoreApi | undefined;
 	private gatewayAccountId: string | undefined;
 	private gatewayPromise: Promise<HubChannelGatewayServiceApi> | undefined;
-	private repair: ReturnType<typeof repairHubStreams> = Effect.succeed(undefined);
+	private drain: ReturnType<typeof makeHubChannelDrain> = Effect.succeed(undefined);
 	private readonly misconfiguredMessage: string | undefined;
 	private hydrated = false;
 
@@ -410,7 +410,7 @@ export class ChannelGatewayObject {
 			this.hydrated = false;
 		}
 		const gateway = await this.gatewayPromise;
-		if (!this.hydrated) this.repair = repairHubStreams(gateway.inner);
+		if (!this.hydrated) this.drain = makeHubChannelDrain(gateway.inner, `do:${this.objectId}`);
 		await this.ensureHydrated(gateway);
 		return gateway;
 	}
@@ -1206,8 +1206,8 @@ export class ChannelGatewayObject {
 		if (offered.nextDueAt !== null) {
 			await this.setAlarmIfEarlier(offered.nextDueAt);
 		}
-		const repairAt = await Effect.runPromise(this.repair);
-		if (repairAt !== undefined) await this.setAlarmIfEarlier(repairAt);
+		const wakeAt = await Effect.runPromise(this.drain);
+		if (wakeAt !== undefined) await this.setAlarmIfEarlier(wakeAt);
 	}
 
 	private async setAlarmIfEarlier(candidateMs: number): Promise<void> {

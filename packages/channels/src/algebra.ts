@@ -1,9 +1,59 @@
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as SynchronizedRef from "effect/SynchronizedRef";
 import { type ChannelPlatform, ChannelPlatformSchema, type ChannelProfile } from "./profiles.ts";
+
+export const WakeDeadlineMs = Schema.Number.pipe(
+	Schema.check(Schema.isFinite()),
+	Schema.brand("WakeDeadlineMs"),
+);
+export type WakeDeadlineMs = typeof WakeDeadlineMs.Type;
+
+export const wakeDeadlineAt = (ms: number): WakeDeadlineMs =>
+	Math.max(0, Math.trunc(ms)) as WakeDeadlineMs;
+
+export const earliestWakeDeadline = (
+	...candidates: readonly (WakeDeadlineMs | number | null | undefined)[]
+): WakeDeadlineMs | null => {
+	let best: number | undefined;
+	for (const c of candidates) {
+		if (typeof c === "number" && Number.isFinite(c)) {
+			best = best === undefined ? c : Math.min(best, c);
+		}
+	}
+	return best === undefined ? null : wakeDeadlineAt(best);
+};
+
+export type DeliveryOutcome =
+	| {
+			readonly _tag: "Terminal";
+			readonly state: "sent" | "abandoned" | "applied";
+			readonly outboundId: string;
+			readonly ids?: readonly string[];
+	  }
+	| {
+			readonly _tag: "RetryScheduled";
+			readonly outboundId: string;
+			readonly wakeAt: WakeDeadlineMs;
+			readonly attempt: number;
+			readonly reason: string;
+	  }
+	| {
+			readonly _tag: "Deferred";
+			readonly outboundId: string;
+			readonly wakeAt: WakeDeadlineMs;
+			readonly reason: string;
+	  };
+
+export interface StreamLeaseColumns {
+	readonly leaseOwner?: string | null;
+	readonly leaseExpiresAt?: number | null;
+	readonly retryAttempt?: number;
+	readonly nextAttemptAt?: number | null;
+}
 
 const BindingRuntimeSchema = Schema.Literals(["gateway", "local", "listener"]);
 export type BindingRuntime = Schema.Schema.Type<typeof BindingRuntimeSchema>;
@@ -443,4 +493,110 @@ export function makeAdapterRegistry(): Effect.Effect<AdapterRegistryService, nev
 			closeAll,
 		};
 	});
+}
+
+interface CarrierPreparedEffect {
+	readonly phase: "prepared";
+	readonly operation: CarrierOperation;
+	readonly idempotencyKey: string;
+	readonly retryableOnAmbiguous: boolean;
+}
+
+type CarrierSettledEffect =
+	| {
+			readonly phase: "confirmed";
+			readonly operation: CarrierOperation;
+			readonly idempotencyKey: string;
+			readonly result: CarrierResult;
+	  }
+	| {
+			readonly phase: "failed";
+			readonly operation: CarrierOperation;
+			readonly idempotencyKey: string;
+			readonly failure: CarrierFailure;
+			readonly disposition: "retry" | "reconcile" | "terminal";
+			readonly wakeAt?: WakeDeadlineMs;
+	  };
+
+export type CarrierEffect = CarrierPreparedEffect | CarrierSettledEffect;
+
+export function prepareCarrierEffect(operation: CarrierOperation): CarrierPreparedEffect {
+	const cause = "cause" in operation ? operation.cause : operation.kind;
+	const conversation = "conversation" in operation ? operation.conversation : "";
+	const idempotencyKey = `${operation.bindingId}:${operation.generation}:${operation.kind}:${conversation}:${cause}`;
+	const retryableOnAmbiguous =
+		operation.kind === "post" ||
+		operation.kind === "open" ||
+		operation.kind === "delta" ||
+		operation.kind === "close" ||
+		operation.kind === "edit" ||
+		operation.kind === "cards" ||
+		operation.kind === "card" ||
+		operation.kind === "template";
+	return {
+		phase: "prepared",
+		operation,
+		idempotencyKey,
+		retryableOnAmbiguous,
+	};
+}
+
+export function classifyCarrierFailure(
+	failure: CarrierFailure,
+	nowMs: number,
+	defaultRetryDelayMs: number,
+): {
+	readonly disposition: "retry" | "reconcile" | "terminal";
+	readonly wakeAt?: WakeDeadlineMs;
+} {
+	switch (failure.code) {
+		case "ambiguous":
+			return {
+				disposition: "reconcile",
+				wakeAt: wakeDeadlineAt(nowMs + (failure.retryAfterMs ?? defaultRetryDelayMs)),
+			};
+		case "throttled":
+		case "unavailable":
+		case "transport_error":
+			return {
+				disposition: "retry",
+				wakeAt: wakeDeadlineAt(nowMs + (failure.retryAfterMs ?? defaultRetryDelayMs)),
+			};
+		case "rejected":
+		case "invalid_signature":
+		case "invalid_packet":
+		case "unsupported":
+		case "generation_stale":
+			return { disposition: "terminal" };
+	}
+}
+
+export function executeCarrierEffect(
+	adapter: ChannelAdapterService,
+	prepared: CarrierPreparedEffect,
+	defaultRetryDelayMs = 1_000,
+): Effect.Effect<CarrierSettledEffect> {
+	return adapter.perform(prepared.operation).pipe(
+		Effect.map(
+			(result): CarrierSettledEffect => ({
+				phase: "confirmed",
+				operation: prepared.operation,
+				idempotencyKey: prepared.idempotencyKey,
+				result,
+			}),
+		),
+		Effect.catch((failure) =>
+			Effect.map(Clock.currentTimeMillis, (nowMs): CarrierSettledEffect => {
+				const classified = classifyCarrierFailure(failure, nowMs, defaultRetryDelayMs);
+				return {
+					phase: "failed",
+					operation: prepared.operation,
+					idempotencyKey: prepared.idempotencyKey,
+					failure,
+					disposition: classified.disposition,
+					...(classified.wakeAt !== undefined ? { wakeAt: classified.wakeAt } : {}),
+				};
+			}),
+		),
+	);
 }

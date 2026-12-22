@@ -45,12 +45,6 @@
 		{
 			"path": "docs/design-review/weekly-churn-root-cause-analysis.md",
 			"kind": "path",
-			"ref": "specs/tla/channels/ChannelDelivery.tla",
-			"reason": "Planned roadmap TLA+ spec to be added in Tier 1 Slice 1."
-		},
-		{
-			"path": "docs/design-review/weekly-churn-root-cause-analysis.md",
-			"kind": "path",
 			"ref": "specs/tla/governor/PlanGovernor.tla",
 			"reason": "Planned roadmap TLA+ spec to be added in Tier 1 Slice 3."
 		},

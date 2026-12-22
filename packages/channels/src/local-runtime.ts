@@ -33,6 +33,7 @@ import {
 	type OpenedChannelOffer,
 	type RenderedOwnerEnvelope,
 } from "./delivery.ts";
+import { isRetryableReceiveFailure, makeChannelDrainService } from "./drain.ts";
 import { type ChannelGatewayService, makeChannelGateway } from "./gateway.ts";
 import { type ImsgClient, imsgPacketBody, imsgTransport, startImsgClient } from "./imsg.ts";
 import { type ListenerIdentity, makeChannelListener } from "./listener.ts";
@@ -47,38 +48,12 @@ import type {
 import { OUTBOX_ABANDONMENT_MS } from "./outbox.ts";
 import { ChannelError, type ChannelPlatform, channelProfile } from "./profiles.ts";
 import type { ChannelTarget, NoticeRecord } from "./storage.ts";
-import { makeStreamRepair } from "./stream-repair.ts";
 import type { StreamAcceptResult } from "./streams.ts";
 
 const utf8Encoder = new TextEncoder();
 const utf8Decoder = new TextDecoder();
 const OUTBOX_LANE_CONCURRENCY = 4;
 const UNDECIDED = { answers: [], transport: "utility_responses", chunks: 0 } as const;
-const RETRYABLE_CHANNEL_ERRORS = new Set<string>([
-	"storage_failed",
-	"crypto_failed",
-	"destination_unavailable",
-	"rate_limited",
-	"cas_conflict",
-	"carrier_ambiguous",
-	"carrier_transport",
-]);
-const RETRYABLE_CARRIER_FAILURES = new Set<string>([
-	"unavailable",
-	"throttled",
-	"ambiguous",
-	"transport_error",
-]);
-
-function isRetryableReceiveFailure(failure: ChannelError | CarrierFailure): boolean {
-	if (failure._tag === "ChannelError") {
-		return RETRYABLE_CHANNEL_ERRORS.has(failure.code);
-	}
-	return (
-		RETRYABLE_CARRIER_FAILURES.has(failure.code) ||
-		(failure.statusCode !== undefined && (failure.statusCode >= 500 || failure.statusCode === 429))
-	);
-}
 
 interface LocalChannelHomePorts {
 	readonly epochFor: (target: ChannelTarget) => Effect.Effect<number, ChannelError>;
@@ -851,23 +826,29 @@ export function startLocalChannelRuntime(
 			}
 		});
 
-		const repairStreams = makeStreamRepair({ storage, streams: gateway.streams, adapterFor });
-
+		const repairStreams = makeChannelDrainService({
+			storage,
+			outbox: gateway.outbox,
+			streams: gateway.streams,
+			adapterFor,
+		}).drain({ leaseOwner: `local:${config.hostId}`, includeOutbox: false });
 		const step = (name: string, effect: Effect.Effect<void, ChannelError | CarrierFailure>) =>
 			effect.pipe(
 				Effect.catch((error) =>
 					Effect.logWarning(`Channel ${name} sweep failed: ${error.message}`),
 				),
 			);
-
 		const sweep: LocalChannelRuntime["sweep"] = () =>
-			Effect.gen(function* () {
-				yield* step("offer", offerBursts);
-				yield* step("reply", sendIntakeReplies);
-				yield* step("outbox", retryOutbox);
-				yield* step("stream", Effect.asVoid(repairStreams));
-				yield* step("notice", drainNotices);
-			});
+			Effect.all(
+				[
+					step("offer", offerBursts),
+					step("reply", sendIntakeReplies),
+					step("outbox", retryOutbox),
+					step("stream", Effect.asVoid(repairStreams)),
+					step("notice", drainNotices),
+				],
+				{ concurrency: 1, discard: true },
+			);
 
 		yield* Effect.forkIn(
 			Effect.forever(

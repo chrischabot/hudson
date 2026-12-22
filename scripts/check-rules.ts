@@ -31,7 +31,7 @@ const ALLOWED_WORKSPACE_IMPORTS: Record<string, ReadonlySet<string>> = {
 	"ui-tui": s("protocol shared client platform ui-logic"),
 };
 const CLOCKED_PACKAGES = s(
-	"events store policy agent host hub platform ui-logic ui elements ui-tui",
+	"events store policy channels agent host hub platform ui-logic ui elements ui-tui",
 );
 const AMBIENT_TIME = /\b(?:Date\.now|setTimeout|setInterval)\s*\(/gu;
 const APP_PACKAGE_NAMES = s(

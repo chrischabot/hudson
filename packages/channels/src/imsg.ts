@@ -1,7 +1,11 @@
 import * as Cause from "effect/Cause";
+import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
-import type * as Scope from "effect/Scope";
+import * as Scope from "effect/Scope";
 import { CARRIER_REQUEST_TIMEOUT_MS, type LocalMacMessagesTransport } from "./adapters.ts";
 import { CarrierFailure } from "./algebra.ts";
 
@@ -69,18 +73,20 @@ export function startImsgClient(
 	rpcTimeoutMs?: number,
 ): Effect.Effect<ImsgClient, CarrierFailure, Scope.Scope> {
 	return Effect.gen(function* () {
+		const scope = yield* Scope.Scope;
 		const messages = yield* Queue.unbounded<Record<string, unknown>, CarrierFailure>();
-		const pending = new Map<number, (outcome: { ok: boolean; value: unknown }) => void>();
+		const pending = new Map<number, Deferred.Deferred<{ ok: boolean; value: unknown }>>();
 		let nextId = 1;
 		let closed = false;
 		let stdoutDone = false;
-		let exitDrainTimer: ReturnType<typeof setTimeout> | undefined;
+		let exitDrainFiber: Fiber.Fiber<void> | undefined;
 		let procRef: Bun.Subprocess<"pipe", "pipe", "ignore"> | undefined;
 
-		const clearExitDrainTimer = () => {
-			if (exitDrainTimer !== undefined) {
-				clearTimeout(exitDrainTimer);
-				exitDrainTimer = undefined;
+		const cancelExitDrain = () => {
+			if (exitDrainFiber !== undefined) {
+				const f = exitDrainFiber;
+				exitDrainFiber = undefined;
+				void Effect.runFork(Fiber.interrupt(f));
 			}
 		};
 
@@ -88,7 +94,8 @@ export function startImsgClient(
 			closed = true;
 			const waiters = [...pending.values()];
 			pending.clear();
-			for (const settle of waiters) settle({ ok: false, value: reason });
+			for (const deferred of waiters)
+				Effect.runSync(Deferred.succeed(deferred, { ok: false, value: reason }));
 		};
 
 		const teardown = (reason: string) => {
@@ -116,21 +123,34 @@ export function startImsgClient(
 			() =>
 				Effect.sync(() => {
 					stdoutDone = true;
-					clearExitDrainTimer();
+					cancelExitDrain();
 					teardown("imsg stopped");
 					Queue.shutdownUnsafe(messages);
 				}),
 		);
 
-		void child.exited.then(() => {
-			rejectPending("imsg exited");
-			if (!stdoutDone && exitDrainTimer === undefined) {
-				exitDrainTimer = setTimeout(() => {
-					exitDrainTimer = undefined;
-					teardown("imsg exited");
-				}, 50);
-			}
-		});
+		yield* Effect.forkIn(
+			Effect.promise(() => child.exited).pipe(
+				Effect.flatMap(() => {
+					rejectPending("imsg exited");
+					if (stdoutDone) return Effect.void;
+					return Effect.sleep(Duration.millis(50)).pipe(
+						Effect.andThen(
+							Effect.sync(() => {
+								if (!stdoutDone) teardown("imsg exited");
+							}),
+						),
+					);
+				}),
+			),
+			scope,
+		).pipe(
+			Effect.tap((fiber) =>
+				Effect.sync(() => {
+					exitDrainFiber = fiber;
+				}),
+			),
+		);
 
 		void (async () => {
 			const streamDecoder = new TextDecoder("utf-8", { fatal: false });
@@ -159,13 +179,18 @@ export function startImsgClient(
 							continue;
 						}
 						if (typeof frame.id === "number" && pending.has(frame.id)) {
-							const settle = pending.get(frame.id);
+							const deferred = pending.get(frame.id);
 							pending.delete(frame.id);
-							settle?.(
-								frame.error === undefined
-									? { ok: true, value: frame.result }
-									: { ok: false, value: frame.error },
-							);
+							if (deferred) {
+								Effect.runSync(
+									Deferred.succeed(
+										deferred,
+										frame.error === undefined
+											? { ok: true, value: frame.result }
+											: { ok: false, value: frame.error },
+									),
+								);
+							}
 						} else if (frame.method === "message") {
 							const message = (frame.params as { message?: unknown } | undefined)?.message;
 							if (message && typeof message === "object")
@@ -176,7 +201,7 @@ export function startImsgClient(
 			} catch {
 			} finally {
 				stdoutDone = true;
-				clearExitDrainTimer();
+				cancelExitDrain();
 				teardown("imsg exited");
 				try {
 					reader.releaseLock();
@@ -185,7 +210,7 @@ export function startImsgClient(
 		})();
 
 		const call: ImsgClient["call"] = (method, params) =>
-			Effect.suspend(() => {
+			Effect.gen(function* () {
 				const sends = method === "send";
 				// external(https://github.com/steipete/imsg/blob/main/docs/rpc.md): a send answers only after imsg has looked for the sent row, for up to eight seconds, and one whose reply is lost may still have been delivered
 				const lost = sends ? ambiguous : unavailable;
@@ -195,61 +220,35 @@ export function startImsgClient(
 						(sends || method === "messages.search" ? CARRIER_REQUEST_TIMEOUT_MS : RPC_TIMEOUT_MS),
 				);
 				if (closed || child.exitCode !== null || child.killed) {
-					return Effect.fail(unavailable("imsg client is closed"));
+					return yield* Effect.fail(unavailable("imsg client is closed"));
 				}
-				return Effect.tryPromise({
-					try: (signal) =>
-						new Promise<unknown>((resolve, reject) => {
-							if (closed || child.exitCode !== null || child.killed) {
-								reject(unavailable("imsg client is closed"));
-								return;
-							}
-							const id = nextId++;
-							let settled = false;
-							let timer: ReturnType<typeof setTimeout> | undefined;
-							const finish = (fn: () => void) => {
-								if (settled) return;
-								settled = true;
-								if (timer !== undefined) {
-									clearTimeout(timer);
-									timer = undefined;
-								}
-								pending.delete(id);
-								signal.removeEventListener("abort", onAbort);
-								fn();
-							};
-							const onAbort = () => {
-								finish(() => reject(lost(`imsg ${method} aborted`)));
-							};
-							timer = setTimeout(() => {
-								finish(() => {
-									teardown("imsg rpc timeout");
-									reject(lost(`imsg ${method} timed out`));
-								});
-							}, timeoutMs);
-							signal.addEventListener("abort", onAbort, { once: true });
-							pending.set(id, (outcome) => {
-								finish(() =>
-									outcome.ok ? resolve(outcome.value) : reject(refusal(method, outcome.value)),
-								);
-							});
-							const broken = (error: unknown) =>
-								finish(() => {
-									teardown("imsg stdin write failed");
-									reject(unavailable(`imsg ${method} failed: ${describe(error)}`));
-								});
-							try {
-								child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
-								void Promise.resolve(child.stdin.flush()).catch(broken);
-							} catch (error) {
-								broken(error);
-							}
-						}),
-					catch: (error) =>
-						error instanceof CarrierFailure
-							? error
-							: ambiguous(`imsg ${method} failed: ${describe(error)}`),
+				const id = nextId++;
+				const deferred = yield* Deferred.make<{ ok: boolean; value: unknown }>();
+				pending.set(id, deferred);
+				const sendWrite = Effect.tryPromise({
+					try: async () => {
+						child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+						await Promise.resolve(child.stdin.flush());
+					},
+					catch: (error) => {
+						pending.delete(id);
+						teardown("imsg stdin write failed");
+						return unavailable(`imsg ${method} failed: ${describe(error)}`);
+					},
 				});
+				yield* sendWrite;
+				const awaited = yield* Deferred.await(deferred).pipe(
+					Effect.timeoutOption(Duration.millis(timeoutMs)),
+					Effect.ensuring(Effect.sync(() => pending.delete(id))),
+				);
+				if (Option.isNone(awaited)) {
+					teardown("imsg rpc timeout");
+					return yield* Effect.fail(lost(`imsg ${method} timed out`));
+				}
+				if (!awaited.value.ok) {
+					return yield* Effect.fail(refusal(method, awaited.value.value));
+				}
+				return awaited.value.value;
 			});
 		return { call, messages };
 	});

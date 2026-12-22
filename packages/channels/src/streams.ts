@@ -112,22 +112,29 @@ function deserializeStreamBody(json: string): SealedStreamBody {
 	};
 }
 
+const STREAM_LEASE_MS = 60_000;
+
 export function makeChannelStreams(
 	storage: ChannelStorageService,
 	ports: ChannelStreamsPorts,
 ): ChannelStreamsService {
 	const turns = new Map<string, { readonly lock: Semaphore.Semaphore; users: number }>();
-	const heldUntil = new Map<string, number>();
-	const held = (outboundId: string, now: number) => {
-		if ((heldUntil.get(outboundId) ?? 0) > now) return true;
-		heldUntil.delete(outboundId);
-		return false;
-	};
+	let leaseNonce = 0;
 	const honourAskedWait = <A, E>(outboundId: string, effect: Effect.Effect<A, E>) =>
 		Effect.tapError(effect, (error) =>
 			error instanceof CarrierFailure && error.retryAfterMs !== undefined
-				? Effect.map(Clock.currentTimeMillis, (now) =>
-						heldUntil.set(outboundId, now + (error.retryAfterMs ?? 0)),
+				? Effect.flatMap(Clock.currentTimeMillis, (now) =>
+						storage
+							.transact((state) =>
+								Effect.sync(() => {
+									const cur = state.streams.get(outboundId);
+									if (!cur) return;
+									const target = now + (error.retryAfterMs ?? 0);
+									const nextAttemptAt = Math.max(cur.nextAttemptAt ?? 0, target);
+									state.streams.set(outboundId, { ...cur, nextAttemptAt });
+								}),
+							)
+							.pipe(Effect.ignore),
 					)
 				: Effect.void,
 		);
@@ -670,67 +677,112 @@ export function makeChannelStreams(
 				closed: row.closed,
 				platformMessageIds: sentIds,
 			});
-			if (row.receivedRevision <= appliedRevision || held(row.outboundId, now)) return outcome();
-			if (row.bodySealed) {
-				const body = yield* openBody(row.outboundId, row.bodySealed);
-				if (sentIds.length === 0) {
-					const placeholder = body.plan ? channelPlanMarkdown(body.plan) : PLACEHOLDER;
-					const found = findPlaceholder(row, params.adapter, placeholder);
-					const open = openOnCarrier(params.adapter, {
-						bindingId: row.bindingId,
-						conversation: row.conversationId,
-						cause: `${row.outboundId}:open`,
-						placeholder,
-					});
-					// invariant(AD-32): a repair opens with the placeholder it can look up again, never with the answer, so a second lost reply cannot leave two answers
-					sentIds = yield* openInTurn(
-						row,
-						row.bindingId,
-						now,
-						Effect.flatMap(found, (ids) => (ids.length > 0 ? Effect.succeed(ids) : open)),
-					);
-				}
-				const primaryId = sentIds[0];
-				if (primaryId && row.receivedRevision > 0) {
-					yield* params.adapter
-						.perform({
-							kind: row.closed ? "close" : "delta",
-							bindingId: row.bindingId,
-							generation: params.adapter.generation,
-							conversation: row.conversationId,
-							cause: `${row.outboundId}:${row.closed ? "close" : `delta:${row.receivedRevision}`}`,
-							id: primaryId,
-							body: {
-								text: body.text,
-								...(body.plan ? { plan: body.plan } : {}),
-								...(body.step ? { step: body.step } : {}),
-							},
-						})
-						.pipe(
-							Effect.catchIf(
-								(error) => error.code === "rejected",
-								() => (row.closed ? postAgain(row, body.text) : Effect.void),
-							),
-						);
-				}
-				if (primaryId) appliedRevision = row.receivedRevision;
-			}
-
-			yield* storage.transact((state) =>
+			if (
+				row.receivedRevision <= appliedRevision ||
+				(row.nextAttemptAt ?? 0) > now ||
+				(row.leaseOwner != null && (row.leaseExpiresAt ?? 0) > now)
+			)
+				return outcome();
+			const leaseOwner = `stream:${++leaseNonce}:${now}`;
+			const acquired = yield* storage.transact((state) =>
 				Effect.sync(() => {
 					const cur = state.streams.get(row.outboundId);
-					if (cur) {
-						state.streams.set(row.outboundId, {
-							...cur,
-							sentIds,
-							appliedRevision,
-							updatedAt: now,
-						});
-					}
+					if (
+						!cur ||
+						cur.receivedRevision <= cur.appliedRevision ||
+						(cur.nextAttemptAt ?? 0) > now ||
+						(cur.leaseOwner != null && (cur.leaseExpiresAt ?? 0) > now)
+					)
+						return false;
+					state.streams.set(row.outboundId, {
+						...cur,
+						leaseOwner,
+						leaseExpiresAt: now + STREAM_LEASE_MS,
+					});
+					return true;
 				}),
 			);
+			if (!acquired) return outcome();
+			const releaseLease = storage
+				.transact((state) =>
+					Effect.sync(() => {
+						const cur = state.streams.get(row.outboundId);
+						if (!cur || cur.leaseOwner !== leaseOwner) return;
+						state.streams.set(row.outboundId, {
+							...cur,
+							leaseOwner: null,
+							leaseExpiresAt: null,
+						});
+					}),
+				)
+				.pipe(Effect.ignore);
+			return yield* Effect.gen(function* () {
+				if (row.bodySealed) {
+					const body = yield* openBody(row.outboundId, row.bodySealed);
+					if (sentIds.length === 0) {
+						const placeholder = body.plan ? channelPlanMarkdown(body.plan) : PLACEHOLDER;
+						const found = findPlaceholder(row, params.adapter, placeholder);
+						const open = openOnCarrier(params.adapter, {
+							bindingId: row.bindingId,
+							conversation: row.conversationId,
+							cause: `${row.outboundId}:open`,
+							placeholder,
+						});
+						// invariant(AD-32): a repair opens with the placeholder it can look up again, never with the answer, so a second lost reply cannot leave two answers
+						sentIds = yield* openInTurn(
+							row,
+							row.bindingId,
+							now,
+							Effect.flatMap(found, (ids) => (ids.length > 0 ? Effect.succeed(ids) : open)),
+						);
+					}
+					const primaryId = sentIds[0];
+					if (primaryId && row.receivedRevision > 0) {
+						yield* params.adapter
+							.perform({
+								kind: row.closed ? "close" : "delta",
+								bindingId: row.bindingId,
+								generation: params.adapter.generation,
+								conversation: row.conversationId,
+								cause: `${row.outboundId}:${row.closed ? "close" : `delta:${row.receivedRevision}`}`,
+								id: primaryId,
+								body: {
+									text: body.text,
+									...(body.plan ? { plan: body.plan } : {}),
+									...(body.step ? { step: body.step } : {}),
+								},
+							})
+							.pipe(
+								Effect.catchIf(
+									(error) => error.code === "rejected",
+									() => (row.closed ? postAgain(row, body.text) : Effect.void),
+								),
+							);
+					}
+					if (primaryId) appliedRevision = row.receivedRevision;
+				}
 
-			return outcome();
+				yield* storage.transact((state) =>
+					Effect.sync(() => {
+						const cur = state.streams.get(row.outboundId);
+						if (cur) {
+							const done = appliedRevision >= cur.receivedRevision;
+							state.streams.set(row.outboundId, {
+								...cur,
+								sentIds,
+								appliedRevision,
+								updatedAt: now,
+								...(cur.leaseOwner === leaseOwner
+									? { leaseOwner: null, leaseExpiresAt: null }
+									: {}),
+								...(done ? { retryAttempt: 0, nextAttemptAt: null } : {}),
+							});
+						}
+					}),
+				);
+
+				return outcome();
+			}).pipe(Effect.ensuring(releaseLease));
 		});
 
 	return {
@@ -739,7 +791,7 @@ export function makeChannelStreams(
 			return inTurn(outboundId, honourAskedWait(outboundId, acceptFrame(params)));
 		},
 		getStream,
-		busy: (outboundId, now) => turns.has(outboundId) || held(outboundId, now),
+		busy: (outboundId, _now) => turns.has(outboundId),
 		reconcileInterrupted: (params) =>
 			inTurn(params.outboundId, honourAskedWait(params.outboundId, reconcile(params))),
 	};

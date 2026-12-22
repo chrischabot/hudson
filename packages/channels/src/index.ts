@@ -6,6 +6,7 @@ export * from "./card-answer.ts";
 export * from "./cards.ts";
 export * from "./contacts.ts";
 export * from "./delivery.ts";
+export * from "./drain.ts";
 export * from "./fallback.ts";
 export * from "./gateway.ts";
 export * from "./listener.ts";

@@ -1,7 +1,12 @@
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
-import type { BindingRecord, CarrierOperation, CarrierResult } from "./algebra.ts";
+import type {
+	BindingRecord,
+	CarrierOperation,
+	CarrierResult,
+	StreamLeaseColumns,
+} from "./algebra.ts";
 import { OverlayMap } from "./overlay-map.ts";
 import type { ChannelError } from "./profiles.ts";
 
@@ -10,32 +15,7 @@ export const CHANNEL_INTAKE_RECEIPTS_CAP = 50_000;
 export const CHANNEL_AMBIENT_OUTBOX_CAP = 50_000;
 export const CHANNEL_AUTO_PRUNE_INTERVAL_MS = 60 * 60 * 1_000;
 
-const SECRET_CREDENTIAL_KEYS: ReadonlySet<string> = new Set([
-	"botToken",
-	"signingSecret",
-	"privateKey",
-	"webhookSecret",
-	"accessToken",
-	"installationToken",
-	"appToken",
-	"apiKey",
-	"secret",
-	"appSecret",
-	"verifyToken",
-	"socketForwardingSecret",
-]);
-
-export function stripSecretCredentials(
-	credentials: Readonly<Record<string, string>>,
-): Record<string, string> {
-	const sanitized: Record<string, string> = {};
-	for (const [key, value] of Object.entries(credentials)) {
-		if (!SECRET_CREDENTIAL_KEYS.has(key)) {
-			sanitized[key] = value;
-		}
-	}
-	return sanitized;
-}
+export { stripSecretCredentials } from "./local-streams.ts";
 
 export type PrincipalKind = "owner" | "known_contact";
 
@@ -331,7 +311,7 @@ export interface ListenerSendReceiptRecord {
 	readonly updatedAt: number;
 }
 
-export interface StreamRecord {
+export interface StreamRecord extends StreamLeaseColumns {
 	readonly outboundId: string;
 	readonly bindingId: string;
 	readonly conversationId: string;

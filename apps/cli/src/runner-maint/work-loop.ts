@@ -1,3 +1,4 @@
+import { earliestWakeDeadline, wakeDeadlineAt } from "@hudson/channels/algebra";
 import { canonicalJson, sha256Hex } from "@hudson/protocol/canonical";
 import type { ThreadId } from "@hudson/protocol/ids";
 import type { RpDeliverItem } from "@hudson/protocol/rp";
@@ -202,9 +203,10 @@ export function runWorkEventLoop(input: {
 					Effect.catch((error) =>
 						Effect.gen(function* () {
 							unsentTries += 1;
-							const again =
-								(yield* Clock.currentTimeMillis) + Math.min(60_000, 1_000 * 2 ** unsentTries);
-							deadline = Math.min(deadline ?? again, again);
+							const again = wakeDeadlineAt(
+								(yield* Clock.currentTimeMillis) + Math.min(60_000, 1_000 * 2 ** unsentTries),
+							);
+							deadline = earliestWakeDeadline(deadline, again);
 							yield* Effect.logWarning(`Channel reply not sent yet: ${String(error)}`);
 							if (input.state.session) {
 								yield* input.state.session
