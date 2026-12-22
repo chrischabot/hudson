@@ -11,6 +11,7 @@ const TLA_ROOT = "specs/tla";
 const TLA_RUNNER = "scripts/tlc.ts";
 const TLA_MODELLED_SOURCES: Readonly<Record<string, readonly string[]>> = {
 	MissionMove: [
+		"packages/host/src/custody-authority.ts",
 		"packages/host/src/mission-move.ts",
 		"packages/host/src/placement-arbiter.ts",
 		"packages/host/src/home-maintenance.ts",
@@ -29,6 +30,19 @@ const TLA_MODELLED_SOURCES: Readonly<Record<string, readonly string[]>> = {
 		"packages/host/src/daemon/transports.ts",
 		"packages/host/src/daemon/primitives.ts",
 		"packages/protocol/src/release.ts",
+	],
+	ChannelDelivery: [
+		"packages/channels/src/drain.ts",
+		"packages/channels/src/algebra.ts",
+		"packages/channels/src/streams.ts",
+		"packages/channels/src/outbox.ts",
+		"apps/control/src/durable-objects.ts",
+	],
+	PlanGovernor: [
+		"packages/inference/src/governor.ts",
+		"packages/inference/src/governor-probe.ts",
+		"packages/inference/src/governor-cooldown.ts",
+		"packages/host/src/rp/inference.ts",
 	],
 };
 const CONTRACT_INPUTS = [

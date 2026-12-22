@@ -51,7 +51,14 @@ test("GAP-001: scripts/check.ts rejects Rule 4 comments, unlisted packages, ../v
 	try {
 		mkdirSync(join(tempRoot, "scripts"), { recursive: true });
 		mkdirSync(join(tempRoot, "packages/protocol/src"), { recursive: true });
-		for (const script of ["check.ts", "check-rules.ts", "typecheck.ts"])
+		for (const script of [
+			"check.ts",
+			"check-rules.ts",
+			"check-custody-guard.ts",
+			"check-model-selector-guard.ts",
+			"check-test-guards.ts",
+			"typecheck.ts",
+		])
 			writeFileSync(
 				join(tempRoot, "scripts", script),
 				readFileSync(join(REPO_ROOT, "scripts", script), "utf8"),
@@ -63,6 +70,7 @@ test("GAP-001: scripts/check.ts rejects Rule 4 comments, unlisted packages, ../v
 			"test-waits",
 			"secrets",
 			"doc-refs",
+			"tlc",
 		])
 			writeFileSync(join(tempRoot, "scripts", `${own}.ts`), "export {};\n");
 		writeFileSync(
@@ -284,6 +292,10 @@ test("GAP-P3-12: package/app tests use public entrypoints only, e2e avoids proto
 		"e2e/mission-control/damaged.test.ts",
 		"e2e/mission-control/engine.ts",
 		"e2e/mission-control/pace.test.ts",
+		"e2e/broker/slice7-boundaries.test.ts",
+		"e2e/host/custody-authority.test.ts",
+		"e2e/host/sqlite-query-plan-scale.test.ts",
+		"e2e/journeys/hardening-daemon-journey.test.ts",
 	]);
 	const sqlViolations: string[] = [];
 
@@ -599,27 +611,27 @@ test("GAP-RATCHET-02: scripts/module-size.ts rejects a baselined module that gro
 		const big = join(tempRoot, "packages/protocol/src/big.ts");
 		const small = join(tempRoot, "packages/protocol/src/small.ts");
 		const baseline = join(tempRoot, "scripts/module-size-baseline.json");
-		writeFileSync(big, lines(cap + 5));
+		writeFileSync(big, lines(cap + 60));
 		writeFileSync(small, lines(10));
 		writeFileSync(
 			baseline,
-			`${JSON.stringify({ cap, files: { "packages/protocol/src/big.ts": cap + 5 } }, null, "\t")}\n`,
+			`${JSON.stringify({ cap, files: { "packages/protocol/src/big.ts": cap + 60 } }, null, "\t")}\n`,
 		);
 
 		const pass = runRatchet(tempRoot, "module-size.ts", ["--check"]);
 		expect(pass.exitCode, `${pass.stdout}\n${pass.stderr}`).toBe(0);
 
-		writeFileSync(big, lines(cap + 6));
+		writeFileSync(big, lines(cap + 61));
 		const grown = runRatchet(tempRoot, "module-size.ts", ["--check"]);
 		expect(grown.exitCode).not.toBe(0);
 		expect(grown.stderr).toContain(
-			`packages/protocol/src/big.ts grew from ${cap + 5} to ${cap + 6} lines`,
+			`packages/protocol/src/big.ts grew from ${cap + 60} to ${cap + 61} lines`,
 		);
 		expect(grown.stderr).toContain("Move the new code into a sibling module");
 		const grow = runRatchet(tempRoot, "module-size.ts", ["--update-baseline"]);
 		expect(grow.exitCode).not.toBe(0);
 		expect(grow.stderr).toContain("refusing to grow scripts/module-size-baseline.json");
-		writeFileSync(big, lines(cap + 5));
+		writeFileSync(big, lines(cap + 60));
 
 		writeFileSync(small, lines(cap + 1));
 		const fresh = runRatchet(tempRoot, "module-size.ts", ["--check"]);
@@ -629,16 +641,19 @@ test("GAP-RATCHET-02: scripts/module-size.ts rejects a baselined module that gro
 		);
 		writeFileSync(small, lines(10));
 
-		writeFileSync(big, lines(cap + 2));
+		writeFileSync(big, lines(cap + 55));
+		expect(runRatchet(tempRoot, "module-size.ts", ["--check"]).exitCode).toBe(0);
+
+		writeFileSync(big, lines(cap + 5));
 		const stale = runRatchet(tempRoot, "module-size.ts", ["--check"]);
 		expect(stale.exitCode).not.toBe(0);
-		expect(stale.stderr).toContain(`shrank from ${cap + 5} to ${cap + 2} lines`);
+		expect(stale.stderr).toContain(`shrank from ${cap + 60} to ${cap + 5} lines`);
 		expect(stale.stderr).toContain("bun run module-size --update-baseline");
 		const shrink = runRatchet(tempRoot, "module-size.ts", ["--update-baseline"]);
 		expect(shrink.exitCode, shrink.stderr).toBe(0);
 		expect(JSON.parse(readFileSync(baseline, "utf8"))).toEqual({
 			cap,
-			files: { "packages/protocol/src/big.ts": cap + 2 },
+			files: { "packages/protocol/src/big.ts": cap + 5 },
 		});
 		expect(runRatchet(tempRoot, "module-size.ts", ["--check"]).exitCode).toBe(0);
 	} finally {
