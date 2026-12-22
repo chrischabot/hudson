@@ -162,16 +162,32 @@ export async function captureVisualDiffSuite(options: {
 				if (msg.type() === "error") errors.push(`console.error:${msg.text()}`);
 			});
 			try {
-				await page.clock.install({ time: 1_760_000_000_000 });
+				await page.clock.setFixedTime(1_760_000_000_000);
 				const url = `${options.origin}/lab/${encodeURIComponent(scene.id)}?hud=0`;
 				const res = await page.goto(url, { waitUntil: "load" });
 				if (res === null || res.status() !== 200) {
 					errors.push(`http:${res?.status() ?? "null"}`);
 				}
 				await page.locator('#lab-root[data-hydrated="true"]').waitFor({ timeout: 20_000 });
-				await page.evaluate(() => document.fonts.ready);
-				await page.clock.pauseAt(1_760_000_000_500);
-				await page.clock.runFor(64);
+				await page.evaluate(async () => {
+					await document.fonts.ready;
+					const nextFrame = () => new Promise<void>((r) => requestAnimationFrame(() => r()));
+					const root = document.getElementById("lab-root");
+					let prev = "";
+					let stable = 0;
+					for (let i = 0; i < 20 && stable < 3; i += 1) {
+						await nextFrame();
+						const g = globalThis as {
+							readonly __hudsonLab?: { readonly unanswered?: readonly unknown[] };
+						};
+						const busy = (g.__hudsonLab?.unanswered?.length ?? 0) > 0;
+						const html = root?.innerHTML ?? "";
+						if (!busy && html === prev && html.length > 0) stable += 1;
+						else stable = 0;
+						prev = html;
+					}
+				});
+				await page.clock.pauseAt(1_760_000_000_000);
 				const unansweredRpcCount = await page.evaluate(() => {
 					const g = globalThis as {
 						readonly __hudsonLab?: { readonly unanswered?: readonly unknown[] };
