@@ -10,7 +10,10 @@ export const JOURNEYS: readonly JourneySpec[] = [
 	{
 		id: "UJ-01",
 		title: "First install and sign-in",
-		files: ["e2e/journeys/UJ-01-first-install-signin.test.ts"],
+		files: [
+			"e2e/journeys/UJ-01-first-install-signin.test.ts",
+			"e2e/mission-control/onboarding-debug-thread.test.ts",
+		],
 	},
 	{
 		id: "UJ-02",
@@ -65,8 +68,12 @@ export const JOURNEYS: readonly JourneySpec[] = [
 		files: [
 			"e2e/mobile/directory.test.ts",
 			"e2e/mobile/web-push.test.ts",
+			"e2e/mobile/mobile-dock-focus-pr.test.ts",
+			"e2e/mobile/offline-sync-chaos.test.ts",
 			"e2e/edge/relay.test.ts",
 			"e2e/edge/rtc-and-lan.test.ts",
+			"e2e/edge/bwrap-nat-roaming.test.ts",
+			"e2e/edge/hub-push-carriers.test.ts",
 		],
 	},
 	{
@@ -82,12 +89,26 @@ export const JOURNEYS: readonly JourneySpec[] = [
 	{
 		id: "UJ-09",
 		title: "Move a thread between hosts",
-		files: ["e2e/moves/thread-move.test.ts", "e2e/moves/r2-parts.test.ts"],
+		files: [
+			"e2e/moves/thread-move.test.ts",
+			"e2e/moves/r2-parts.test.ts",
+			"e2e/host/custody-authority.test.ts",
+			"e2e/journeys/hardening-daemon-journey.test.ts",
+		],
 	},
 	{
 		id: "UJ-10",
 		title: "A project with a Manager and staff",
-		files: ["e2e/journeys/UJ-10-11-project-and-staff.test.ts"],
+		files: [
+			"e2e/journeys/UJ-10-11-project-and-staff.test.ts",
+			"e2e/executive/team-sharing-p2p.test.ts",
+			"e2e/executive/two-half-dreaming.test.ts",
+			"e2e/mission-control/attention-firewall.test.ts",
+			"e2e/mission-control/creative-daily-analytics.test.ts",
+			"e2e/mission-control/inbox-keyboard-triage.test.ts",
+			"e2e/mission-control/split-pane-continuity.test.ts",
+			"e2e/mission-control/team-spin.test.ts",
+		],
 	},
 	{
 		id: "UJ-11",
@@ -105,6 +126,8 @@ export const JOURNEYS: readonly JourneySpec[] = [
 			"e2e/channels/questions.test.ts",
 			"e2e/channels/listeners.test.ts",
 			"e2e/channels/slack-socket.test.ts",
+			"e2e/channels/carrier-laws.test.ts",
+			"e2e/journeys/channels-governor-recovery-journey.test.ts",
 		],
 	},
 	{
@@ -139,7 +162,16 @@ export const JOURNEYS: readonly JourneySpec[] = [
 	{
 		id: "UJ-17",
 		title: "Browsing and computer use",
-		files: ["e2e/journeys/UJ-17-browsing-computer-use.test.ts"],
+		files: [
+			"e2e/journeys/UJ-17-browsing-computer-use.test.ts",
+			"e2e/broker/live-view-computer.test.ts",
+			"e2e/broker/pr-poller-batch.test.ts",
+			"e2e/broker/simulator-engine.test.ts",
+			"e2e/broker/slice7-boundaries.test.ts",
+			"e2e/desktop/artifact-protocol-security.test.ts",
+			"e2e/desktop/browser-overlay.test.ts",
+			"e2e/desktop/external-share.test.ts",
+		],
 	},
 	{
 		id: "UJ-18",
@@ -153,6 +185,12 @@ export const JOURNEYS: readonly JourneySpec[] = [
 			"e2e/policy/access-path.test.ts",
 			"e2e/policy/agent-rules.test.ts",
 			"e2e/policy/authority-ends.test.ts",
+			"e2e/policy/fs-git-preview-acl.test.ts",
+			"e2e/policy/gate2-shard2-regressions.test.ts",
+			"e2e/policy/pgid-subslice-reaper.test.ts",
+			"e2e/policy/sandbox-redaction-live.test.ts",
+			"e2e/policy/w2-m3a-hardening.test.ts",
+			"e2e/policy/wave0-adversarial-probes.test.ts",
 			"e2e/channels/held-calls.test.ts",
 			"e2e/executive/p5/thread-actions.test.ts",
 			"e2e/edge/account-halt.test.ts",
@@ -165,9 +203,18 @@ export const JOURNEYS: readonly JourneySpec[] = [
 		files: [
 			"e2e/recovery/thread-recovery.test.ts",
 			"e2e/runner/commands.test.ts",
+			"e2e/runner/kv-compaction-parity.test.ts",
 			"e2e/telemetry/journeys.test.ts",
 			"e2e/runner/policy-daemon-crash.test.ts",
 			"e2e/runner/command-poll-cursor.test.ts",
+			"e2e/host/admission-sqlite-scheduler.test.ts",
+			"e2e/host/memory-fts-erase.test.ts",
+			"e2e/host/sqlite-query-plan-scale.test.ts",
+			"e2e/host/sqlite-wal-concurrency.test.ts",
+			"e2e/inference/control-loop-governor.test.ts",
+			"e2e/inference/dialects-outage.test.ts",
+			"e2e/inference/model-selector-open-world.test.ts",
+			"e2e/inference/provider-wire.test.ts",
 		],
 	},
 	{
@@ -177,6 +224,9 @@ export const JOURNEYS: readonly JourneySpec[] = [
 			"e2e/lifecycle/update-service.test.ts",
 			"e2e/lifecycle/supervised-update.test.ts",
 			"e2e/lifecycle/release-advisories.test.ts",
+			"e2e/lifecycle/healer-sigkill-matrix.test.ts",
+			"e2e/lifecycle/n-minus-one-matrix.test.ts",
+			"e2e/lifecycle/release-healer.test.ts",
 		],
 	},
 	{
@@ -197,7 +247,11 @@ export const JOURNEYS: readonly JourneySpec[] = [
 	{
 		id: "UJ-25",
 		title: "Multi-harness coding threads",
-		files: ["e2e/harness/UJ-25-multi-harness.test.ts"],
+		files: [
+			"e2e/harness/UJ-25-multi-harness.test.ts",
+			"e2e/harness/presentation-pipeline.test.ts",
+			"e2e/harness/scoped-harness.test.ts",
+		],
 	},
 	{
 		id: "UJ-26",
