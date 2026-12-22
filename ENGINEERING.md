@@ -51,7 +51,7 @@ Skills and role prompts are checked offline: frontmatter, template placeholders,
 ## Rules the build enforces
 
 _Static checks across the whole repository_
-`bun run check` type-checks 33 projects with the native TypeScript 7 compiler, including the scripts and benchmarks. It enforces:
+`bun run check` type-checks 34 projects with the native TypeScript 7 compiler, including the scripts and benchmarks. It enforces:
 
 - the comment policy, which allows only `invariant`, `workaround` and `external` annotations;
 - the inward dependency graph from the architecture blueprint;
@@ -59,13 +59,15 @@ _Static checks across the whole repository_
 - the ban on legacy names in packages, types and SQLite tables;
 - lazy loading of LLM SDKs and heavy engines;
 - the ban on mocking Hudson's own modules;
-- the absence of stubs and placeholders.
+- the absence of stubs and placeholders;
+- structural AST guards in `scripts/check-custody-guard.ts`, `scripts/check-model-selector-guard.ts`, and `scripts/check-test-guards.ts` (banning raw custody mutation SQL outside `CustodyAuthority`, closed-world model-family imports/literal slugs, fire-and-forget `void promise.then` in `packages/elements`, raw `expect(querySelector(...))` DOM dumps, and `flushMicrotasks + setTimeout` mixing);
+- TLA+ witness parity (`scripts/tlc.ts --check-parity` against `specs/tla/parity-manifest.json`).
 
 _Lint with zero tolerance_
 Biome runs with warnings treated as errors, and a repository guard test requires zero errors, zero warnings and zero infos.
 
 _A dead-code ratchet_
-`scripts/deadcode.ts` finds unused exports, unreachable files and unused workspace dependencies. Its baseline may only shrink, so dead code is deleted rather than accumulated.
+`scripts/deadcode.ts` finds unused exports, unreachable files and unused workspace dependencies, and `scripts/deadcode-prod.ts` reports production exports reached only by tests. Its baseline (`scripts/deadcode-baseline.json`) is at zero and may only shrink, so dead code is deleted rather than accumulated.
 
 _Repository guard tests_
 `e2e/gaps/repo-guards.test.ts` holds the shape of the repository fixed. It checks:
@@ -89,7 +91,7 @@ _Type escape hatches can only decrease_
 Each file's counts are held in a baseline that may only shrink. A new escape fails the build, and a removed one must be taken out of the baseline, so the type system's coverage only grows. The first burn-down removed 84 of the 115 double assertions.
 
 _Modules stay small enough to read whole_
-`scripts/module-size.ts` caps first-party modules at 800 lines, which is above three quarters of the code base and above every piece produced when the old monoliths were split. Files already over the cap are held at their current size and may only shrink. Small, focused modules are what agents read and change most reliably.
+`scripts/module-size.ts` caps first-party modules at 800 lines, supports per-package `.module-size.json` baselines with 50-line step-down hysteresis, and flags tiny (`<40` LOC) single-caller non-facade splits (`--check-splits`). Files already over the cap are held at their current size and may only shrink. Small, focused modules are what agents read and change most reliably.
 
 _No secrets in the repository_
 `scripts/secrets.ts` scans every tracked and new file for private keys, cloud and provider API keys, package registry tokens, signed JWTs and high-entropy credential assignments. The deliberate fakes used by tests are allowlisted by exact path and fingerprint, each with a reason, so a real secret cannot slip through under a broad exception.
@@ -116,7 +118,7 @@ _No unit tests, by policy_
 Hudson does not test internal helpers or private state. Every test exercises something a user, another host or an operator can observe through a real surface: the CLI, an SSP session, a daemon or runner process, a UI scene, a channel or an event source. As a result, refactoring never breaks tests that only pinned implementation details, and a passing suite means the product works.
 
 _User journeys as the definition of done_
-Twenty-nine numbered journeys (UJ-01 to UJ-29) describe what Hudson must do end to end, in the user's terms. They range from first install and sign-in, through teleporting a thread between hosts and updating Hudson without losing a thread, to a day without prompts. `bun run journeys` runs them by id or by suite, and each `e2e/` folder is a suite. `--check-coverage` fails if a journey names a test file that no longer exists.
+Thirty numbered journeys (UJ-01 to UJ-30) describe what Hudson must do end to end, in the user's terms. They range from first install and sign-in, through teleporting a thread between hosts and updating Hudson without losing a thread, to a day without prompts and native agent/model/channel/custody verification. `bun run journeys` runs them by id or by suite, and each `e2e/` folder is a suite. `--check-coverage` fails if a journey names a test file that no longer exists.
 
 _Tests that pass in any order_
 `bun run full` runs the package and app suites in a random order. A failure prints its seed, so it reproduces exactly with `bun test --randomize --seed <seed>`. Hidden coupling between tests, or a race that a fixed order happens to hide, therefore surfaces instead of lingering.
@@ -136,13 +138,13 @@ Tests never reach a real model and never see an ambient API key; the runtime ass
 ## Proof for the distributed core
 
 _TLA+ models of every critical protocol_
-The thread move (Teleport) through the placement arbiter, SIWC credential custody, SIWC credential leases and the release trial swap are specified in TLA+ under `specs/tla` and model-checked exhaustively with TLC. The checks cover safety properties (never two writers for a thread, no lost delivery, no service after revocation) and liveness properties (every move settles, every turnover completes, every trial resolves). `bun run tlc` checks all 21 models. `bun run ready` runs the ones a change touches, and `bun run full` runs them all.
+The thread move (Teleport) through the placement arbiter (including `DrainingRunnerFinish`), SIWC credential custody, SIWC credential leases, the release trial swap, channel delivery (`ChannelDelivery.tla`), and inference plan governor (`PlanGovernor.tla`) are specified in TLA+ under `specs/tla` and model-checked exhaustively with TLC. The checks cover safety properties (never two writers for a thread, no lost delivery, no duplicate carrier delivery, exclusive probe lease, no service after revocation) and liveness properties (every move settles, every turnover completes, every trial resolves, every queued channel message settles, every held limit recovers). `bun run tlc` checks all 30 models. `bun run ready` runs the ones a change touches, and `bun run full` runs them all.
 
 _A witness model for every fix_
 Every defect the model checker found keeps a `Without<Fix>` configuration that disables the fix and must still produce the violation. That proves each model is strong enough to see the bug it guards against, and it stops a later edit from weakening a spec until the bug becomes invisible.
 
 _Proof tied to the implementation_
-The defects found in credential custody, in credential leases and in the release swap's commit signal have reproductions against the real code and real files in `*-tla-recovery.test.ts` suites, so there the specification and the implementation are held to the same behaviour. The other defects found in the release swap, such as the order of a rollback, are guarded by the model and its witness configurations only.
+Every witness in `specs/tla/parity-manifest.json` is mapped to its enforcing code path and real-code reproduction suite (including `packages/inference/test/custody-tla-recovery.test.ts`, `packages/inference/test/lease-tla-recovery.test.ts`, and all five `Release.tla` reproductions in `packages/host/test/release-tla-recovery.test.ts`), checked on every build by `scripts/tlc.ts --check-parity`. Live SQLite query plans are checked by `packages/store/src/query-plan-guard.ts`, and `.good-engineering/state.json` is refreshed directly from live telemetry via `scripts/good-engineering.ts`.
 
 ## Model-based, differential and exhaustive testing
 

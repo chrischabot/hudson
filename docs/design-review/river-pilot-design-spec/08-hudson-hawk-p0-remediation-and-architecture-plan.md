@@ -1,5 +1,7 @@
 # 08 — Hudson-Hawk P0 Defect Ledger, Improvement Register & Moat Protection Plan
 
+> **Implementation Status (2026-12-22):** Waves 0–3 (P0–P2 remediations, `W3-M1..W3-M6`, `W3-INT`, and final convergence fixes) and the follow-up structural hardening slices have been implemented and verified on `feat/waves-0-3-hardening`. This document is retained as the historical remediation ledger and architectural rationale.
+
 **Document Role:** Actionable Engineering Remediation Ledger & Architectural Execution Plan for Hudson-Hawk (`effect@4.1.7` + Effect UI)  
 **Companion Specifications:** [README](./README.md) · [01 Product Model](./01-product-model-and-multi-team-orchestration.md) · [02 Desktop UI](./02-desktop-ui-and-interaction-spec.md) · [03 Attention & Briefs](./03-attention-triage-briefs-and-visual-review.md) · [04 Onboarding & Mobile](./04-onboarding-away-from-desk-and-mobile-spec.md) · [05 Prompts, KV-Cache & Compaction](./05-prompts-kv-cache-inference-and-compaction-spec.md) · [06 Tools, Sandbox & Simulators](./06-tools-sandboxing-git-prs-and-simulators-spec.md) · [07 Durable Runtime & Verification](./07-durable-runtime-networking-upgrades-and-verification-spec.md)
 

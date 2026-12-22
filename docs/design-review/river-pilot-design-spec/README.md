@@ -1,5 +1,7 @@
 # River Pilot Teardown & Hudson-Hawk Product/Architecture Design Specification
 
+> **Implementation Status (2026-12-22):** Waves 0–3 and the 12 structural hardening slices derived from this specification and [weekly-churn-root-cause-analysis.md](../weekly-churn-root-cause-analysis.md) have been implemented and verified on `feat/waves-0-3-hardening`.
+
 **Specification Suite Version:** 1.0 (2026-12-19)  
 **Primary Reference Specimen:** `riverai-org/river-pilot` at commit `1628c6e80b226756bd3ec86cdb65f871250f45be` (Apache-2.0)  
 **Target Architecture:** Hudson-Hawk (`effect@4.1.7`, Effect UI, strict inward DAG, per-thread `STRICT` SQLite, TLA+-verified durability)  

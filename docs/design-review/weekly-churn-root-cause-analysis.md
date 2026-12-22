@@ -1,6 +1,25 @@
 # Hudson-Hawk: Past-Week Patch Churn & Structural Root-Cause Analysis
 
+> **Status (2026-12-22 — Resolved on `feat/waves-0-3-hardening`):** All 12 Tier 1–3 structural prevention items and every residual defect cataloged below from `076edc34` have been implemented and verified (`bun run check`, `bun run tlc` 30/30 models, `specs/tla/parity-manifest.json` 23/23 witnesses, and E2E verification suites). See the Resolution Map below.
+>
 > **Scope:** Forensic analysis of all 32 commits on `main` from `2026-12-14` through `076edc34` (`7bb7030c` initial publish on `2026-12-17 19:18` followed by 31 post-publish commits: `12 fix`, `8 docs`, `4 test`, `3 feat`, `3 perf`, `1 refactor`, `1 chore`).
+
+## Resolution Map (Implemented on `feat/waves-0-3-hardening`)
+
+| Roadmap Item | Status | Enforcing Code / Guard / Model |
+|---|---|---|
+| 1. Unified `ChannelDrainService` + `WakeDeadlineMs` | Done | `packages/channels/src/drain.ts`, `packages/channels/src/algebra.ts`, `packages/channels/src/streams.ts`, `apps/control/src/durable-objects.ts`, `specs/tla/channels/ChannelDelivery.tla`, `e2e/channels/carrier-laws.test.ts` |
+| 2. `CustodyAuthority` (`FencedWriteTx`) + split principal IDs | Done | `packages/host/src/custody-authority.ts`, `packages/host/src/ssp/instruction.ts`, `packages/host/src/ssp/studio.ts`, `packages/project/src/move-owner.ts`, `scripts/check-custody-guard.ts`, `specs/tla/teleport/MissionMove.tla` |
+| 3. Tagged `LimitPhase` + Scoped `ProbeLease` + discriminated `PolicyView.account` | Done | `packages/inference/src/governor.ts`, `packages/host/src/rp/inference.ts`, `packages/protocol/src/ssp/model-policy.ts`, `packages/app/src/host-settings-models.ts`, `specs/tla/governor/PlanGovernor.tla` |
+| 4. Canonical `PresentationArtifactSchema` + `PresentationProjector` + split thread topics | Done | `packages/shared/src/ui-catalog.ts`, `packages/client/src/presentation-projector.ts`, `packages/elements/src/ui-spec-view.ts`, `packages/host/src/session.ts`, `e2e/harness/presentation-pipeline.test.ts` |
+| 5. Open-world capability-driven `ModelSelector` | Done | `packages/inference/src/model-selector.ts`, `scripts/check-model-selector-guard.ts`, `e2e/inference/model-selector-open-world.test.ts` |
+| 6. Normalized `decision_relations` + live `EXPLAIN QUERY PLAN` guard | Done | `packages/project/src/storage.ts`, `packages/project/src/mission-routing.ts`, `packages/store/src/query-plan-guard.ts`, `e2e/host/sqlite-query-plan-scale.test.ts` |
+| 7. Scoped Whiteboard runtime + `VerifiedCodexSession` | Done | `apps/desktop/src/whiteboard/session-gate.ts`, `apps/desktop/src/whiteboard/codex-pipe.ts`, `apps/desktop/src/whiteboard/call.ts`, `apps/desktop/src/whiteboard/standby.ts` |
+| 8. `VerifiedBytes` artifacts + `WireEnvelopeTap` MCP ingress | Done | `packages/project/src/artifacts.ts`, `packages/broker/src/mcp/wire-envelope-tap.ts` |
+| 9. Production-reachability pass in deadcode scanner | Done | `scripts/deadcode-prod.ts`, `scripts/deadcode.ts` |
+| 10. TLA+ parity manifest + all 5 `Release.tla` reproductions | Done | `specs/tla/parity-manifest.json`, `scripts/tlc.ts`, `packages/host/test/release-tla-recovery.test.ts` |
+| 11. Scoped test harness, AST test guards, `*.pace.test.ts`, process reaping | Done | `scripts/check-test-guards.ts`, `scripts/test.ts`, `scripts/test-waits.ts`, `e2e/executive/fixtures/host-process.ts` |
+| 12. Stepped module-size baselines + live `.good-engineering/state.json` | Done | `scripts/module-size.ts`, `scripts/good-engineering.ts`, `.good-engineering/state.json` |
 
 ---
 
