@@ -26,6 +26,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import { resolvePointer, sanitizeToolSchema } from "./schema-hygiene.ts";
+import { isPlainRecord } from "./tools/shared.ts";
 import {
 	ALL_FIXED_TOOL_NAMES,
 	DISCOVERED_TOOLS_MAX_FUNCTIONS,
@@ -187,10 +188,6 @@ export interface ResumeVerificationReport {
 interface ConversationDiscoveryRecord {
 	readonly epoch: number;
 	readonly pinned: ReadonlyMap<string, PinnedToolDeclaration>;
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function estimateDeclarationTokens(definition: InferenceToolDefinition): number {

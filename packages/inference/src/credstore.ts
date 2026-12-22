@@ -27,6 +27,7 @@ import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
 import type * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
+import { isPlainRecord } from "./providers/common.ts";
 import {
 	isSubscriptionToken,
 	OPENAI_ISSUER,
@@ -350,10 +351,6 @@ function makeSecretCustody(redactor?: SecretRedactor): SecretCustody {
 		releaseScope,
 		releaseAll,
 	};
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function isNonNegativeSafeInt(value: unknown): value is number {

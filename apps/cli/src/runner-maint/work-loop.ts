@@ -3,6 +3,7 @@ import { canonicalJson, sha256Hex } from "@hudson/protocol/canonical";
 import type { ThreadId } from "@hudson/protocol/ids";
 import type { RpDeliverItem } from "@hudson/protocol/rp";
 import type { DefaultNativeWorkRuntime } from "@hudson/runner/boot";
+import type { DaemonSessionService } from "@hudson/runner/rp";
 import type { RunOutcomeKind, ThreadEngineService } from "@hudson/runner/types";
 import type { BlobStoreService } from "@hudson/store/blobs";
 import type { ThreadJournalService } from "@hudson/store/journal";
@@ -12,7 +13,6 @@ import * as Queue from "effect/Queue";
 import type { externalWorkEngine } from "../external-work.ts";
 import type { makeChangeWatches } from "../runner-change-watch.ts";
 import { publishChannelReplies } from "../runner-channel-mirror.ts";
-import { publishClosedInteractions } from "../runner-interactions.ts";
 import type { ThreadTimers } from "../runner-timers.ts";
 import type { makeUsageForwarder } from "../runner-usage.ts";
 import { commitOrFail, makeTaggedMaintError, wakeOf } from "./helpers.ts";
@@ -24,6 +24,30 @@ import {
 	publishMissionTerminals,
 	publishSettlementReceipts,
 } from "./work-delivery.ts";
+
+// invariant(AD-32 interaction withdrawal): an interaction the runner closes without an answer is relayed to the host once, after its close is durable, so every channel and shell withdraws the card even across a runner crash
+function publishClosedInteractions(
+	journal: ThreadJournalService,
+	session: DaemonSessionService,
+	record: (requestId: string, digest: string) => Effect.Effect<void, unknown>,
+) {
+	return Effect.gen(function* () {
+		const rows = yield* journal.read((tx) =>
+			tx.all<{ id: string; status: "cancelled" | "expired"; thread_id: string }>(
+				`SELECT i.id, i.status, meta.thread_id FROM thread_interactions i JOIN thread_meta meta
+				  WHERE i.status IN ('cancelled','expired')
+				    AND NOT EXISTS(SELECT 1 FROM thread_requests q WHERE q.request_id = 'interaction-closed:' || i.id)
+				  ORDER BY i.created_ms, i.id`,
+			),
+		);
+		for (const row of rows) {
+			yield* session.call("interaction.request", {
+				interaction: { id: row.id, threadId: row.thread_id, status: row.status },
+			});
+			yield* record(`interaction-closed:${row.id}`, row.status);
+		}
+	});
+}
 
 function publishHarnessProblemNotices(
 	journal: ThreadJournalService,

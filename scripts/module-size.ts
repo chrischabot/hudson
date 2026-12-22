@@ -209,14 +209,41 @@ function printReport(report: Report): void {
 	);
 }
 
+function readPackageExportTargets(): Set<string> {
+	const targets = new Set<string>();
+	for (const top of ["packages", "apps"]) {
+		let names: string[] = [];
+		try {
+			names = readdirSync(join(root, top));
+		} catch {}
+		for (const name of names) {
+			const pkgPath = join(root, top, name, "package.json");
+			if (!existsSync(pkgPath)) continue;
+			try {
+				const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as {
+					readonly exports?: Readonly<Record<string, unknown>>;
+				};
+				for (const target of Object.values(pkg.exports ?? {})) {
+					if (typeof target === "string" && target.startsWith("./")) {
+						targets.add(`${top}/${name}/${target.slice(2)}`);
+					}
+				}
+			} catch {}
+		}
+	}
+	return targets;
+}
+
 function detectTinySingleCallerSplits(report: Report): readonly string[] {
+	const exportTargets = readPackageExportTargets();
 	const tinyCandidates = report.files.filter(
 		({ file, lines }) =>
 			lines > 0 &&
 			lines < 40 &&
 			(file.startsWith("packages/") || file.startsWith("apps/")) &&
 			!file.endsWith("/index.ts") &&
-			!file.endsWith("/types.ts"),
+			!file.endsWith("/types.ts") &&
+			!exportTargets.has(file),
 	);
 	if (tinyCandidates.length === 0) return [];
 	const allTexts = report.files.map(({ file }) => ({
@@ -225,8 +252,9 @@ function detectTinySingleCallerSplits(report: Report): readonly string[] {
 	}));
 	const flagged: string[] = [];
 	for (const { file, lines } of tinyCandidates) {
-		const content = readFileSync(join(root, file), "utf8");
+		const content = readFileSync(join(root, file), "utf8").trim();
 		if (/^\s*export\s+\*\s+from\b/mu.test(content)) continue;
+		if (/^export\s+\{[\s\S]*\}\s+from\s+["'][^"']+["'];?$/u.test(content)) continue;
 		const base = file.split("/").at(-1) ?? file;
 		const stem = base.replace(/\.(?:ts|tsx|mts|cts)$/u, "");
 		const refRe = new RegExp(`["']\\.[^"']*/?${stem}(?:\\.ts)?["']`, "u");

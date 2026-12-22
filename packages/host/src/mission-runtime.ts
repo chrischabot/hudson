@@ -57,6 +57,7 @@ import {
 	workerMessage,
 } from "./mission-agents.ts";
 import { EXECUTIVE_TOOLS } from "./mission-home/constants.ts";
+import type { MissionRuntimeHooks } from "./mission-home/types.ts";
 import { makeMissionHome } from "./mission-home.ts";
 import { makeInvestigatorSlice } from "./mission-investigator.ts";
 import { resolveWorkPin } from "./mission-model.ts";
@@ -77,8 +78,6 @@ import {
 	upsertLaunchThinkingLevel,
 } from "./mission-tools.ts";
 import { askToFinish, timesUnfinished, UNFINISHED_LIMIT } from "./mission-unfinished.ts";
-import type { MoveEdge } from "./move-parts.ts";
-import type { HostSchedulerService } from "./scheduler.ts";
 import { type HostStoreWorkerService, kvPrefixBounds } from "./store.ts";
 import { admitWorkDelivery } from "./work-delivery.ts";
 
@@ -165,13 +164,7 @@ export function makeHostMissions(
 		profile: string,
 	) => Effect.Effect<void, HostCallError>,
 	connectors?: ExecutiveConnectors,
-	hooks?: {
-		readonly onDeliveryWake?: () => void;
-		readonly onMissionWake?: () => void;
-		readonly onMoveWake?: () => void;
-		readonly scheduler?: HostSchedulerService;
-		readonly edge?: () => MoveEdge | undefined;
-	},
+	hooks?: MissionRuntimeHooks,
 ) {
 	return Effect.gen(function* () {
 		let network: Network;
@@ -280,6 +273,7 @@ export function makeHostMissions(
 						.pipe(Effect.flatMap((r) => decode(Schema.Array(SharedPreference), r.preferences))),
 			},
 			connectors,
+			hooks?.projectDbIdleTtlMs,
 		);
 		const missionAgents = makeMissionAgents({
 			agents,

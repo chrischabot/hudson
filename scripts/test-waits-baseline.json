@@ -55,11 +55,11 @@
 	"e2e/shell/thread-queue.test.ts": 3500,
 	"e2e/telemetry/product-telemetry.test.ts": 7250,
 	"e2e/tui/journey.test.ts": 150,
-	"packages/app/test/app-invariants.test.ts": 595,
+	"packages/app/test/app-invariants.test.ts": 180,
 	"packages/app/test/elements-dock-journeys.test.ts": 100,
 	"packages/app/test/thread-layout.test.mjs": 380,
 	"packages/broker/test/broker-invariants.test.ts": 55,
 	"packages/host/test/host-invariants.test.ts": 30,
 	"packages/host/test/plan-026-invariants.test.ts": 35,
-	"packages/host/test/plan-035-invariants.test.ts": 37100
+	"packages/host/test/plan-035-invariants.test.ts": 3850
 }

@@ -1,3 +1,4 @@
+import { ownerRailOrder } from "@hudson/protocol/bp";
 import * as Effect from "effect/Effect";
 import { composeHandlers } from "../call-support.ts";
 import { makeAccountHandlers } from "./account.ts";
@@ -42,7 +43,6 @@ import { makeMembershipHandlers } from "./membership.ts";
 import { makeModelPolicyHandlers } from "./model-policy.ts";
 import { makeOnboardingHandlers } from "./onboarding.ts";
 import { makePagesHandlers } from "./pages.ts";
-import { makePaymentsHandlers } from "./payments.ts";
 import { makePolicyHandlers } from "./policy.ts";
 import { makePrDashboardHandlers } from "./pr-dashboard.ts";
 import { makeProjectHandlers } from "./project.ts";
@@ -54,7 +54,12 @@ import { makeRemovalHandlers } from "./removal.ts";
 import { makeReviewHandlers } from "./review.ts";
 import { makeRoomHandlers } from "./room.ts";
 import { makeRtcHandlers } from "./rtc.ts";
-import { makeSettingsHandlers } from "./settings.ts";
+import {
+	decodeSspParams,
+	makeSettingsHandlers,
+	readHostSettings,
+	writeHostSettings,
+} from "./settings.ts";
 import { makeSharedHandlers } from "./shared.ts";
 import { makeSimulatorHandlers } from "./simulator.ts";
 import { makeSpacesHandlers } from "./spaces.ts";
@@ -298,6 +303,32 @@ const composeSspHandlers = (deps: SspDeps): ReadonlyMap<string, SspHandler> =>
 		makeToolsSettingsHandlers(deps),
 		makeRefusalHandlers(),
 	]);
+
+const RAIL_ORDER = "capabilities.payments.rail_order";
+const BROKER_RAIL =
+	"Payment rails are resolved by the broker when a purchase is planned; this host does not observe their readiness.";
+
+const makePaymentsHandlers = (deps: SspDeps): Record<string, SspHandler> => ({
+	"payments.status": ({ params }) =>
+		Effect.gen(function* () {
+			yield* decodeSspParams("payments.status", params);
+			const { settings } = yield* readHostSettings(deps.store);
+			const order = ownerRailOrder(settings[RAIL_ORDER]);
+			return {
+				rails: order.railOrder.map((rail) => ({ rail, state: "unknown", detail: BROKER_RAIL })),
+				stripeLink: { state: "unknown", detail: BROKER_RAIL },
+				cards: [],
+				railOrder: order.railOrder,
+				customOrder: order.customOrder,
+			};
+		}),
+	"payments.preferences.set": ({ params }) =>
+		Effect.gen(function* () {
+			const decoded = yield* decodeSspParams("payments.preferences.set", params);
+			const { settings } = yield* writeHostSettings(deps, { [RAIL_ORDER]: decoded.railOrder });
+			return ownerRailOrder(settings[RAIL_ORDER]);
+		}),
+});
 
 export const makeSspHandlers = (deps: SspDeps): ReadonlyMap<string, SspHandler> => {
 	const secured = observeSspHandlers(

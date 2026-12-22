@@ -33,8 +33,6 @@ function unwrapExpectOfQuerySelector(expr: ts.Expression): ts.CallExpression | u
 	return undefined;
 }
 
-const LEGACY_FLUSH_WAIT_ALLOWLIST = new Set(["packages/app/test/app-invariants.test.ts"]);
-
 export function checkTestAstNode(
 	sf: ts.SourceFile,
 	rel: string,
@@ -57,7 +55,7 @@ export function checkTestAstNode(
 		}
 	}
 
-	if (ts.isBlock(node) && !LEGACY_FLUSH_WAIT_ALLOWLIST.has(rel)) {
+	if (ts.isBlock(node)) {
 		let sawFlushMicrotasks = false;
 		for (const stmt of node.statements) {
 			const text = stmt.getText(sf);

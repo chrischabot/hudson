@@ -8,6 +8,17 @@ import type { SqliteConnection } from "@hudson/store/sqlite";
 import type * as Effect from "effect/Effect";
 import type { HostCallError } from "../errors.ts";
 import type { SourceTransport } from "../executive-history.ts";
+import type { MoveEdge } from "../move-parts.ts";
+import type { HostSchedulerService } from "../scheduler.ts";
+
+export interface MissionRuntimeHooks {
+	readonly onDeliveryWake?: () => void;
+	readonly onMissionWake?: () => void;
+	readonly onMoveWake?: () => void;
+	readonly scheduler?: HostSchedulerService;
+	readonly edge?: () => MoveEdge | undefined;
+	readonly projectDbIdleTtlMs?: number;
+}
 
 export type ErrorMap = (err: {
 	readonly message: string;

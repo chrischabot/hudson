@@ -62,6 +62,22 @@ async function flushMicrotasks(turns = 8): Promise<void> {
 	}
 }
 
+async function drainMacrotasks(turns = 4): Promise<void> {
+	for (let i = 0; i < turns; i += 1) {
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		await flushMicrotasks(4);
+	}
+}
+
+async function waitUntil(check: () => boolean, label?: string, timeoutMs = 3000): Promise<void> {
+	const deadline = Date.now() + timeoutMs;
+	while (!check() && Date.now() < deadline) {
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		await Effect.runPromise(Effect.yieldNow);
+	}
+	if (label !== undefined) expect(check(), label).toBe(true);
+}
+
 async function withHappyDomAsync<T>(
 	fn: (win: Window, doc: Document) => Promise<T>,
 	winOptions?: { readonly url?: string; readonly width?: number; readonly height?: number },
@@ -2876,14 +2892,16 @@ describe("@hudson/app — dock panels", () => {
 					await Effect.runPromise(mounted.controller.navigate("/t/three"));
 					await Effect.runPromise(mounted.controller.back());
 					await Effect.runPromise(mounted.controller.navigate("/t/four"));
-					await new Promise((resolve) => setTimeout(resolve, 45));
-					await flushMicrotasks();
+					await waitUntil(
+						() => mounted.controller.getState().history.current.parsed.pathname === "/t/four",
+					);
 
 					expect(mounted.controller.getState().history.current.parsed.pathname).toBe("/t/four");
 
 					win.history.back();
-					await new Promise((resolve) => setTimeout(resolve, 45));
-					await flushMicrotasks();
+					await waitUntil(
+						() => mounted.controller.getState().history.current.parsed.pathname === "/t/two",
+					);
 					expect(mounted.controller.getState().history.current.parsed.pathname).toBe("/t/two");
 				} finally {
 					await Effect.runPromise(mounted.dispose());
@@ -3097,13 +3115,7 @@ describe("@hudson/app — dock panels", () => {
 					await Effect.runPromise(bindOwnerRoom(domWin, doc, mounted, room, appScope));
 					await flushMicrotasks(20);
 
-					const startDead = Date.now() + 3000;
-					while (
-						container.querySelector('[data-slot="artifact-viewer"]') === null &&
-						Date.now() < startDead
-					) {
-						await new Promise((r) => setTimeout(r, 20));
-					}
+					await waitUntil(() => container.querySelector('[data-slot="artifact-viewer"]') !== null);
 					expect(Boolean(container.querySelector('[data-slot="artifact-viewer"]'))).toBe(true);
 					expect(container.textContent ?? "").not.toContain("The stored page is not HTML text.");
 					const pdfLoaded = await loadBody(hostId, pdfHash);
@@ -3226,12 +3238,15 @@ describe("@hudson/app — dock panels", () => {
 
 					await Effect.runPromise(mounted.controller.back());
 					await Effect.runPromise(mounted.controller.navigate("/t/three"));
-					await new Promise((resolve) => setTimeout(resolve, 180));
-					await flushMicrotasks();
+					await waitUntil(
+						() => mounted.controller.getState().history.current.parsed.pathname === "/t/three",
+					);
+					await Effect.runPromise(Effect.sleep("180 millis"));
 
 					win.history.back();
-					await new Promise((resolve) => setTimeout(resolve, 45));
-					await flushMicrotasks();
+					await waitUntil(
+						() => mounted.controller.getState().history.current.parsed.pathname === "/t/one",
+					);
 					expect(mounted.controller.getState().history.current.parsed.pathname).toBe("/t/one");
 				} finally {
 					await Effect.runPromise(mounted.dispose());
@@ -3356,9 +3371,7 @@ describe("@hudson/app — dock panels", () => {
 					});
 
 					profilesListGate.resolve();
-					await flushMicrotasks(20);
-					await new Promise((resolve) => setTimeout(resolve, 20));
-					await flushMicrotasks(10);
+					await drainMacrotasks(6);
 
 					expect(mounted.controller.getState().workspace.openAiSignIn).toEqual({
 						status: "failed",
@@ -3853,9 +3866,8 @@ describe("@hudson/app — dock panels", () => {
 				try {
 					await Effect.runPromise(mounted.controller.hydrateClient());
 					await Effect.runPromise(bindOwnerRoom(domWin, doc, mounted, room, appScope));
-					await flushMicrotasks(30);
-					await new Promise((resolve) => setTimeout(resolve, 25));
-					await flushMicrotasks(15);
+					await waitUntil(() => eventsCount >= 2);
+					await drainMacrotasks(4);
 
 					expect(eventsCount).toBeGreaterThanOrEqual(2);
 					expect(memoryRequests).toEqual([]);
@@ -3865,9 +3877,13 @@ describe("@hudson/app — dock panels", () => {
 					);
 					expect(openBtn).not.toBeNull();
 					openBtn?.click();
-					await flushMicrotasks(25);
-					await new Promise((resolve) => setTimeout(resolve, 25));
-					await flushMicrotasks(15);
+					await waitUntil(
+						() =>
+							memoryRequests.length >= 1 &&
+							container.querySelector(
+								'[data-slot="memories-drawer"] [data-memory-id="mem_lazy_1"]',
+							) !== null,
+					);
 
 					expect(memoryRequests).toEqual(["/room/memory?offset=0&limit=50"]);
 					expect(
@@ -3876,9 +3892,7 @@ describe("@hudson/app — dock panels", () => {
 					).toContain("Leave packages at back porch");
 
 					pushHomeOnNextEvents?.();
-					await flushMicrotasks(25);
-					await new Promise((resolve) => setTimeout(resolve, 25));
-					await flushMicrotasks(15);
+					await waitUntil(() => memoryRequests.length >= 2);
 					expect(memoryRequests).toEqual([
 						"/room/memory?offset=0&limit=50",
 						"/room/memory?offset=0&limit=50",
@@ -4020,9 +4034,8 @@ describe("@hudson/app — dock panels", () => {
 					);
 					expect(openBtn).not.toBeNull();
 					openBtn?.click();
-					await flushMicrotasks(30);
-					await new Promise((resolve) => setTimeout(resolve, 35));
-					await flushMicrotasks(20);
+					await waitUntil(() => memoryRequests.length >= 2);
+					await drainMacrotasks(4);
 
 					expect(memoryRequests).toEqual([
 						"/room/memory?offset=0&limit=50",
@@ -4438,9 +4451,7 @@ describe("@hudson/app — dock panels", () => {
 					await Effect.runPromise(mountedB.controller.hydrateClient());
 					releaseA = await Effect.runPromise(bindOwnerRoom(domWin, doc, mountedA, roomA, scopeA));
 					releaseB = await Effect.runPromise(bindOwnerRoom(domWin, doc, mountedB, roomB, scopeB));
-					await flushMicrotasks(25);
-					await new Promise((resolve) => setTimeout(resolve, 25));
-					await flushMicrotasks(15);
+					await drainMacrotasks(6);
 
 					expect(mountedA.mountEl).toBe(containerA);
 					expect(counts.memoryA).toBe(0);
@@ -4451,9 +4462,12 @@ describe("@hudson/app — dock panels", () => {
 					);
 					expect(openMemoriesA).not.toBeNull();
 					openMemoriesA?.click();
-					await flushMicrotasks(25);
-					await new Promise((resolve) => setTimeout(resolve, 25));
-					await flushMicrotasks(15);
+					await waitUntil(
+						() =>
+							counts.memoryA === 1 &&
+							mountedA.controller.getState().workspace.project.memoriesOpen === true &&
+							(mountedA.controller.getState().workspace.project.memories?.length ?? 0) > 0,
+					);
 					expect(counts.memoryA).toBe(1);
 					expect(counts.memoryB).toBe(0);
 					expect(mountedA.controller.getState().workspace.project.memoriesOpen).toBe(true);
@@ -4488,9 +4502,11 @@ describe("@hudson/app — dock panels", () => {
 					expect(mountedB.controller.getState().workspace.project.setupOpen).not.toBe(true);
 
 					containerA.querySelector<HTMLElement>('[data-room-action="watches"]')?.click();
-					await flushMicrotasks(25);
-					await new Promise((resolve) => setTimeout(resolve, 25));
-					await flushMicrotasks(15);
+					await waitUntil(
+						() =>
+							counts.watchesA === 1 &&
+							containerA.querySelector('[data-slot="watches-drawer"]') !== null,
+					);
 					expect(counts.watchesA).toBe(1);
 					expect(Boolean(containerA.querySelector('[data-slot="watches-drawer"]'))).toBe(true);
 
@@ -4705,14 +4721,7 @@ describe("@hudson/app — dock panels", () => {
 					return Response.json({}, { status: 404 });
 				};
 
-				const waitFor = async (check: () => boolean, label: string) => {
-					const deadline = Date.now() + 3000;
-					while (!check() && Date.now() < deadline) {
-						await flushMicrotasks(15);
-						await new Promise((resolve) => setTimeout(resolve, 15));
-					}
-					expect(check(), label).toBe(true);
-				};
+				const waitFor = (check: () => boolean, label: string) => waitUntil(check, label);
 
 				const domWin = win as unknown as globalThis.Window;
 				const room = await openOwnerRoom(domWin);
@@ -4828,9 +4837,7 @@ describe("@hudson/app — dock panels", () => {
 					);
 					try {
 						await Effect.runPromise(mounted.controller.closeSettings());
-						await flushMicrotasks(25);
-						await new Promise((resolve) => setTimeout(resolve, 25));
-						await flushMicrotasks(15);
+						await drainMacrotasks(6);
 						expect(Boolean(container.querySelector(`[data-hire-notice-card="${noticeId}"]`))).toBe(
 							false,
 						);
@@ -4976,14 +4983,7 @@ describe("@hudson/app — dock panels", () => {
 					return Response.json({}, { status: 404 });
 				};
 
-				const waitFor = async (check: () => boolean, label: string) => {
-					const deadline = Date.now() + 3000;
-					while (!check() && Date.now() < deadline) {
-						await flushMicrotasks(15);
-						await new Promise((resolve) => setTimeout(resolve, 15));
-					}
-					expect(check(), label).toBe(true);
-				};
+				const waitFor = (check: () => boolean, label: string) => waitUntil(check, label);
 
 				const domWin = win as unknown as globalThis.Window;
 				const room = await openOwnerRoom(domWin);
@@ -5029,8 +5029,7 @@ describe("@hudson/app — dock panels", () => {
 						hireBtn?.click();
 
 						await waitFor(() => mutateGates.length === 1, "First mutate request reaches fetch");
-						await flushMicrotasks(25);
-						await new Promise((resolve) => setTimeout(resolve, 25));
+						await drainMacrotasks(6);
 						expect(preauthMutations).toHaveLength(1);
 						expect(mutateGates).toHaveLength(1);
 
@@ -5185,14 +5184,7 @@ describe("@hudson/app — dock panels", () => {
 						return Response.json({}, { status: 404 });
 					};
 
-					const waitFor = async (check: () => boolean, label: string) => {
-						const deadline = Date.now() + 3000;
-						while (!check() && Date.now() < deadline) {
-							await flushMicrotasks(15);
-							await new Promise((resolve) => setTimeout(resolve, 15));
-						}
-						expect(check(), label).toBe(true);
-					};
+					const waitFor = (check: () => boolean, label: string) => waitUntil(check, label);
 
 					const domWin = win as unknown as globalThis.Window;
 					const room = await openOwnerRoom(domWin);
@@ -5230,9 +5222,11 @@ describe("@hudson/app — dock panels", () => {
 								"Revoked event aborts in-flight preauth queries",
 							);
 							queryGate.resolve();
-							await flushMicrotasks(25);
-							await new Promise((resolve) => setTimeout(resolve, 25));
-							await flushMicrotasks(15);
+							await waitUntil(
+								() =>
+									mounted.controller.getState().workspace.project.preauthCards === undefined &&
+									container.querySelector(`[data-hire-notice-card="${noticeId}"]`) === null,
+							);
 							expect(mounted.controller.getState().workspace.project.preauthCards).toBeUndefined();
 							expect(
 								Boolean(container.querySelector(`[data-hire-notice-card="${noticeId}"]`)),

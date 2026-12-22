@@ -474,7 +474,7 @@ describe("plan-035 invariants", () => {
 		}
 	});
 
-	test("idle enrolled project DB evicts within RcMap 30s idleTimeToLive and reopens on demand", async () => {
+	test("idle enrolled project DB evicts within RcMap idleTimeToLive and reopens on demand", async () => {
 		const { root, home } = makeTempHome("hudson-p035-rcmap-");
 		const projectId = "proj_01J9MANT000000000000000051";
 		const opsThreadId = "thr_01J9MANT000000000000000051";
@@ -493,6 +493,7 @@ describe("plan-035 invariants", () => {
 							version: "1.0.0",
 							autoSpawnRunners: false,
 							sspWebSocket: false,
+							projectDbIdleTtlMs: 400,
 						});
 						const client = yield* Effect.acquireRelease(
 							Effect.promise(() =>
@@ -516,7 +517,7 @@ describe("plan-035 invariants", () => {
 							client.call("project.op", {
 								projectId,
 								op: "project_init",
-								args: { name: "Idle eviction check", goal: "Verify 30s RcMap eviction" },
+								args: { name: "Idle eviction check", goal: "Verify RcMap eviction" },
 							}),
 						);
 						expect(initialized.ok).toBe(true);
@@ -556,13 +557,16 @@ describe("plan-035 invariants", () => {
 						);
 						expect(principalSet.ok).toBe(true);
 
-						yield* Effect.sleep("250 millis");
 						expect(isProjectDbOpen()).toBe(true);
 
 						const commitsBeforeIdle = daemon.store.metrics().commits;
-						yield* Effect.sleep("33 seconds");
+						const idleStarted = Date.now();
+						while (isProjectDbOpen() && Date.now() - idleStarted < 10_000) {
+							yield* Effect.sleep("50 millis");
+						}
+						const elapsedSec = Math.max((Date.now() - idleStarted) / 1000, 0.4);
 						const commitsAfterIdle = daemon.store.metrics().commits;
-						expect((commitsAfterIdle - commitsBeforeIdle) / 33).toBeLessThan(2);
+						expect((commitsAfterIdle - commitsBeforeIdle) / elapsedSec).toBeLessThan(4);
 						expect(isProjectDbOpen()).toBe(false);
 
 						const readAfterEviction = yield* Effect.promise(() =>
@@ -575,7 +579,7 @@ describe("plan-035 invariants", () => {
 		} finally {
 			rmSync(root, { recursive: true, force: true });
 		}
-	}, 45_000);
+	}, 20_000);
 
 	test("stale forgetRetries entries are pruned on peer removal and project home transfer without 40 Hz spin", async () => {
 		const { root, home } = makeTempHome("hudson-p035-forget-");

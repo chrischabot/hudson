@@ -17,6 +17,7 @@ import { type OwnerSubmissionRef, WORK_PROOF_OPERATIONS } from "@hudson/protocol
 import type { ExecutiveConnectors } from "@hudson/protocol/executive-connectors";
 import { AccountId, ProjectId } from "@hudson/protocol/ids";
 import type { SqliteConnection, SqliteReadSyncTx, SqliteSyncTx } from "@hudson/store/sqlite";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as PubSub from "effect/PubSub";
 import * as RcMap from "effect/RcMap";
@@ -45,6 +46,7 @@ export function makeMissionHomeContext(
 	store: HostStoreWorkerService,
 	transport: MissionHomeTransport,
 	connectors?: ExecutiveConnectors,
+	projectDbIdleTtlMs?: number,
 ) {
 	return Effect.gen(function* () {
 		const issuer = identity.hostId;
@@ -214,7 +216,7 @@ export function makeMissionHomeContext(
 						expectedAudience: `hudson:project:${projectId}`,
 					});
 				}),
-			idleTimeToLive: "30 seconds",
+			idleTimeToLive: Duration.millis(projectDbIdleTtlMs ?? 30_000),
 		});
 		const useDb = <A, E>(project: string, use: (db: SqliteConnection) => Effect.Effect<A, E>) =>
 			Effect.scoped(

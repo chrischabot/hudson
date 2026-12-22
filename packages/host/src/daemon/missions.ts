@@ -129,6 +129,9 @@ export function startDaemonMissions({
 					late.edgeUplink && options.edgeUplink
 						? { uplink: late.edgeUplink, accountId: options.edgeUplink.accountId }
 						: undefined,
+				...(options.projectDbIdleTtlMs !== undefined
+					? { projectDbIdleTtlMs: options.projectDbIdleTtlMs }
+					: {}),
 			},
 		);
 		return { agents, missions };

@@ -23,17 +23,11 @@ import type {
 	ProjectId,
 	ThreadId,
 } from "@hudson/protocol/ids";
-import type {
-	BusyBeforeBeginError,
-	CommitOutcomeUnknownError,
-	FenceSupersededError,
-	StoreError,
-} from "@hudson/store/errors";
 import type { ThreadJournalService, ThreadTaskRow } from "@hudson/store/journal";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import type { HookRegistry } from "./hooks.ts";
-import { isToolExecutionResult } from "./scheduler/parsing.ts";
+import { isToolExecutionResult, mapJournalError } from "./scheduler/parsing.ts";
 import { type HookBeforeToolVerdict, RunnerError, type ToolTaskCheckpoint } from "./types.ts";
 
 const INTERNAL_MEMO_VERDICT_KEY = "__hudsonBeforeToolVerdict";
@@ -173,26 +167,8 @@ export interface ToolRunnerService {
 	) => Effect.Effect<AnswerInteractionCasOutcome, RunnerError>;
 }
 
-type JournalCommitFailure =
-	| StoreError
-	| BusyBeforeBeginError
-	| FenceSupersededError
-	| CommitOutcomeUnknownError;
-
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-function mapJournalError(error: JournalCommitFailure): RunnerError {
-	switch (error._tag) {
-		case "FenceSupersededError":
-			return new RunnerError({ code: "fence_lost", message: error.message });
-		case "BusyBeforeBeginError":
-			return new RunnerError({ code: "busy", message: error.message });
-		case "StoreError":
-		case "CommitOutcomeUnknownError":
-			return new RunnerError({ code: "storage_failed", message: error.message });
-	}
 }
 
 export function isReplaySafeToolClass(replayClass: ToolReplayClass): boolean {

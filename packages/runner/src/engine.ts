@@ -23,12 +23,7 @@ import {
 import { canonicalJson, sha256Hex } from "@hudson/protocol/canonical";
 import type { ThinkingLevel } from "@hudson/protocol/harness-models";
 import type { ConversationId, HostId, ProjectId, ThreadId } from "@hudson/protocol/ids";
-import {
-	type BusyBeforeBeginError,
-	type CommitOutcomeUnknownError,
-	FenceSupersededError,
-	StoreError,
-} from "@hudson/store/errors";
+import { FenceSupersededError, StoreError } from "@hudson/store/errors";
 import {
 	type JournalOp,
 	type SubmissionKind,
@@ -58,6 +53,7 @@ import {
 	RunnerHookRegistry,
 } from "./hooks.ts";
 import { endMissionWait, missionWakeOf } from "./mission-wake.ts";
+import { mapJournalError } from "./scheduler/parsing.ts";
 import {
 	buildUserSubmissionEntryPayload as buildUserSubmissionEntry,
 	createTurnScheduler,
@@ -236,12 +232,6 @@ function cancelOpenInteractions(
 		.pipe(Effect.mapError(mapJournalError));
 }
 
-type JournalCommitFailure =
-	| StoreError
-	| BusyBeforeBeginError
-	| FenceSupersededError
-	| CommitOutcomeUnknownError;
-
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return value !== null && typeof value === "object" && !Array.isArray(value);
 }
@@ -253,18 +243,6 @@ function parseJsonObject(raw: string | null | undefined): Record<string, unknown
 		return isRecord(parsed) ? parsed : {};
 	} catch {
 		return {};
-	}
-}
-
-function mapJournalError(error: JournalCommitFailure): RunnerError {
-	switch (error._tag) {
-		case "FenceSupersededError":
-			return new RunnerError({ code: "fence_lost", message: error.message });
-		case "BusyBeforeBeginError":
-			return new RunnerError({ code: "busy", message: error.message });
-		case "StoreError":
-		case "CommitOutcomeUnknownError":
-			return new RunnerError({ code: "storage_failed", message: error.message });
 	}
 }
 

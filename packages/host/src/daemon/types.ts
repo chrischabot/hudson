@@ -123,6 +123,7 @@ export interface DaemonRuntimeOptions {
 	};
 	readonly evaluationContract?: EvaluationContract;
 	readonly executiveConnectors?: ExecutiveConnectors;
+	readonly projectDbIdleTtlMs?: number;
 	readonly homePath: string;
 	readonly version?: string;
 	readonly release?: ReleaseSource;

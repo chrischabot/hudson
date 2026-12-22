@@ -1,4 +1,5 @@
 import { analyzeRegexSafety, MAX_JSON_SCHEMA_DEPTH } from "@hudson/protocol/json-schema-runtime";
+import { isPlainRecord } from "./tools/shared.ts";
 
 const SINGLE_SUBSCHEMA_KEYS = [
 	"items",
@@ -24,10 +25,6 @@ const ANNOTATION_KEYS = [
 ] as const;
 
 const MAX_PATTERN_PROPERTY_LENGTH = 256;
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function cloneJson(value: unknown): unknown {
 	if (Array.isArray(value)) return value.map(cloneJson);

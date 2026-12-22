@@ -43,6 +43,7 @@ import {
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
+import { isRecord as isPlainRecord } from "./scheduler/parsing.ts";
 import { RunnerError } from "./types.ts";
 
 export type RewindMode = "branch" | "regenerate" | "rewind" | "edit";
@@ -218,10 +219,6 @@ const STALE_FORK_DOCUMENT_KINDS: readonly string[] = [
 	"hudson.live",
 	"hudson.external_session",
 ];
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === "object" && !Array.isArray(value);
-}
 
 function parseJsonRecord(raw: string | null | undefined): Record<string, unknown> | undefined {
 	if (!raw) return undefined;

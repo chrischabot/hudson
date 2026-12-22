@@ -6,10 +6,51 @@ import { Badge, Button, ButtonGroup, Progress, renderIcon } from "@hudson/ui";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { AttachmentRetry } from "./attachment-retry.ts";
-import { FastReply, type FastReplyState } from "./fast-reply.ts";
 
 import { type ContextBreakdown, renderContextRing } from "./quote-selection.ts";
+
+export interface FastReplyState<Msg> {
+	readonly on: boolean;
+	readonly toggle: Msg;
+}
+
+const FastReply = <Msg>(h: Html.H<Msg>, { on, toggle }: FastReplyState<Msg>) =>
+	Button(h, {
+		variant: "ghost",
+		size: "icon",
+		icon: "bolt",
+		ariaLabel: "Fast reply",
+		onPress: toggle,
+	}).attrs({ title: "Fast reply", "aria-pressed": on ? "true" : "false" });
+
+const AttachmentRetry = <Msg>(
+	h: Html.H<Msg>,
+	attachment: {
+		readonly id: string;
+		readonly state: string;
+		readonly evicted?: boolean | undefined;
+	},
+	on: {
+		readonly onReattachAttachment?: ((id: string) => Msg | undefined) | undefined;
+		readonly onRetryAttachment?: ((id: string) => Msg | undefined) | undefined;
+	},
+) =>
+	attachment.evicted === true
+		? Button<Msg>(h, {
+				variant: "outline",
+				size: "sm",
+				onPress: on.onReattachAttachment?.(attachment.id),
+				children: "Attach again",
+			})
+		: attachment.state === "error"
+			? Button<Msg>(h, {
+					variant: "outline",
+					size: "sm",
+					icon: "refresh",
+					onPress: on.onRetryAttachment?.(attachment.id),
+					children: "Retry",
+				})
+			: null;
 
 export type { ContextBreakdown };
 

@@ -19,6 +19,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import type * as Scope from "effect/Scope";
+import { isRecord as isPlainRecord } from "./scheduler/parsing.ts";
 import {
 	MCP_BRIDGE_LEDGER_CAP,
 	MCP_BRIDGE_TASK_CAP,
@@ -811,10 +812,6 @@ function paginateItems<T>(
 		items: slice,
 		...(start + pageSize < items.length ? { nextCursor: String(start + pageSize) } : {}),
 	};
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-	return Boolean(value && typeof value === "object" && !Array.isArray(value));
 }
 
 export function createHudsonMcpBridgeRuntime(

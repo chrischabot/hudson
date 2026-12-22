@@ -22,9 +22,17 @@ export function makeMissionHome(
 	store: HostStoreWorkerService,
 	transport: MissionHomeTransport,
 	connectors?: ExecutiveConnectors,
+	projectDbIdleTtlMs?: number,
 ) {
 	return Effect.gen(function* () {
-		const ctx = yield* makeMissionHomeContext(home, identity, store, transport, connectors);
+		const ctx = yield* makeMissionHomeContext(
+			home,
+			identity,
+			store,
+			transport,
+			connectors,
+			projectDbIdleTtlMs,
+		);
 		const confirmPayment = makeConfirmPayment(ctx);
 		const asks = makeWorkAsks(ctx);
 		const apply = makeMissionHomeApply(ctx, confirmPayment, asks);
