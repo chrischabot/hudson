@@ -18,6 +18,12 @@ import {
 } from "./codex-pipe.ts";
 import { BoardFault, type Drawing } from "./document.ts";
 import { Investigation, type InvestigationAccess, Question } from "./investigate.ts";
+import {
+	type ClockTimerHandle,
+	clockNowMs,
+	scheduleClockInterval,
+	scheduleClockTimeout,
+} from "./session-gate.ts";
 import type { CodexStandby } from "./standby.ts";
 
 const availableTools = [
@@ -105,7 +111,7 @@ export class VoiceCall {
 	private pipe: CodexPipe | undefined;
 	private temp: ReturnType<typeof privateDirectory> | undefined;
 	private ended = false;
-	private recheck: ReturnType<typeof setInterval> | undefined;
+	private recheck: ClockTimerHandle | undefined;
 	private activeTurn = "";
 	private blocked = "";
 	private spokenTurn = "";
@@ -114,13 +120,13 @@ export class VoiceCall {
 	private transcript = { assistant: "", user: "" };
 	private thread = "";
 	private sdp = Promise.withResolvers<string>();
-	private lastPing = Date.now();
+	private lastPing = clockNowMs();
 	private verifying = false;
 	private accepted = false;
 	private videoAccepted = false;
 	private sharing = false;
 	private transportStarted = false;
-	private setupTimer: ReturnType<typeof setTimeout> | undefined;
+	private setupTimer: ClockTimerHandle | undefined;
 	private investigation: Investigation | undefined;
 	private investigated = "";
 	private illustrated = "";
@@ -182,7 +188,7 @@ export class VoiceCall {
 	}
 
 	ping() {
-		this.lastPing = Date.now();
+		this.lastPing = clockNowMs();
 	}
 
 	private board() {
@@ -512,9 +518,8 @@ export class VoiceCall {
 
 	async prepare(standby?: CodexStandby) {
 		try {
-			this.setupTimer = setTimeout(
-				() => this.stop("Voice setup expired. Try reconnecting."),
-				45000,
+			this.setupTimer = scheduleClockTimeout(45000, () =>
+				this.stop("Voice setup expired. Try reconnecting."),
 			);
 			const pipe = (await this.adopt(standby)) ?? (await this.launch());
 			this.check();
@@ -605,13 +610,12 @@ export class VoiceCall {
 					? `${prompt} Delegate new project facts and rechecks to Codex. Acknowledge briefly, once. Wait for the checked answer supplied for speech. Speak that sentence directly, once. Preserve each subject and its outcome in order. Skip introductions, collective verdicts and recaps. Keep the direction of every difference when rounding numbers. Never present a requirement as implemented. Reuse evidence for follow-ups. Delegate diagram edits using the previous finding. State gaps.`
 					: prompt,
 			});
-			const deadline = setTimeout(
-				() => this.sdp.reject(new BoardFault("Voice didn’t answer. Try reconnecting.")),
-				12000,
+			const deadline = scheduleClockTimeout(12000, () =>
+				this.sdp.reject(new BoardFault("Voice didn’t answer. Try reconnecting.")),
 			);
-			const answer = await this.sdp.promise.finally(() => clearTimeout(deadline));
+			const answer = await this.sdp.promise.finally(() => deadline.cancel());
 			this.check();
-			clearTimeout(this.setupTimer);
+			this.setupTimer?.cancel();
 			this.videoAccepted =
 				this.visuals &&
 				answer
@@ -621,9 +625,9 @@ export class VoiceCall {
 					);
 			this.accepted = true;
 			this.ping();
-			this.recheck = setInterval(() => {
+			this.recheck = scheduleClockInterval(15000, () => {
 				if (this.ended) return;
-				if (Date.now() - this.lastPing > 35000) {
+				if (clockNowMs() - this.lastPing > 35000) {
 					this.stop("Voice stopped because the window disconnected.");
 					return;
 				}
@@ -635,7 +639,7 @@ export class VoiceCall {
 					.finally(() => {
 						this.verifying = false;
 					});
-			}, 15000);
+			});
 			return answer;
 		} catch (e) {
 			this.stop(reason(e));
@@ -672,8 +676,8 @@ export class VoiceCall {
 		this.context = "";
 		this.finalAnswer = "";
 		this.lastFinding = undefined;
-		clearTimeout(this.setupTimer);
-		clearInterval(this.recheck);
+		this.setupTimer?.cancel();
+		this.recheck?.cancel();
 		this.sdp.reject(new BoardFault(message || "The call ended."));
 		this.notify({ kind: "ended", message });
 		const pipe = this.pipe;

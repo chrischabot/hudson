@@ -4,6 +4,27 @@ import type { Artifact, ArtifactKind, ArtifactRef } from "@hudson/protocol/ssp/r
 import type { SqliteReadSyncTx } from "@hudson/store/sqlite";
 import { ownerVisible } from "./frontstage.ts";
 
+const VERIFIED_BYTES_BRAND: unique symbol = Symbol("@hudson/project/VerifiedBytes");
+
+type VerifiedBytes = Uint8Array & {
+	readonly [VERIFIED_BYTES_BRAND]: string;
+};
+
+type VerifiedBytesOutcome =
+	| { readonly _tag: "Verified"; readonly bytes: VerifiedBytes }
+	| { readonly _tag: "Corrupt"; readonly expectedDigest: string; readonly actualDigest: string };
+
+export function verifyArtifactBytes(
+	bytes: Uint8Array,
+	expectedDigest: string,
+): VerifiedBytesOutcome {
+	const actualDigest = sha256Hex(bytes);
+	if (actualDigest !== expectedDigest) {
+		return { _tag: "Corrupt", expectedDigest, actualDigest };
+	}
+	return { _tag: "Verified", bytes: bytes as VerifiedBytes };
+}
+
 const TYPES: Readonly<Record<string, readonly [ArtifactKind, string]>> = {
 	html: ["page", "text/html"],
 	htm: ["page", "text/html"],
@@ -28,12 +49,30 @@ const TYPES: Readonly<Record<string, readonly [ArtifactKind, string]>> = {
 	log: ["text", "text/plain"],
 };
 
-interface StoredArtifact {
+interface RawStoredArtifact {
 	readonly digest: string;
 	readonly name: string;
 	readonly bytes: Uint8Array;
 	readonly readyAt: number | null;
 }
+
+interface StoredArtifact {
+	readonly digest: string;
+	readonly name: string;
+	readonly bytes: VerifiedBytes;
+	readonly readyAt: number | null;
+}
+
+type ArtifactReadResult =
+	| { readonly _tag: "Verified"; readonly artifact: StoredArtifact }
+	| {
+			readonly _tag: "Corrupt";
+			readonly digest: string;
+			readonly name: string;
+			readonly readyAt: number | null;
+			readonly actualDigest: string;
+	  }
+	| { readonly _tag: "Missing" };
 
 const typeOf = (name: string): readonly [ArtifactKind, string] =>
 	TYPES[name.toLowerCase().split(".").at(-1) ?? ""] ?? ["file", "application/octet-stream"];
@@ -46,7 +85,7 @@ const spoken = (name: string) => {
 	return words ? words[0]?.toUpperCase() + words.slice(1) : name;
 };
 
-const pageTitle = (bytes: Uint8Array) =>
+const pageTitle = (bytes: VerifiedBytes) =>
 	/<title[^>]*>([^<]{1,120})<\/title>/iu
 		.exec(new TextDecoder().decode(bytes.subarray(0, 8_192)))?.[1]
 		?.replace(/\s+/gu, " ")
@@ -54,14 +93,18 @@ const pageTitle = (bytes: Uint8Array) =>
 
 export const artifactRef = (
 	source: string,
-	{ bytes, digest, name }: Pick<StoredArtifact, "bytes" | "digest" | "name">,
+	{
+		bytes,
+		digest,
+		name,
+	}: { readonly digest: string; readonly name: string; readonly bytes?: VerifiedBytes | undefined },
 ): ArtifactRef => {
 	const [kind] = typeOf(name);
 	return {
 		source: source as ArtifactRef["source"],
 		digest,
 		name,
-		title: (kind === "page" && pageTitle(bytes)) || spoken(name),
+		title: (kind === "page" && bytes !== undefined && pageTitle(bytes)) || spoken(name),
 		kind,
 	};
 };
@@ -78,7 +121,7 @@ export const studyKind = (tx: SqliteReadSyncTx, digest: string) =>
 	tx.get<{ kind: "sketch" | "generated" }>("SELECT kind FROM study_files WHERE digest=?", digest)
 		?.kind;
 
-function storedArtifact(tx: SqliteReadSyncTx, digest: string): StoredArtifact | undefined {
+function rawStoredArtifact(tx: SqliteReadSyncTx, digest: string): RawStoredArtifact | undefined {
 	const published = tx.get<{ name: string; bytes: string; at: number | null }>(
 		`SELECT a.name,a.bytes,(SELECT max(t.settled_ms) FROM executive_member_terminals t WHERE t.child_run_id=a.run) AS at
 		FROM mission_artifacts a JOIN missions m ON m.id=a.mission AND m.generation=a.generation
@@ -112,11 +155,33 @@ function storedArtifact(tx: SqliteReadSyncTx, digest: string): StoredArtifact | 
 		: undefined;
 }
 
-const intact = ({ bytes, digest }: StoredArtifact) => sha256Hex(bytes) === digest;
+export function readArtifactVerified(tx: SqliteReadSyncTx, digest: string): ArtifactReadResult {
+	const raw = rawStoredArtifact(tx, digest);
+	if (!raw) return { _tag: "Missing" };
+	const checked = verifyArtifactBytes(raw.bytes, raw.digest);
+	if (checked._tag === "Corrupt") {
+		return {
+			_tag: "Corrupt",
+			digest: raw.digest,
+			name: raw.name,
+			readyAt: raw.readyAt,
+			actualDigest: checked.actualDigest,
+		};
+	}
+	return {
+		_tag: "Verified",
+		artifact: {
+			digest: raw.digest,
+			name: raw.name,
+			bytes: checked.bytes,
+			readyAt: raw.readyAt,
+		},
+	};
+}
 
 export function readArtifact(tx: SqliteReadSyncTx, digest: string): StoredArtifact | undefined {
-	const stored = storedArtifact(tx, digest);
-	return stored && intact(stored) ? stored : undefined;
+	const res = readArtifactVerified(tx, digest);
+	return res._tag === "Verified" ? res.artifact : undefined;
 }
 
 // invariant(mission-control-04): a damaged file keeps its place and its name in every list, so its loss shows, and nothing is read from its bytes.
@@ -125,8 +190,8 @@ export function findArtifactRef(
 	source: string,
 	digest: string,
 ): ArtifactRef | undefined {
-	const stored = storedArtifact(tx, digest);
-	return (
-		stored && artifactRef(source, intact(stored) ? stored : { ...stored, bytes: new Uint8Array() })
-	);
+	const res = readArtifactVerified(tx, digest);
+	if (res._tag === "Missing") return undefined;
+	if (res._tag === "Verified") return artifactRef(source, res.artifact);
+	return artifactRef(source, { digest: res.digest, name: res.name });
 }

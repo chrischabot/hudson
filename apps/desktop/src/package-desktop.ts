@@ -21,6 +21,8 @@ import { basename, dirname, join } from "node:path";
 import { parseArgs } from "node:util";
 import type { ReleaseTarget, StandardReleaseChannel } from "@hudson/protocol/release";
 import { type SignedReleaseFiles, signRelease } from "@hudson/protocol/release-signing";
+import * as Clock from "effect/Clock";
+import * as Effect from "effect/Effect";
 import {
 	auditElectronV1Fuses,
 	DESKTOP_V1_FUSE_VERSION,
@@ -416,7 +418,7 @@ function signMacBundleInsideOut(
 function notarizeMacBundle(root: string, outDir: string, profile: string): void {
 	const archive = join(
 		outDir,
-		`${basename(root, ".app")}-${process.pid}-${Date.now()}.notarize.zip`,
+		`${basename(root, ".app")}-${process.pid}-${Effect.runSync(Clock.currentTimeMillis)}.notarize.zip`,
 	);
 	try {
 		run(["ditto", "-c", "-k", "--keepParent", root, archive]);

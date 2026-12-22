@@ -26,6 +26,7 @@ import {
 	DesktopUpdateError,
 } from "./fuses-and-packaging.ts";
 import { type DesktopNativeContext, type NativeHandlers, writeFileAtomic } from "./native.ts";
+import { scheduleClockTimeout } from "./whiteboard/session-gate.ts";
 
 export interface DesktopUpdaterOptions {
 	readonly origin: string;
@@ -85,13 +86,13 @@ const runToExit = (command: readonly string[], timeoutMs: number) =>
 		const finish = (code: number) => {
 			if (settled) return;
 			settled = true;
-			clearTimeout(timer);
+			timer.cancel();
 			resolve(code);
 		};
-		const timer = setTimeout(() => {
+		const timer = scheduleClockTimeout(timeoutMs, () => {
 			child.kill("SIGKILL");
 			finish(1);
-		}, timeoutMs);
+		});
 		child.once("error", () => finish(1));
 		child.once("close", (code) => finish(code ?? 1));
 	});

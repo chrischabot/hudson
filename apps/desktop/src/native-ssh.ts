@@ -23,6 +23,7 @@ import {
 	toBytes,
 	writeFileAtomic,
 } from "./native.ts";
+import { type ClockTimerHandle, scheduleClockTimeout } from "./whiteboard/session-gate.ts";
 
 interface SshHostRecord {
 	readonly alias: string;
@@ -111,7 +112,7 @@ export function makeSshHandlers(
 		{
 			readonly windowId: string | undefined;
 			readonly child: ChildProcess;
-			readonly timer: ReturnType<typeof setTimeout>;
+			readonly timer: ClockTimerHandle;
 		}
 	>();
 
@@ -564,7 +565,7 @@ export function makeSshHandlers(
 				if (existing.windowId !== sender.windowId) {
 					return fail("hudson:service:ssh-linger", "That terminal is already open.");
 				}
-				clearTimeout(existing.timer);
+				existing.timer.cancel();
 				existing.child.kill("SIGTERM");
 				lingers.delete(input.id);
 			}
@@ -591,11 +592,11 @@ export function makeSshHandlers(
 					env: { ...process.env, HUDSON_SSH_ASKPASS_SOCKET: askpassSocket },
 				},
 			);
-			const timer = setTimeout(() => child.kill("SIGTERM"), 300_000);
+			const timer = scheduleClockTimeout(300_000, () => child.kill("SIGTERM"));
 			lingers.set(input.id, { windowId: sender.windowId, child, timer });
 			let settled = false;
 			const cleanup = () => {
-				clearTimeout(timer);
+				timer.cancel();
 				if (lingers.get(input.id)?.child === child) lingers.delete(input.id);
 			};
 			const forward = (chunk: Uint8Array) =>
@@ -658,7 +659,7 @@ export function makeSshHandlers(
 				);
 			}
 			if (linger !== undefined) {
-				clearTimeout(linger.timer);
+				linger.timer.cancel();
 				linger.child.kill("SIGTERM");
 				lingers.delete(id);
 			}

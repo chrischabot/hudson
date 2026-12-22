@@ -7,7 +7,7 @@
 		"apps/control/src/worker.ts": 3069,
 		"apps/desktop/src/ipc-router.ts": 888,
 		"apps/desktop/src/multi-window.ts": 827,
-		"apps/desktop/src/renderer.ts": 1146,
+		"apps/desktop/src/renderer.ts": 1145,
 		"apps/desktop/src/utility-connector.ts": 1246,
 		"apps/site/src/build.ts": 803,
 		"apps/site/src/install-downloads.ts": 1033,

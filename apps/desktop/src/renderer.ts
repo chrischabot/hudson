@@ -356,18 +356,17 @@ export function mountDesktopRenderer(
 							for (;;) {
 								if (rendererDisposed) return null;
 								if (!leaderActive) {
-									if (multiWindowReady === undefined) {
-										pendingLeaderDrain = true;
-									}
+									if (multiWindowReady === undefined) pendingLeaderDrain = true;
 									const pendingId = pendingFollowerRequestIds.values().next().value;
-									if (pendingId !== undefined) {
-										notifyFollowerEnqueued(pendingId);
-									}
+									if (pendingId !== undefined) notifyFollowerEnqueued(pendingId);
 									return null;
 								}
 								const current = activeOutboxLeases.get(lockName);
 								if (current !== undefined) {
-									if (current.token === null || Date.now() <= current.token.expiresAt) {
+									if (
+										current.token === null ||
+										(yield* Clock.currentTimeMillis) <= current.token.expiresAt
+									) {
 										yield* Effect.callback<void>((resume) => {
 											const wake = () => resume(Effect.void);
 											current.waiters.push(wake);

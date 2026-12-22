@@ -1,5 +1,6 @@
 import { type CodexPipe, type Incoming, isolatedCodex, privateDirectory } from "./codex-pipe.ts";
 import { BoardFault } from "./document.ts";
+import { type ClockTimerHandle, scheduleClockTimeout } from "./session-gate.ts";
 
 const idle = 10 * 60_000;
 
@@ -11,15 +12,14 @@ interface Route {
 export class CodexStandby {
 	private readonly dir = privateDirectory();
 	private readonly ready: Promise<CodexPipe>;
-	private readonly timer: ReturnType<typeof setTimeout>;
+	private readonly timer: ClockTimerHandle;
 	private pipe: CodexPipe | undefined;
 	private route: Route | undefined;
 	private taken = false;
 	private dropped = false;
 
 	constructor(private readonly gone: (standby: CodexStandby) => void) {
-		this.timer = setTimeout(() => this.drop(), idle);
-		this.timer.unref?.();
+		this.timer = scheduleClockTimeout(idle, () => this.drop());
 		this.ready = isolatedCodex(
 			this.dir.path,
 			(pipe) => {
@@ -46,7 +46,8 @@ export class CodexStandby {
 		if (id !== undefined) this.pipe?.respond(id);
 		else if (
 			method === "model/rerouted" ||
-			(method === "account/updated" && params.authMode !== "chatgpt")
+			(method === "account/updated" &&
+				!(this.pipe?.onAccountUpdated(params) ?? params.authMode === "chatgpt"))
 		)
 			this.drop();
 	};
@@ -59,7 +60,7 @@ export class CodexStandby {
 	async take(route: Route) {
 		if (this.taken || this.dropped) return undefined;
 		this.taken = true;
-		clearTimeout(this.timer);
+		this.timer.cancel();
 		const pipe = await this.ready.catch(() => undefined);
 		if (!pipe || this.dropped) {
 			this.drop();
@@ -73,7 +74,7 @@ export class CodexStandby {
 	drop() {
 		if (this.dropped || this.route) return;
 		this.dropped = true;
-		clearTimeout(this.timer);
+		this.timer.cancel();
 		this.pipe?.close();
 		try {
 			this.dir.release();

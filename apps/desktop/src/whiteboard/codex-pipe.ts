@@ -2,7 +2,14 @@ import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
+import * as Effect from "effect/Effect";
 import { BoardFault } from "./document.ts";
+import {
+	type ClockTimerHandle,
+	makeCodexSessionGate,
+	scheduleClockTimeout,
+	type VerifiedCodexSession,
+} from "./session-gate.ts";
 
 export type Fields = Record<string, unknown>;
 export const record = (input: unknown): Fields =>
@@ -62,18 +69,17 @@ function fault(value: unknown) {
 interface Pending {
 	readonly resolve: (result: Fields) => void;
 	readonly reject: (error: BoardFault) => void;
-	readonly timer: ReturnType<typeof setTimeout>;
+	readonly timer: ClockTimerHandle;
 }
 
 export type Incoming = (method: string, params: Fields, id?: string | number) => void;
 export class CodexPipe {
 	private readonly child: ChildProcessWithoutNullStreams;
 	private readonly pending = new Map<number, Pending>();
+	private readonly sessionGate = Effect.runSync(makeCodexSessionGate());
 	private serial = 0;
 	private model: string | undefined;
 	private listedModels: readonly Fields[] | undefined;
-	private accountId: string | undefined;
-	private balance: number | undefined;
 	private closed = false;
 	private buffer = "";
 	constructor(
@@ -150,7 +156,7 @@ export class CodexPipe {
 				} else if (typeof id === "number") {
 					const waiting = this.pending.get(id);
 					if (waiting) {
-						clearTimeout(waiting.timer);
+						waiting.timer.cancel();
 						this.pending.delete(id);
 						if (msg.error) waiting.reject(fault(record(msg.error).message));
 						else waiting.resolve(record(msg.result));
@@ -185,10 +191,10 @@ export class CodexPipe {
 			return Promise.reject(new BoardFault("Codex is busy. Wait a moment before asking again."));
 		return new Promise((resolve, reject) => {
 			const id = ++this.serial;
-			const timer = setTimeout(() => {
+			const timer = scheduleClockTimeout(timeout, () => {
 				this.pending.delete(id);
 				reject(new BoardFault(stopped));
-			}, timeout);
+			});
 			this.pending.set(id, { resolve, reject, timer });
 			this.send({ method, id, params });
 		});
@@ -315,37 +321,32 @@ export class CodexPipe {
 		return names;
 	}
 
-	async authorize() {
-		const account = record((await this.rpc("account/read", { refreshToken: false })).account);
-		if (account.type !== "chatgpt")
-			throw new BoardFault(
-				"Sign in to Codex with ChatGPT. Whiteboard voice never uses an API key.",
-			);
-		if (!includedPlan(account.planType))
-			throw new BoardFault("Whiteboard voice requires included usage on a personal ChatGPT plan.");
-		const usage = await this.rpc(
-			"account/rateLimits/read",
-			{ excludeResetCreditDetails: true, supportsLunaReserve: false },
-			9000,
+	async authorize(): Promise<VerifiedCodexSession> {
+		return Effect.runPromise(
+			this.sessionGate.verify(
+				Effect.tryPromise({
+					try: () => this.rpc("account/read", { refreshToken: false }),
+					catch: (error) => (error instanceof BoardFault ? error : new BoardFault(limit)),
+				}),
+				Effect.tryPromise({
+					try: () =>
+						this.rpc(
+							"account/rateLimits/read",
+							{ excludeResetCreditDetails: true, supportsLunaReserve: false },
+							9000,
+						),
+					catch: (error) => (error instanceof BoardFault ? error : new BoardFault(limit)),
+				}),
+			),
 		);
-		if (typeof usage.accountId !== "string" || !usage.accountId.trim()) throw new BoardFault(limit);
-		if (this.accountId && this.accountId !== usage.accountId)
-			throw new BoardFault("Your Codex account changed. Reconnect to start a new conversation.");
-		this.accountId = usage.accountId;
-		const limits = record(usage.rateLimits);
-		if (usage.ordinaryUsageAllowed !== true || !this.usable(limits, true))
-			throw new BoardFault(limit);
 	}
 
 	usable(limits: Fields, requireWindow = false) {
-		if (limits.planType != null && !includedPlan(limits.planType)) return false;
-		const reported = record(limits.credits).balance;
-		if (typeof reported === "string" && reported.trim() && Number.isFinite(Number(reported))) {
-			const next = Number(reported);
-			if (this.balance !== undefined && next < this.balance) return false;
-			this.balance = next;
-		}
-		return usable(limits, requireWindow);
+		return Effect.runSync(this.sessionGate.checkLimits(limits, requireWindow));
+	}
+
+	onAccountUpdated(params: Fields): boolean {
+		return Effect.runSync(this.sessionGate.onAccountUpdated(params));
 	}
 
 	private abort(e: BoardFault) {
@@ -358,7 +359,7 @@ export class CodexPipe {
 		if (this.closed) return;
 		this.closed = true;
 		for (const waiting of this.pending.values()) {
-			clearTimeout(waiting.timer);
+			waiting.timer.cancel();
 			waiting.reject(new BoardFault(stopped));
 		}
 		this.pending.clear();
@@ -366,30 +367,12 @@ export class CodexPipe {
 		const child = this.child;
 		child.stdin.end();
 		if (child.exitCode === null && child.signalCode === null) {
-			const timer = setTimeout(() => {
+			const timer = scheduleClockTimeout(1800, () => {
 				if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-			}, 1800);
-			timer.unref();
-			child.once("exit", () => clearTimeout(timer));
+			});
+			child.once("exit", () => timer.cancel());
 		}
 	}
-}
-
-function includedPlan(plan: unknown) {
-	return (
-		typeof plan === "string" && ["free", "go", "plus", "pro", "prolite", "promax"].includes(plan)
-	);
-}
-function usable(limits: Fields, requireWindow: boolean) {
-	const main = record(limits.primary).usedPercent;
-	const secondary = record(limits.secondary).usedPercent;
-	const valid = (v: unknown) => typeof v === "number" && v >= 0 && v < 95;
-	return (
-		!limits.rateLimitReachedType &&
-		!limits.spendControlReached &&
-		(main === undefined ? !requireWindow : valid(main)) &&
-		(secondary === undefined || valid(secondary))
-	);
 }
 
 export async function isolatedCodex(

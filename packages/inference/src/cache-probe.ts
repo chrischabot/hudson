@@ -1,5 +1,6 @@
 import { canonicalJson, sha256Hex } from "@hudson/protocol/canonical";
 import { mintUuidv7 } from "@hudson/shared/identity";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -205,7 +206,7 @@ export async function observeCacheProbe(
 		],
 		tool_choice: roundTrip ? "none" : { type: "function", name: "confirm_sample" },
 	});
-	const startMs = Date.now();
+	const startMs = Effect.runSync(Clock.currentTimeMillis);
 	if (startMs >= input.deadlineMs) throw new Error("Qualification time budget exhausted.");
 	const response = await exchange({
 		method: "POST",
@@ -246,7 +247,7 @@ export async function observeCacheProbe(
 		ttl: input.ttl,
 		status: response.status,
 		startMs,
-		endMs: Date.now(),
+		endMs: Effect.runSync(Clock.currentTimeMillis),
 		bodyDigest: sha256Hex(body),
 		keyDigest: sha256Hex(input.key),
 		inputTokens: terminal?.usage?.input_tokens ?? 0,

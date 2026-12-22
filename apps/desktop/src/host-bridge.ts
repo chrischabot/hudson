@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { OwnerSocketRefusal, openOwnerSocket } from "@hudson/client/owner-socket";
 import { makePlatformError, type PlatformError } from "@hudson/platform/errors";
 import * as Effect from "effect/Effect";
+import { scheduleClockTimeout } from "./whiteboard/session-gate.ts";
 
 export interface HudsonCliResult {
 	readonly code: number;
@@ -98,7 +99,7 @@ export function makeDesktopHostBridge(options: {
 			let stderr = "";
 			const outLines = lines(run.onStdoutLine);
 			const errLines = lines(run.onStderrLine);
-			const timer = setTimeout(() => child.kill("SIGTERM"), run.timeoutMs ?? 60_000);
+			const timer = scheduleClockTimeout(run.timeoutMs ?? 60_000, () => child.kill("SIGTERM"));
 			child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
 				if (stdout.length < 262_144) stdout += chunk;
 				outLines(chunk);
@@ -109,7 +110,7 @@ export function makeDesktopHostBridge(options: {
 			});
 			child.stdin.end(run.stdin ?? "");
 			child.once("error", (error) => {
-				clearTimeout(timer);
+				timer.cancel();
 				resume(
 					Effect.fail(
 						makePlatformError(
@@ -123,7 +124,7 @@ export function makeDesktopHostBridge(options: {
 				);
 			});
 			child.once("close", (code) => {
-				clearTimeout(timer);
+				timer.cancel();
 				resume(Effect.succeed({ code: code ?? 1, stdout, stderr }));
 			});
 			return Effect.sync(() => {

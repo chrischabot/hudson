@@ -20,6 +20,7 @@ import { BoardFault } from "./document.ts";
 import { type Folder, folderIndex, verifyFolder } from "./folder.ts";
 import { Investigators } from "./investigators.ts";
 import { type ProjectAccess, projectIndex, verifyProject } from "./project.ts";
+import { scheduleClockTimeout } from "./session-gate.ts";
 
 export const Question = Schema.Struct({
 	question: Schema.NonEmptyString.check(Schema.isMaxLength(1024), Schema.isPattern(/\S/u)),
@@ -66,11 +67,10 @@ function launch(host: DesktopHostBridge, dir: string, signal: AbortSignal) {
 	const stop = () => {
 		child.stdin.end();
 		if (child.exitCode === null && child.signalCode === null) {
-			const timer = setTimeout(() => {
+			const timer = scheduleClockTimeout(1800, () => {
 				if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-			}, 1800);
-			timer.unref();
-			child.once("close", () => clearTimeout(timer));
+			});
+			child.once("close", () => timer.cancel());
 		}
 	};
 	signal.addEventListener("abort", stop, { once: true });

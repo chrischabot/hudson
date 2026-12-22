@@ -5,6 +5,7 @@ import { makePlatformError } from "@hudson/platform/errors";
 import * as Effect from "effect/Effect";
 import { DESKTOP_HARDENED_WEB_PREFERENCES } from "./main.ts";
 import { fail, idOf, type NativeHandlers, writeFileAtomic } from "./native.ts";
+import { type ClockTimerHandle, scheduleClockTimeout } from "./whiteboard/session-gate.ts";
 
 export interface WindowBounds {
 	readonly x?: number;
@@ -296,7 +297,7 @@ export function createDesktopWindows(options: DesktopWindowsOptions) {
 		? readWindowBounds(options.boundsPath)
 		: undefined;
 	let lastWrittenJson = latestBounds !== undefined ? JSON.stringify(latestBounds) : "";
-	let saveTimer: ReturnType<typeof setTimeout> | undefined;
+	let saveTimer: ClockTimerHandle | undefined;
 	let boundsDirty = false;
 
 	const live = (windowId: string | undefined) => {
@@ -327,7 +328,7 @@ export function createDesktopWindows(options: DesktopWindowsOptions) {
 	};
 	const flushBounds = (preferredWindow?: BrowserWindowLike) => {
 		if (saveTimer !== undefined) {
-			clearTimeout(saveTimer);
+			saveTimer.cancel();
 			saveTimer = undefined;
 		}
 		const liveWindow =
@@ -356,11 +357,11 @@ export function createDesktopWindows(options: DesktopWindowsOptions) {
 			boundsDirty = true;
 		}
 		if (options.boundsPath === undefined) return;
-		if (saveTimer !== undefined) clearTimeout(saveTimer);
-		saveTimer = setTimeout(() => {
+		saveTimer?.cancel();
+		saveTimer = scheduleClockTimeout(BOUNDS_SAVE_DEBOUNCE_MS, () => {
 			saveTimer = undefined;
 			flushBounds(window);
-		}, BOUNDS_SAVE_DEBOUNCE_MS);
+		});
 	};
 
 	const send = (channel: DesktopIpcEventChannel, payload: unknown, windowId?: string) =>

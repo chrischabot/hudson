@@ -1,4 +1,5 @@
 import type { Transport } from "@modelcontextprotocol/client";
+import { attachWireEnvelopeTap } from "./wire-envelope-tap.ts";
 
 const isRow = (value: unknown): value is Readonly<Record<string, unknown>> =>
 	typeof value === "object" && value !== null && !Array.isArray(value);
@@ -6,7 +7,7 @@ const isRow = (value: unknown): value is Readonly<Record<string, unknown>> =>
 const asField = (value: unknown) => (isRow(value) ? value : {});
 
 interface PrivateFields {
-	readonly watch: (transport: Transport) => void;
+	readonly watch: (transport: Transport) => () => void;
 	readonly mark: (id: string | number | undefined, fields: unknown) => unknown;
 }
 
@@ -14,20 +15,20 @@ interface PrivateFields {
 export function privateFields(): PrivateFields {
 	const marked = new Map<string, readonly string[]>();
 	return {
-		watch: (transport) => {
-			const receive = transport.onmessage;
-			transport.onmessage = (message, extra) => {
-				if ("method" in message && "id" in message && message.method === "elicitation/create") {
-					const schema = message.params?.requestedSchema;
-					const properties = isRow(schema) ? schema.properties : undefined;
-					const names = Object.entries(isRow(properties) ? properties : {})
-						.filter(([, field]) => isRow(field) && field.writeOnly === true)
-						.map(([name]) => name);
-					if (names.length > 0) marked.set(String(message.id), names);
-				}
-				receive?.(message, extra);
-			};
-		},
+		watch: (transport) =>
+			attachWireEnvelopeTap(transport, {
+				onIncoming: (message) => {
+					if ("method" in message && "id" in message && message.method === "elicitation/create") {
+						const schema = message.params?.requestedSchema;
+						const properties = isRow(schema) ? schema.properties : undefined;
+						const names = Object.entries(isRow(properties) ? properties : {})
+							.filter(([, field]) => isRow(field) && field.writeOnly === true)
+							.map(([name]) => name);
+						if (names.length > 0) marked.set(String(message.id), names);
+					}
+					return undefined;
+				},
+			}),
 		mark: (id, fields) => {
 			const names = marked.get(String(id)) ?? [];
 			marked.delete(String(id));

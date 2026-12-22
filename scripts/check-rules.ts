@@ -33,8 +33,9 @@ const ALLOWED_WORKSPACE_IMPORTS: Record<string, ReadonlySet<string>> = {
 	"ui-tui": s("protocol shared client platform ui-logic"),
 };
 const CLOCKED_PACKAGES = s(
-	"events store policy channels agent host hub platform ui-logic ui elements ui-tui",
+	"events store policy inference channels agent host hub platform ui-logic ui elements ui-tui",
 );
+const CLOCKED_APPS = s("desktop");
 const AMBIENT_TIME = /\b(?:Date\.now|setTimeout|setInterval)\s*\(/gu;
 const APP_PACKAGE_NAMES = s(
 	"cli control desktop healer mobile site telemetry-endpoint update web workbench",
@@ -271,6 +272,9 @@ export function checkDagAndGuards(
 				importRe,
 				errors,
 			);
+			if (CLOCKED_APPS.has(pkg))
+				for (const [call] of source.matchAll(AMBIENT_TIME))
+					errors.push(`${rel}: ${call}) bypasses Effect's Clock, which its tests control`);
 		}
 	}
 	return errors;

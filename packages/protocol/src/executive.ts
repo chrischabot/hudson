@@ -116,6 +116,14 @@ export const MissionBriefingPacket = Schema.Struct({
 	audience: Audience,
 	...MissionSettlementFields.fields,
 });
+const BrandedMissionBriefingPacket = MissionBriefingPacket.pipe(
+	Schema.brand("MissionBriefingPacket"),
+);
+
+export const decodeMissionBriefingPacketStrict = Schema.decodeUnknownSync(
+	BrandedMissionBriefingPacket,
+	{ onExcessProperty: "error" },
+);
 const MissionRef = {
 	missionId: Ulid,
 	generation: PositiveInt,

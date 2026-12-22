@@ -7,6 +7,7 @@ import {
 	ControlPlaneDiscoveryLive,
 	ControlPlaneFetchPort,
 } from "@hudson/shared/discovery";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import {
@@ -267,7 +268,9 @@ export function makeAccountHandlers(
 										headers: {
 											"content-type": "application/json",
 											"x-hudson-account": host.accountId,
-											"x-hudson-passkey-expires": String(Date.now() + 600_000),
+											"x-hudson-passkey-expires": String(
+												Effect.runSync(Clock.currentTimeMillis) + 600_000,
+											),
 										},
 										body: JSON.stringify(assertion.proof),
 										redirect: "error",
