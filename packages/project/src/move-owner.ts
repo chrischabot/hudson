@@ -1,16 +1,31 @@
-import type { SqliteConnection } from "@hudson/store/sqlite";
+import type { HostPrincipalId, OwnerPrincipalId } from "@hudson/protocol/ids";
+import type { SqliteConnection, SqliteReadSyncTx } from "@hudson/store/sqlite";
 
-const OWN_WORK = [
-	"document_drafts",
-	"document_steps",
-	"document_passages",
-	"review_notes",
-	"review_jobs",
-] as const;
+const SAFE_TABLE_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/u;
 
-// invariant(mission-control-28): a person is known by the key of the computer they sit at, so what they wrote for themselves is handed to their name on the new computer when the project arrives there. Work already kept under that name stays.
-export const bringOwnWork = (conn: SqliteConnection, from: string, to: string) =>
+function discoverOwnerScopedTables(tx: SqliteReadSyncTx): readonly string[] {
+	const tables = tx
+		.all<{ readonly name: string }>(
+			"SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name ASC",
+		)
+		.map((row) => row.name)
+		.filter((name) => SAFE_TABLE_NAME.test(name));
+	const owned: string[] = [];
+	for (const table of tables) {
+		const cols = tx.all<{ readonly name: string }>(`PRAGMA table_info("${table}")`);
+		if (cols.some((col) => col.name === "owner")) owned.push(table);
+	}
+	return owned;
+}
+
+// invariant(mission-control-28): owner-scoped work (drafts, steps, passages, reviews, sittings, and future owner tables) is discovered from sqlite_master rather than a hand-maintained list so host-to-owner principal rewrites never strand a table on move.
+export const bringOwnWork = (
+	conn: SqliteConnection,
+	from: HostPrincipalId | OwnerPrincipalId | string,
+	to: OwnerPrincipalId | HostPrincipalId | string,
+) =>
 	conn.writeImmediate((tx) => {
-		for (const table of OWN_WORK)
-			tx.run(`UPDATE OR IGNORE ${table} SET owner=? WHERE owner=?`, to, from);
+		for (const table of discoverOwnerScopedTables(tx)) {
+			tx.run(`UPDATE OR IGNORE "${table}" SET owner = ? WHERE owner = ?`, to, from);
+		}
 	});

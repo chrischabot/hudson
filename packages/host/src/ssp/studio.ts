@@ -4,9 +4,9 @@ import { RefusalSignal } from "@hudson/project/refusals";
 import { reserveSitting, type SittingWho, settleSitting } from "@hudson/project/sittings";
 import { canonicalJson } from "@hudson/protocol/canonical";
 import type { SspParams } from "@hudson/protocol/ssp";
-import type { SqliteSyncTx } from "@hudson/store/sqlite";
 import * as Effect from "effect/Effect";
 import { generateDaemonUlid, mapStoreErr } from "../call-support.ts";
+import { type FencedWriteTx, makeCustodyAuthority } from "../custody-authority.ts";
 import { HostCallError } from "../errors.ts";
 import { sittingKey } from "../studio.ts";
 import { contracted, type SspCall, type SspDeps, type SspHandlers } from "./context.ts";
@@ -21,6 +21,7 @@ const unavailable = (error: { readonly message: string; readonly cause?: unknown
 
 export const makeStudioHandlers = (deps: SspDeps): SspHandlers => {
 	const { identity, missionHome, store, studio } = deps;
+	const custody = makeCustodyAuthority(missionHome);
 	const ownerOf = (call: SspCall) => {
 		const principal = (call.req as { readonly principalId?: unknown }).principalId;
 		return typeof principal === "string" && principal.length > 0 ? principal : identity.principalId;
@@ -62,23 +63,21 @@ export const makeStudioHandlers = (deps: SspDeps): SspHandlers => {
 					? "The orchestrator"
 					: (place.contributor?.called ?? member.agent?.name ?? "The designer");
 			const who = { name, role, remembers: yield* localNative(member.threadId) };
-			const reserved = yield* missionHome
-				.maintenanceConnection(scope, (db) =>
-					db.writeImmediate((tx) =>
-						reserveSitting(
-							tx,
-							{
-								owner,
-								placeId,
-								source: member.threadId,
-								threadId: `thr_${generateDaemonUlid(nowMs)}`,
-								who,
-							},
-							nowMs,
-						),
+			const reserved = yield* custody
+				.withHomeWrite(scope, "studio_sitting", (tx) =>
+					reserveSitting(
+						tx,
+						{
+							owner,
+							placeId,
+							source: member.threadId,
+							threadId: `thr_${generateDaemonUlid(nowMs)}`,
+							who,
+						},
+						nowMs,
 					),
 				)
-				.pipe(Effect.mapError(unavailable));
+				.pipe(Effect.mapError((error) => unavailable(error as Parameters<typeof unavailable>[0])));
 			const threadId = reserved.thread_id;
 			if (reserved.ready === 1) return { threadId };
 			const title = `${place.path.at(-1)}, with ${name === "The orchestrator" ? "the orchestrator" : name}`;
@@ -123,22 +122,20 @@ export const makeStudioHandlers = (deps: SspDeps): SspHandlers => {
 			yield* store
 				.setKv(sittingKey(threadId), JSON.parse(canonicalJson({ scope })))
 				.pipe(Effect.mapError(mapStoreErr));
-			yield* missionHome
-				.maintenanceConnection(scope, (db) =>
-					db.writeImmediate((tx) => settleSitting(tx, reserved.id, threadId, who, nowMs)),
+			yield* custody
+				.withHomeWrite(scope, "studio_sitting", (tx) =>
+					settleSitting(tx, reserved.id, threadId, who, nowMs),
 				)
-				.pipe(Effect.mapError(unavailable));
+				.pipe(Effect.mapError((error) => unavailable(error as Parameters<typeof unavailable>[0])));
 			return { threadId };
 		});
 
-	const send = (scope: string, work: (tx: SqliteSyncTx) => void) =>
-		missionHome
-			.maintenanceConnection(scope, (db) => db.writeImmediate(work))
-			.pipe(
-				Effect.mapError(unavailable),
-				Effect.tap(() => Effect.sync(() => deps.onMissionWake?.(scope))),
-				Effect.as({ sent: true as const }),
-			);
+	const send = (scope: string, work: (tx: FencedWriteTx) => void) =>
+		custody.withHomeWrite(scope, "studio_direction", work).pipe(
+			Effect.mapError((error) => unavailable(error as Parameters<typeof unavailable>[0])),
+			Effect.tap(() => Effect.sync(() => deps.onMissionWake?.(scope))),
+			Effect.as({ sent: true as const }),
+		);
 
 	return {
 		"studio.open": contracted((call) => {

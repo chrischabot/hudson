@@ -62,6 +62,12 @@ export const PrincipalIdString = prefixedPattern("p_", PRINCIPAL_PATTERN);
 export const PrincipalId = PrincipalIdString.pipe(Schema.brand("PrincipalId"));
 export type PrincipalId = typeof PrincipalId.Type;
 
+export const OwnerPrincipalId = PrincipalIdString.pipe(Schema.brand("OwnerPrincipalId"));
+export type OwnerPrincipalId = typeof OwnerPrincipalId.Type;
+
+export const HostPrincipalId = PrincipalIdString.pipe(Schema.brand("HostPrincipalId"));
+export type HostPrincipalId = typeof HostPrincipalId.Type;
+
 export const DeviceId = prefixedPattern("p_", PRINCIPAL_PATTERN).pipe(Schema.brand("DeviceId"));
 export type DeviceId = typeof DeviceId.Type;
 

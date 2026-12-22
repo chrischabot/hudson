@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import ts from "typescript-ast";
+import { checkCustodySqlNode } from "./check-custody-guard.ts";
 
 const root = resolve(import.meta.dir, "..");
 const vendorRoot = join(root, "vendor");
@@ -718,7 +719,10 @@ export function checkRuleAsts(
 				)
 					report(node, `mocking Hudson's own module "${first.text}" is forbidden (Rule 5)`);
 			}
-			if (production) checkProductionAstNode(node, report);
+			if (production) {
+				checkProductionAstNode(node, report);
+				checkCustodySqlNode(rel, node, report);
+			}
 			if (
 				production &&
 				ts.isCallExpression(node) &&

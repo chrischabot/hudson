@@ -17,6 +17,7 @@ import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { asRecord, mapStoreErr } from "./call-support.ts";
+import { type FencedWriteTx, makeCustodyAuthority } from "./custody-authority.ts";
 import { HostCallError } from "./errors.ts";
 import type { HostInference } from "./inference.ts";
 import type { ChannelPublisherService } from "./session.ts";
@@ -105,6 +106,7 @@ export function makeStudio(deps: {
 	readonly publisher: ChannelPublisherService;
 }) {
 	const { inference, missionHome, publisher, store } = deps;
+	const custody = makeCustodyAuthority(missionHome);
 	const drawing = new Set<string>();
 
 	const scopeOf = (threadId: string) =>
@@ -121,10 +123,10 @@ export function makeStudio(deps: {
 		missionHome
 			.maintenanceConnection(scope, (db) => db.readQueryOnly(work))
 			.pipe(Effect.mapError(refused));
-	const writing = <A>(scope: string, work: (tx: SqliteSyncTx) => A) =>
-		missionHome
-			.maintenanceConnection(scope, (db) => db.writeImmediate(work))
-			.pipe(Effect.mapError(refused));
+	const writing = <A>(scope: string, work: (tx: FencedWriteTx) => A) =>
+		custody
+			.withHomeWrite(scope, "studio_sitting", work)
+			.pipe(Effect.mapError((error) => refused(error as Parameters<typeof refused>[0])));
 	const gone = () => invalid("This place is no longer available.");
 	const need = (tx: SqliteReadSyncTx, threadId: string): SittingRow => {
 		const row = sittingOf(tx, threadId);

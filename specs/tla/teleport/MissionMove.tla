@@ -28,7 +28,7 @@ EXTENDS Naturals, FiniteSets, TLC
 CONSTANTS Fixes, MaxFaults
 
 AllFixes == {"heldDeadline", "cancelEpoch", "deadlineRecovery", "homeGate", "reseededRow",
-             "homeExpiry"}
+             "homeExpiry", "drainGate"}
 Fixed(f) == f \in Fixes
 WithoutHeldDeadline == AllFixes \ {"heldDeadline"}
 WithoutCancelEpoch == AllFixes \ {"cancelEpoch"}
@@ -36,6 +36,7 @@ WithoutDeadlineRecovery == AllFixes \ {"deadlineRecovery"}
 WithoutHomeGate == AllFixes \ {"homeGate"}
 WithoutReseededRow == AllFixes \ {"reseededRow"}
 WithoutHomeExpiry == AllFixes \ {"homeExpiry"}
+WithoutDrainGate == AllFixes \ {"drainGate"}
 
 E == 1
 
@@ -43,13 +44,13 @@ VARIABLES
     arb, rcpt, route,
     sm, sps, sep, staged,
     dm, dps, dep,
-    userCancel, gaveUp, expired, home, faults
+    userCancel, gaveUp, expired, home, runnerInFlight, staleRunnerWrite, faults
 
 homeVars == <<arb, rcpt, route>>
 srcVars == <<sm, sps, sep, staged>>
 dstVars == <<dm, dps, dep>>
-envVars == <<userCancel, gaveUp, expired, home, faults>>
-others == <<userCancel, gaveUp, expired, home>>
+envVars == <<userCancel, gaveUp, expired, home, runnerInFlight, staleRunnerWrite, faults>>
+others == <<userCancel, gaveUp, expired, home, runnerInFlight, staleRunnerWrite>>
 vars == <<homeVars, srcVars, dstVars, envVars>>
 
 -----------------------------------------------------------------------------
@@ -60,7 +61,7 @@ Rep == [ok |-> TRUE, rep |-> TRUE, a |-> arb]
 No == [ok |-> FALSE, rep |-> FALSE, a |-> arb]
 
 (* homeGate: while the home is handing the project over, no move starts.   *)
-Handover == {"moving", "released"}
+Handover == {"draining", "moving", "released"}
 Gated(m) == Fixed("homeGate") /\ home \in Handover /\ m.op \in {"Preflight", "Begin"}
 
 Eval(m) ==
@@ -133,7 +134,8 @@ Init ==
     /\ route = [host |-> "S", ep |-> E]
     /\ sm = "none" /\ sps = "here" /\ sep = E /\ staged = FALSE
     /\ dm = "none" /\ dps = "none" /\ dep = 0
-    /\ userCancel = FALSE /\ gaveUp = FALSE /\ expired = FALSE /\ home = "H" /\ faults = 0
+    /\ userCancel = FALSE /\ gaveUp = FALSE /\ expired = FALSE /\ home = "H"
+    /\ runnerInFlight = FALSE /\ staleRunnerWrite = FALSE /\ faults = 0
 
 -----------------------------------------------------------------------------
 (* Source: begin(), advance(), releaseSource(), cancel().                  *)
@@ -146,7 +148,7 @@ PreflightReply(r) ==
 SBegin ==
     /\ sm = "none" /\ sps = "here" /\ ~gaveUp /\ ~userCancel
     /\ Exchange([op |-> "Preflight", fp |-> Fp("Preflight")], PreflightReply)
-    /\ UNCHANGED <<userCancel, expired, home>>
+    /\ UNCHANGED <<userCancel, expired, home, runnerInFlight, staleRunnerWrite>>
 
 (* reseededRow: a row H2 seeded from routing has lost the cancelled mark   *)
 (* and the receipts, but it can sit on S at E+1 only because this begun    *)
@@ -273,13 +275,13 @@ DSettle ==
 
 UserCancel ==
     /\ ~userCancel /\ userCancel' = TRUE
-    /\ UNCHANGED <<homeVars, srcVars, dstVars, gaveUp, expired, home, faults>>
+    /\ UNCHANGED <<homeVars, srcVars, dstVars, gaveUp, expired, home, runnerInFlight, staleRunnerWrite, faults>>
 
 (* The deadline is fixed when the home first reserves the placement.       *)
 Expire ==
     /\ ~expired /\ \E x \in rcpt : x[1] = "Preflight"
     /\ expired' = TRUE
-    /\ UNCHANGED <<homeVars, srcVars, dstVars, userCancel, gaveUp, home, faults>>
+    /\ UNCHANGED <<homeVars, srcVars, dstVars, userCancel, gaveUp, home, runnerInFlight, staleRunnerWrite, faults>>
 
 (* The home's scheduler delivers Deadline for a reservation or an intent.  *)
 Timer ==
@@ -288,26 +290,38 @@ Timer ==
          /\ arb' = res.a /\ rcpt' = res.r /\ route' = Project(res.a)
     /\ UNCHANGED <<srcVars, dstVars, envVars>>
 
-(* The project home moves from H to H2.  homeGate starts it only when the  *)
-(* arbiter row is idle and routed; H2 seeds its row from mission routing.  *)
-(* HomeRelease and HomeFinish are the owner's retries and may never come.  *)
+(* The project home moves from H to H2 via DrainingRunnerFinish ("draining"). *)
 Idle == arb.st = "settled" /\ ~arb.pre /\ ~arb.act /\ route = [host |-> arb.host, ep |-> arb.ep]
+
+RunnerStart ==
+    /\ home = "H" /\ ~runnerInFlight /\ runnerInFlight' = TRUE
+    /\ UNCHANGED <<homeVars, srcVars, dstVars, userCancel, gaveUp, expired, home, staleRunnerWrite, faults>>
+
+RunnerFinish ==
+    /\ runnerInFlight /\ runnerInFlight' = FALSE
+    /\ staleRunnerWrite' = (staleRunnerWrite \/ (home \in {"released", "H2"}))
+    /\ UNCHANGED <<homeVars, srcVars, dstVars, userCancel, gaveUp, expired, home, faults>>
 
 HomeBegin ==
     /\ home = "H" /\ (Fixed("homeGate") => Idle)
+    /\ home' = "draining"
+    /\ UNCHANGED <<homeVars, srcVars, dstVars, userCancel, gaveUp, expired, runnerInFlight, staleRunnerWrite, faults>>
+
+HomeDrainComplete ==
+    /\ home = "draining" /\ (Fixed("drainGate") => ~runnerInFlight)
     /\ home' = "moving"
-    /\ UNCHANGED <<homeVars, srcVars, dstVars, userCancel, gaveUp, expired, faults>>
+    /\ UNCHANGED <<homeVars, srcVars, dstVars, userCancel, gaveUp, expired, runnerInFlight, staleRunnerWrite, faults>>
 
 HomeRelease ==
     /\ home = "moving" /\ home' = "released"
-    /\ UNCHANGED <<homeVars, srcVars, dstVars, userCancel, gaveUp, expired, faults>>
+    /\ UNCHANGED <<homeVars, srcVars, dstVars, userCancel, gaveUp, expired, runnerInFlight, staleRunnerWrite, faults>>
 
 Reseed ==
     /\ home' = "H2"
     /\ arb' = [st |-> "settled", host |-> route.host, ep |-> route.ep, ph |-> "none", tp |-> FALSE,
                pre |-> FALSE, act |-> FALSE, cancelled |-> FALSE]
     /\ rcpt' = {}
-    /\ UNCHANGED <<route, srcVars, dstVars, userCancel, gaveUp, expired, faults>>
+    /\ UNCHANGED <<route, srcVars, dstVars, userCancel, gaveUp, expired, runnerInFlight, staleRunnerWrite, faults>>
 
 HomeFinish == home = "released" /\ Reseed
 
@@ -316,8 +330,8 @@ HomeFinish == home = "released" /\ Reseed
 (* handover only goes forward, so the home finishes it.                    *)
 HomeTimer ==
     /\ Fixed("homeExpiry")
-    /\ \/ /\ home = "moving" /\ home' = "kept"
-          /\ UNCHANGED <<homeVars, srcVars, dstVars, userCancel, gaveUp, expired, faults>>
+    /\ \/ /\ home \in {"draining", "moving"} /\ home' = "kept"
+          /\ UNCHANGED <<homeVars, srcVars, dstVars, userCancel, gaveUp, expired, runnerInFlight, staleRunnerWrite, faults>>
        \/ HomeFinish
 
 Source == SBegin \/ SAdvanceBegin \/ SRecheck \/ SStage \/ SMarkReleasing \/ SCommit \/ SCancel
@@ -326,11 +340,11 @@ Destination == DVerify \/ DSettle
 
 Done == UNCHANGED vars
 
-Next == Source \/ Destination \/ UserCancel \/ Expire \/ Timer \/ HomeBegin \/ HomeRelease
-        \/ HomeFinish \/ HomeTimer \/ Done
+Next == Source \/ Destination \/ UserCancel \/ Expire \/ Timer \/ RunnerStart \/ RunnerFinish
+        \/ HomeBegin \/ HomeDrainComplete \/ HomeRelease \/ HomeFinish \/ HomeTimer \/ Done
 
 Spec == Init /\ [][Next]_vars /\ WF_vars(Source) /\ WF_vars(Destination) /\ WF_vars(Timer)
-        /\ WF_vars(HomeTimer)
+        /\ WF_vars(RunnerFinish) /\ WF_vars(HomeDrainComplete) /\ WF_vars(HomeTimer)
 
 -----------------------------------------------------------------------------
 (* Properties.                                                             *)
@@ -342,10 +356,13 @@ TypeOK ==
     /\ dm \in {"none", "verified", "complete", "cancelled"}
     /\ dps \in {"none", "here"}
     /\ route.host \in {"S", "D"} /\ route.ep \in {E, E + 1}
-    /\ expired \in BOOLEAN /\ home \in {"H", "moving", "released", "H2", "kept"}
+    /\ expired \in BOOLEAN /\ home \in {"H", "draining", "moving", "released", "H2", "kept"}
+    /\ runnerInFlight \in BOOLEAN /\ staleRunnerWrite \in BOOLEAN
     /\ faults \in 0..MaxFaults
 
 AtMostOneWriter == ~(sps = "here" /\ dps = "here")
+
+NoRunnerWriteAfterRelease == ~staleRunnerWrite
 
 WriterMatchesArbiter ==
     /\ dps = "here" => arb.st = "settled" /\ arb.host = "D" /\ arb.ep = dep

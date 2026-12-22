@@ -7,8 +7,9 @@ import {
 import { otherTeams } from "@hudson/project/owner-asks";
 import type { InstructionWords } from "@hudson/protocol/decision-view";
 import type { SspParams } from "@hudson/protocol/ssp";
-import type { SqliteReadSyncTx, SqliteSyncTx } from "@hudson/store/sqlite";
+import type { SqliteReadSyncTx } from "@hudson/store/sqlite";
 import * as Effect from "effect/Effect";
+import { type FencedWriteTx, makeCustodyAuthority } from "../custody-authority.ts";
 import { contracted, type SspCall, type SspDeps, type SspHandlers } from "./context.ts";
 import { frontThread, homeRefusal, tellFront } from "./front.ts";
 
@@ -17,21 +18,20 @@ const spelled = (id: string, { example, except, words }: InstructionWords) =>
 
 export const makeInstructionHandlers = (deps: SspDeps): SspHandlers => {
 	const { missionHome } = deps;
+	const custody = makeCustodyAuthority(missionHome);
 	const all = (tx: SqliteReadSyncTx, now: number) => ({
 		instructions: readInstructions(tx, now),
 		missions: otherTeams(tx, null),
 	});
-	const changed = (call: SspCall, scope: string, work: (tx: SqliteSyncTx) => string | null) =>
+	const changed = (call: SspCall, scope: string, work: (tx: FencedWriteTx) => string | null) =>
 		Effect.gen(function* () {
-			const { front, result, said } = yield* missionHome
-				.maintenanceConnection(scope, (db) =>
-					db.writeImmediate((tx) => ({
-						said: work(tx),
-						front: frontThread(tx, scope),
-						result: all(tx, call.nowMs),
-					})),
-				)
-				.pipe(Effect.mapError(homeRefusal));
+			const { front, result, said } = yield* custody
+				.withHomeWrite(scope, "owner_instruction", (tx) => ({
+					said: work(tx),
+					front: frontThread(tx, scope),
+					result: all(tx, call.nowMs),
+				}))
+				.pipe(Effect.mapError((error) => homeRefusal(error as Parameters<typeof homeRefusal>[0])));
 			deps.onMissionWake?.(scope);
 			if (said) yield* tellFront(deps, front, `${call.reqId}:tell`, said);
 			return result;

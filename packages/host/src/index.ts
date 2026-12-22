@@ -1,5 +1,6 @@
 export * from "./admission.ts";
 export * from "./bridges.ts";
+export * from "./custody-authority.ts";
 export * from "./daemon.ts";
 export * from "./deliveries.ts";
 export * from "./environments.ts";
