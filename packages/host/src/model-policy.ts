@@ -1,12 +1,9 @@
+import { isFastTierCapable, selectRoleModel } from "@hudson/inference/model-selector";
 import { canonicalJson, sha256Hex } from "@hudson/protocol/canonical";
 import {
 	findModelDescriptor,
-	NATIVE_OPENAI_MODELS,
-	newestFamily,
-	parseModelVersion,
 	THINKING_LEVELS,
 	type ThinkingLevel,
-	unfamiliarModel,
 } from "@hudson/protocol/harness-models";
 import { InferenceProfileId } from "@hudson/protocol/ids";
 import {
@@ -110,7 +107,6 @@ const seatOf = (tx: SqliteReadSyncTx, threadId: string) => {
 	};
 };
 
-const familyOf = (slug: string) => parseModelVersion(slug)?.family;
 const modelName = (slug: string) =>
 	slug
 		.replace(/^gpt-/u, "GPT-")
@@ -154,14 +150,22 @@ export function makeModelPolicy(
 	const pick = (
 		role: ModelRole,
 		policies: readonly ModelPolicy[],
-		models: readonly { readonly slug: string }[],
+		catalogue: {
+			readonly status?: string | undefined;
+			readonly models: readonly {
+				readonly slug: string;
+				readonly contextWindow?: number | undefined;
+				readonly reasoningLevels?: readonly string[] | undefined;
+			}[];
+			readonly modelCapabilities?:
+				| Readonly<Record<string, { readonly serviceTier?: string | undefined }>>
+				| undefined;
+		},
 	) =>
-		policies.map((policy) => policy.roles?.[role]?.model).find(Boolean) ??
-		(
-			newestFamily(models, ROLE_DEFAULTS[role].family, (model) => model.slug) ??
-			unfamiliarModel(models) ??
-			newestFamily(NATIVE_OPENAI_MODELS, ROLE_DEFAULTS[role].family, (model) => model.slug)
-		)?.slug;
+		selectRoleModel(catalogue, {
+			role,
+			explicitSlugs: policies.map((policy) => policy.roles?.[role]?.model),
+		});
 
 	const catalogueOf = (profileId: Profile, current = false) =>
 		Effect.gen(function* () {
@@ -238,7 +242,7 @@ export function makeModelPolicy(
 			const policies = [...(project ? [project.policy] : []), personal.policy];
 			const role: ModelRole = seat.browser ? "browser" : input.foreground ? "conversation" : "work";
 			const context = yield* catalogueOf(input.profileId);
-			const model = seat.model ?? pick(role, policies, context.models) ?? input.model;
+			const model = seat.model ?? pick(role, policies, context) ?? input.model;
 			const offered = context.models.find((entry) => entry.slug === model);
 			if (!offered && context.status === "live")
 				return { denied: "auth_required" as const, detail: "model_unavailable" };
@@ -252,7 +256,7 @@ export function makeModelPolicy(
 			if (!effort) return { denied: "auth_required" as const, detail: "effort_unavailable" };
 			const choice = personal.policy.speed ?? "standard";
 			const speed: ReplySpeed =
-				role === "browser" || familyOf(model) !== "pro"
+				role === "browser"
 					? "standard"
 					: (input.speed ??
 						(choice === "all" || (choice === "conversation" && input.foreground)
@@ -260,7 +264,7 @@ export function makeModelPolicy(
 							: "standard"));
 			const run: RunRecord = { role, effort, speed };
 			if (speed === "standard") return { model, effort, run };
-			if (context.modelCapabilities[model]?.serviceTier !== "yes")
+			if (!isFastTierCapable(context.modelCapabilities, model))
 				return { model, effort, run: { ...run, note: "fast_unavailable" as const } };
 			if (personal.policy.fastPerDay !== undefined) {
 				const subject = yield* account(input.profileId);
@@ -326,7 +330,7 @@ export function makeModelPolicy(
 				return given && given !== slug ? given : modelName(slug);
 			};
 			const roles = (["conversation", "work", "browser"] as const).flatMap((role) => {
-				const slug = pick(role, policies, listed);
+				const slug = pick(role, policies, context ?? { models: listed });
 				if (!slug) return [];
 				const offered = listed.find((model) => model.slug === slug);
 				const efforts = offered?.reasoningLevels ?? findModelDescriptor(slug)?.thinkingLevels ?? [];

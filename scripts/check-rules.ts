@@ -2,6 +2,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import ts from "typescript-ast";
 import { checkCustodySqlNode } from "./check-custody-guard.ts";
+import { checkModelSelectorGuard } from "./check-model-selector-guard.ts";
 
 const root = resolve(import.meta.dir, "..");
 const vendorRoot = join(root, "vendor");
@@ -722,6 +723,7 @@ export function checkRuleAsts(
 			if (production) {
 				checkProductionAstNode(node, report);
 				checkCustodySqlNode(rel, node, report);
+				checkModelSelectorGuard(rel, node, report);
 			}
 			if (
 				production &&

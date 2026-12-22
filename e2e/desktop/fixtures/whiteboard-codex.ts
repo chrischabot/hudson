@@ -163,6 +163,12 @@ for await (const line of createInterface({ input: process.stdin })) {
 				{ model: "alternate", isDefault: false, hidden: false },
 				{ model: "hidden", isDefault: true, hidden: true },
 				{ model: "plan-default", isDefault: mode !== "no-default", hidden: false },
+				{
+					model: "plan-realtime",
+					isDefault: false,
+					hidden: false,
+					outputModalities: ["audio"],
+				},
 			],
 		});
 	if (method === "thread/start") {

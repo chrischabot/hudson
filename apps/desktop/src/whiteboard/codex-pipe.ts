@@ -71,6 +71,7 @@ export class CodexPipe {
 	private readonly pending = new Map<number, Pending>();
 	private serial = 0;
 	private model: string | undefined;
+	private listedModels: readonly Fields[] | undefined;
 	private accountId: string | undefined;
 	private balance: number | undefined;
 	private closed = false;
@@ -205,17 +206,41 @@ export class CodexPipe {
 		);
 	}
 
+	private async listModels(): Promise<readonly Fields[]> {
+		if (this.listedModels !== undefined) return this.listedModels;
+		const response = await this.rpc("model/list", { includeHidden: false, limit: 100 });
+		this.listedModels = Array.isArray(response.data) ? response.data.map(record) : [];
+		return this.listedModels;
+	}
+
 	async reasoningModel() {
 		if (this.model) return this.model;
 		const configured = process.env.HUDSON_WHITEBOARD_MODEL?.trim();
 		if (configured) return configured;
-		const response = await this.rpc("model/list", { includeHidden: false, limit: 100 });
-		const choices = Array.isArray(response.data) ? response.data.map(record) : [];
+		const choices = await this.listModels();
 		const selected = choices.find((choice) => choice.isDefault === true && choice.hidden !== true);
 		if (typeof selected?.model !== "string" || !selected.model.trim())
 			throw new BoardFault("Codex did not offer a default reasoning model for this sign-in.");
 		this.model = selected.model;
 		return selected.model;
+	}
+
+	async voiceModel(): Promise<string | undefined> {
+		const configured = process.env.HUDSON_WHITEBOARD_VOICE_MODEL?.trim();
+		if (configured) return configured;
+		const choices = await this.listModels();
+		const selected = choices.find((choice) => {
+			if (choice.hidden === true || typeof choice.model !== "string" || !choice.model.trim()) {
+				return false;
+			}
+			const outputs = Array.isArray(choice.outputModalities)
+				? choice.outputModalities
+				: Array.isArray(choice.modalities)
+					? choice.modalities
+					: [];
+			return choice.realtime === true || outputs.includes("audio");
+		});
+		return typeof selected?.model === "string" ? selected.model : undefined;
 	}
 
 	async startThread(

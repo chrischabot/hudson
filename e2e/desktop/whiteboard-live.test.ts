@@ -121,7 +121,7 @@ test("A personal call uses the confirmed account voice, honours reply pace and c
 	const peer = await joinAudio(page, root);
 	expect(log()).toContain('"patient":true');
 	expect(log()).toContain('"visuals":false');
-	expect(log()).toContain('"voice":"gpt-live-1.2-codex"');
+	expect(log()).toContain('"voice":"plan-realtime"');
 	await button("visuals").click();
 	await page.getByText("Live sharing is unavailable", { exact: false }).waitFor();
 	expect(await button("share-screen").count()).toBe(0);

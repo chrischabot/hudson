@@ -607,7 +607,7 @@ test("A voice conversation edits the whiteboard over isolated Codex stdio and We
 		tools: ["read_whiteboard", "draw_whiteboard"],
 	});
 	expect(calls().find((c) => c.voice)).toMatchObject({
-		voice: "gpt-live-1.2-codex",
+		voice: "plan-realtime",
 		managed: false,
 		version: "v3",
 		transport: "webrtc",

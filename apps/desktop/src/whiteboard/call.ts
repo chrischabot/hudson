@@ -575,7 +575,7 @@ export class VoiceCall {
 				);
 			await pipe.authorize();
 			this.check();
-			const voiceModel = process.env.HUDSON_WHITEBOARD_VOICE_MODEL?.trim() || "gpt-live-1.2-codex";
+			const voiceModel = await pipe.voiceModel();
 			const prompt = [
 				voicePrompt,
 				"Interruption policy: Stop immediately when interrupted, drop the previous answer, and follow the correction. Wait for unfinished sentences. Never resume an interrupted explanation unless asked.",
@@ -591,7 +591,7 @@ export class VoiceCall {
 			await pipe.rpc("thread/realtime/start", {
 				threadId: this.thread,
 				outputModality: "audio",
-				model: voiceModel,
+				...(voiceModel !== undefined ? { model: voiceModel } : {}),
 				version: "v3",
 				transport: { type: "webrtc", sdp: offer },
 				includeStartupContext: false,

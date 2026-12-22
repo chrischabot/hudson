@@ -1,9 +1,9 @@
+import { selectProjectSetupModels } from "@hudson/inference/model-selector";
 import { EXECUTIVE_ROOM_OPS } from "@hudson/project/executive-room";
 import { HOME_ITEM_VIEWS, HOME_READ_VIEWS, type HomeReadView } from "@hudson/project/home-views";
 import type { ObservedCommittedSpend, ObservedRunUsageRow } from "@hudson/project/work";
 import { canonicalJson } from "@hudson/protocol/canonical";
 import { MISSION_OPERATIONS, WORK_PROOF_OPERATIONS } from "@hudson/protocol/executive";
-import { newestFamily } from "@hudson/protocol/harness-models";
 import type { SspParams } from "@hudson/protocol/ssp";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -382,19 +382,17 @@ export const makeProjectHandlers = (deps: SspDeps): SspHandlers => {
 									}),
 							),
 						);
-						const pick = (order: readonly string[]) =>
-							order.map((f) => newestFamily(catalog.models, f, (m) => m.slug)?.slug).find(Boolean);
-						const manager = pick(["pro", "codex", "vision", "mini"]),
-							ops = pick(["pro"]);
-						if (!manager || !ops)
+						const selected = selectProjectSetupModels(catalog);
+						if (!selected)
 							return yield* new HostCallError({
 								code: "unavailable",
 								message: "Enroll an executive subscription model before creating the project.",
 							});
+						const { manager, ops, specialist } = selected;
 						homeArgs.models = {
 							manager,
 							ops,
-							specialist: pick(["vision", "pro", "codex", "mini"]),
+							specialist,
 						};
 						homeArgs.profile = config.profileId;
 						delete homeArgs.proposal;
