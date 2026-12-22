@@ -137,7 +137,20 @@ export async function startHost(
 						: {}),
 				},
 				detached: true,
-				ipc: (msg: { id: string; result: TicketProbe }) => replies.get(msg.id)?.(msg.result),
+				ipc: (msg: { id?: string; result?: TicketProbe; childPid?: number }) => {
+					if (
+						typeof msg.childPid === "number" &&
+						Number.isSafeInteger(msg.childPid) &&
+						msg.childPid > 0
+					) {
+						launchedPids.add(msg.childPid);
+						trackProcessGroup(msg.childPid);
+						return;
+					}
+					if (msg.id !== undefined && msg.result !== undefined) {
+						replies.get(msg.id)?.(msg.result);
+					}
+				},
 				stdin: "ignore",
 				stdout: "ignore",
 				stderr: "pipe",

@@ -110,6 +110,7 @@ await Effect.runPromise(
 					).pipe(
 						Effect.tap((handle) =>
 							Effect.sync(() => {
+								process.send?.({ childPid: handle.pid });
 								void handle.exited.then((code) => {
 									const observed = {
 										pid: handle.pid,
