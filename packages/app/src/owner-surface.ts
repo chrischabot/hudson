@@ -32,6 +32,7 @@ import { createRoomLiveTail } from "./room-live-tail.ts";
 import type { attachRoomPreauth } from "./room-preauth.ts";
 import { followPresentations } from "./room-presentations.ts";
 import { followRoomQuestions } from "./room-questions.ts";
+import { watchRoomTyping } from "./room-typing.ts";
 import type { attachRoomExtras } from "./room-watches.ts";
 import { followRoomIntents, followThreadHops } from "./shell/room-intents.ts";
 import {
@@ -422,6 +423,13 @@ export function bindOwnerRoom(
 			  }
 			| undefined;
 
+		const surface = mintUuidv7Sync();
+		const typing = watchRoomTyping({
+			win,
+			listen,
+			report: (typing) => void post("/room/presence", { typing, surface }).catch(() => undefined),
+		});
+
 		if (room.info.executive) {
 			const inspections = attachRoomInspections(
 				room.authorizedFetch,
@@ -431,25 +439,12 @@ export function bindOwnerRoom(
 			);
 			cleanups.push(inspections.close);
 			const binding = roomBinding(room);
-			const surface = mintUuidv7Sync();
 			const problem = (roomError: string) => patch({ roomError });
 			const optionTarget = (target: EventTarget | null) => {
 				const button = (target as Element | null)?.closest?.<HTMLElement>("[data-room-option]");
 				const card = button?.closest<HTMLElement>("[data-decision-view]");
 				return button && card ? { button, card } : undefined;
 			};
-
-			let typingUntil = 0;
-			const presence = (typing: boolean) =>
-				void post("/room/presence", { typing, surface }).catch(() => undefined);
-			listen("input", (event) => {
-				const editor = (event.target as Element | null)?.closest?.(
-					"textarea,[contenteditable=true]",
-				);
-				if (!editor || win.performance.now() < typingUntil) return;
-				typingUntil = win.performance.now() + 10000;
-				presence(true);
-			});
 
 			let activeRequest: string | undefined;
 			const answer = (requestId: string, message: string) => {
@@ -458,8 +453,7 @@ export function bindOwnerRoom(
 			yield* follow(room.receipts, async (receipt) => {
 				switch (receipt.kind) {
 					case "submitted":
-						typingUntil = 0;
-						presence(false);
+						typing.sent();
 						return;
 					case "decision-save":
 						if (receipt.receipt === undefined) activeRequest = receipt.attempt;

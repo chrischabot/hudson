@@ -5,7 +5,9 @@ import type { HostStoreWorkerService } from "./store.ts";
 const RUNNER_IDLE_DEFAULTS = {
 	"runner.idleWithoutSubscribersMs": 60_000,
 	"runner.idleWithSubscribersMs": 600_000,
+	"runner.idleUnwatchedLimit": 4,
 } as const;
+const UNWATCHED_GRACE_MS = 5_000;
 
 export const makeIdleRunnerSweep = (input: {
 	readonly store: HostStoreWorkerService;
@@ -25,7 +27,8 @@ export const makeIdleRunnerSweep = (input: {
 			.read((tx) =>
 				tx.all<{ readonly thread_id: string; readonly idle_since: number }>(
 					`SELECT r.thread_id, max(r.started_ms, coalesce(
-					   (SELECT max(d.updated_ms) FROM deliveries d WHERE d.thread_id = r.thread_id), 0)) AS idle_since
+					   (SELECT max(d.updated_ms) FROM deliveries d WHERE d.thread_id = r.thread_id), 0), coalesce(
+					   (SELECT k.updated_ms FROM kv k WHERE k.key = 'thread_prepared:' || r.thread_id), 0)) AS idle_since
 					 FROM runners r
 					 WHERE r.mode = 'work' AND r.state = 'connected'
 					   AND NOT EXISTS(SELECT 1 FROM deliveries d
@@ -36,13 +39,23 @@ export const makeIdleRunnerSweep = (input: {
 		const live = new Set(idle.map((row) => row.thread_id));
 		for (const threadId of busyAtMs.keys()) if (!live.has(threadId)) busyAtMs.delete(threadId);
 		const unloaded: string[] = [];
-		for (const row of idle) {
-			const since = Math.max(row.idle_since, busyAtMs.get(row.thread_id) ?? 0);
-			const after =
-				input.subscribers(row.thread_id) > 0
-					? limit("runner.idleWithSubscribersMs")
-					: limit("runner.idleWithoutSubscribersMs");
-			if (nowMs - since < after) continue;
+		const rows = idle
+			.map((row) => ({
+				...row,
+				since: Math.max(row.idle_since, busyAtMs.get(row.thread_id) ?? 0),
+				watched: input.subscribers(row.thread_id) > 0,
+			}))
+			.toSorted((a, b) => b.since - a.since);
+		let unwatched = 0;
+		for (const row of rows) {
+			const over = !row.watched && ++unwatched > limit("runner.idleUnwatchedLimit");
+			const after = row.watched
+				? limit("runner.idleWithSubscribersMs")
+				: Math.min(
+						limit("runner.idleWithoutSubscribersMs"),
+						over ? UNWATCHED_GRACE_MS : Number.POSITIVE_INFINITY,
+					);
+			if (nowMs - row.since < after) continue;
 			if (yield* input.unload(row.thread_id)) {
 				busyAtMs.delete(row.thread_id);
 				unloaded.push(row.thread_id);

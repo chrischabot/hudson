@@ -46,6 +46,7 @@ import { roomExport } from "./room-export.ts";
 import { roomHistoryText } from "./room-history-text.ts";
 import { isFinalRefusal, roomHops } from "./room-hops.ts";
 import { roomLive } from "./room-live.ts";
+import { roomPresence } from "./room-presence.ts";
 import { roomPreviews } from "./room-previews.ts";
 import { roomProjects } from "./room-projects.ts";
 import { roomSecrets } from "./room-secrets.ts";
@@ -1667,13 +1668,7 @@ export async function serveOwnerRoom(options: OwnerRoomOptions): Promise<{
 			});
 		};
 
-		const presence = async (req: Request) => {
-			const body = await req.json().catch(() => null);
-			if (typeof body?.typing !== "boolean" || typeof body.surface !== "string")
-				return json({}, 400);
-			const args = { roomSeat: seat, surface: body.surface, typing: body.typing };
-			return json((await roomOp("room_presence", args)).result);
-		};
+		const presence = roomPresence({ json, call, roomOp, seat, threadId });
 
 		const backendSecret = secret();
 		const backend = Bun.serve({
@@ -1801,6 +1796,7 @@ export async function serveOwnerRoom(options: OwnerRoomOptions): Promise<{
 				if (route === "GET /room/queue" || route === "POST /room/queue") return queueRoute(req);
 				if (route === "POST /room/thread") return hops.thread(req);
 				if (route === "POST /room/preview") return previews.issue(req);
+				if (route === "POST /room/presence") return presence(req);
 				if (route === "POST /room/export") return exportThread(req);
 				if (route === "GET /room/terminal") return terminalStream(req, url, isPublic);
 				if (!seat) return json({}, scope ? 403 : 404);
@@ -1810,7 +1806,6 @@ export async function serveOwnerRoom(options: OwnerRoomOptions): Promise<{
 				if (route === "POST /room/inspect") return inspect(req);
 				if (route === "GET /room/watches") return watches();
 				if (route === "POST /room/setup") return setup(req);
-				if (route === "POST /room/presence") return presence(req);
 				return json({}, 404);
 			},
 		});

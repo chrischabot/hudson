@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { until } from "../executive/driver/host.ts";
 import { profileId, projectId, startMissionProject } from "../executive/driver/mission.ts";
 import { startResponses } from "../executive/fixtures/responses.ts";
+import { openRoom } from "../settings/room.ts";
 
 type Entry = { kind: string; payload: Record<string, unknown> };
 type Runner = { runner_instance_id: string; pid: number } | null;
@@ -61,4 +62,66 @@ test("SYS-30: a work runner with no subscribers exits once idle and the next mes
 	expect(await answered(2)).toEqual(["Answer 1.", "Answer 2."]);
 	const second = await until(runner, 15_000);
 	expect(second?.runner_instance_id).not.toBe(first.runner_instance_id);
+}, 120_000);
+
+async function hostWith(settings: Record<string, number>, clean: AsyncDisposableStack) {
+	const { endpoint } = startResponses(() => "Here.");
+	clean.defer(() => endpoint.stop(true));
+	const project = await startMissionProject(clean, endpoint.url.origin, 1);
+	const [host] = project.hosts;
+	if (!host) throw new Error("Expected a host");
+	await host.call("host.settings.set", { settings });
+	const create = async (n: number) => {
+		const threadId = `thr_01J9MANT000000000000000E${40 + n}`;
+		await host.call("thread.create", {
+			threadId,
+			title: `Thread ${n}`,
+			inferenceProfileId: profileId,
+		});
+		return threadId;
+	};
+	const runner = async (threadId: string) =>
+		(await host.call("thread.get", { threadId })).activeRunner as Runner;
+	return { host, create, runner };
+}
+
+test("looking through many threads leaves only the last few of their runners loaded", async () => {
+	await using clean = new AsyncDisposableStack();
+	const { host, create, runner } = await hostWith({ "runner.idleUnwatchedLimit": 2 }, clean);
+	const threads: string[] = [];
+	for (let n = 0; n < 5; n++) threads.push(await create(n));
+	for (const thread of threads)
+		await host.call("thread.entries", { thread, conversation: "active", bodies: "full" });
+	const loaded = () => Promise.all(threads.map(async (id) => (await runner(id)) !== null));
+	expect(await loaded()).toEqual([true, true, true, true, true]);
+	const left = await until(async () => {
+		const now = await loaded();
+		return now.filter(Boolean).length <= 2 ? now : undefined;
+	}, 30_000);
+	expect(left).toEqual([false, false, false, true, true]);
+}, 120_000);
+
+test("typing in a thread whose runner was unloaded starts it again before the message is sent", async () => {
+	await using clean = new AsyncDisposableStack();
+	const { host, create, runner } = await hostWith({ "runner.idleWithSubscribersMs": 3_000 }, clean);
+	const threadId = await create(9);
+	const { page } = await openRoom(clean, { home: host.home, threadId });
+	const composer = page.getByRole("textbox", { name: "Message composer" });
+	const send = page.getByRole("button", { name: "Send message" });
+	const answers = page.getByText("Here.", { exact: true });
+	await composer.fill("Hello?");
+	await send.click();
+	await answers.first().waitFor();
+
+	await until(async () => ((await runner(threadId)) === null ? true : undefined), 30_000);
+	const reread = await page.waitForRequest((request) => request.url().includes("/room/events"));
+	await reread.response();
+	expect(await runner(threadId)).toBeNull();
+
+	await composer.pressSequentially("Are");
+	const started = await until(async () => (await runner(threadId)) ?? undefined, 15_000);
+	await composer.pressSequentially(" you there?");
+	await send.click();
+	await until(async () => ((await answers.count()) === 2 ? true : undefined), 15_000);
+	expect((await runner(threadId))?.runner_instance_id).toBe(started.runner_instance_id);
 }, 120_000);

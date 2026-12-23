@@ -118,7 +118,10 @@ test("MC24 four Gemini agents build, one worker combines, two Opus agents check 
 	const { team } = await detailOf(morning, `mission:${itemId.slice("mission:".length)}`);
 	const threads = team.length > 0 ? team : started.team;
 	const worker = threads.find((member) => member.role === "builder")?.threadId ?? "";
-	using db = new Database(join(host.home, "threads", worker, "thread.sqlite"), { readonly: true });
+	using db = new Database(join(host.home, "threads", worker, "thread.sqlite"), {
+		readwrite: true,
+		create: false,
+	});
 	const [brief] = db
 		.query<{ human: number; mission: string | null }, []>(
 			"SELECT json_extract(payload_json,'$.humanVerified') AS human,json_extract(payload_json,'$.mission') AS mission FROM thread_submissions LIMIT 1",

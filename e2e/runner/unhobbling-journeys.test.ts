@@ -138,13 +138,13 @@ test("2. Long-running shell command uses single-poll wait-for-exit, 300s yield, 
 						readonly sessionId?: number;
 					};
 					expect(execStructured.state).toBe("running");
-					expect(execStart.content[0]?.type === "text" ? execStart.content[0].text : "").toContain(
-						"await",
-					);
+					const startText =
+						execStart.content[0]?.type === "text" ? (execStart.content[0].text ?? "") : "";
+					expect(startText).toContain("await");
 
 					let pollCount = 0;
 					let finalStatus = execStructured.state;
-					let combinedOutput = "";
+					let combinedOutput = startText;
 					while (finalStatus === "running" && pollCount < 10) {
 						pollCount += 1;
 						const waitRes = yield* commandPort(

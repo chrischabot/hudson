@@ -27,6 +27,7 @@ import {
 import { placeThread, wakeThreadSandbox } from "./environments.ts";
 import { callThreadRunner } from "./runner-call.ts";
 import { decodeSspParams } from "./settings.ts";
+import { readThreadEntries } from "./thread-entries.ts";
 import { forkThread } from "./thread-fork.ts";
 
 const validateSafeThreadId = (raw: unknown): Effect.Effect<string, HostCallError> =>
@@ -785,8 +786,7 @@ export const makeThreadHandlers = (deps: SspDeps): SspHandlers => {
 				},
 			)).result;
 		});
-	const threadEntries: SspHandler = ({ params }) =>
-		callThreadRunner(deps, String(params.thread), "thread.entries", params);
+	const threadEntries: SspHandler = ({ params }) => readThreadEntries(deps, params);
 	return {
 		"thread.entries": ownerOnly(contracted(threadEntries)),
 		"thread.list": threadList,
