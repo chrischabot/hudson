@@ -1,6 +1,6 @@
 # Streaming `ui_render` views
 
-Status: draft for review, 2026-12-19. Every claim about current behaviour below was checked against the code on that date.
+Status: draft for review, 2026-12-19. Every claim about current behaviour below was checked against the code on that date, and the parts about the live view again on 2026-12-23.
 
 A `ui_render` view should appear piece by piece while the model writes it, keep what the owner does with it while the rest arrives, and end up exactly as it would have rendered if it had arrived whole. Today the owner sees nothing until the tool call has run.
 
@@ -10,10 +10,10 @@ A `ui_render` view should appear piece by piece while the model writes it, keep 
 
 **The runner.**
 - Providers stream the arguments as `ToolCallArgumentsDelta` events. The runner adds them to `streamedToolCalls` (`packages/runner/src/scheduler/stream-execution.ts:117`) and does nothing else with them.
-- The live view (`TurnLiveDeltaUpdate`, `packages/runner/src/scheduler/types.ts:103`) carries only `partialText` and `partialThinking`. The daemon sends the whole live state, redacted (`apps/cli/src/runner-live.ts:28`), on `conversation:<thread>:<conversation>`, at most once every 40 ms.
+- The live view (`TurnLiveDeltaUpdate`, `packages/runner/src/scheduler/types.ts:103`) carries only `partialText` and `partialThinking`. The runner sends the whole live state, redacted (`apps/cli/src/runner-live.ts`), on `conversation:<thread>:<conversation>`: the first change at once, then at most once every 16 ms, and less often as the text grows (at most 80 ms apart). Claude, Codex and Antigravity runs send the same live state (`apps/cli/src/external-live.ts`).
 - `partialText` is cleared as soon as the model's response finishes (`packages/runner/src/scheduler/stream-execution.ts:336`). That happens before any tool runs.
 
-**Who reads the live view.** Only the TUI does (`packages/ui-tui/src/daemon-link.ts:138`). The web and desktop client subscribes to `thread:<thread>` only as a signal to re-read committed entries (`packages/client/src/ssp-session.ts:709`). It never reads `partialText`, so the app shows no text while a response is being written either.
+**Who reads the live view.** The TUI (`packages/ui-tui/src/daemon-link.ts`) and, since 2026-12-23, the web and desktop app. The room follows the active conversation and sends the page only what was added, over `GET /room/live` (`apps/web/src/room-live.ts`). The page shows it as the live tail until the saved entry replaces it (`packages/app/src/room-live-tail.ts`).
 
 **Running the call.** When the call runs, `validateHudsonUiSpec` checks the whole spec (`apps/cli/src/runner-ports/presentation.ts`, `packages/shared/src/ui-catalog.ts:1662`). The tool result then carries `structured: { presentation: "ui_render", title, summary, spec }`, with `spec` still a string.
 
@@ -100,7 +100,7 @@ If an element fails, the stream stops at the last good prefix and the view shows
 - A final `{ callId, ordinal, part: "settled" }` record tells clients to switch to the committed result.
 - Records are never written to `hudson.live`. A crash or rewind during the stream drops them, and the retried or abandoned call behaves as it does today.
 
-**Client subscription.** `@hudson/client` gains a stream of `presentation` records for a thread. Before this design, the web and desktop client read no live channel at all.
+**Client subscription.** `@hudson/client` gains a stream of `presentation` records for a thread. The room already follows `conversation:<thread>:<conversation>` for live text, so the records can travel with it.
 
 ## 7. Client and elements
 
@@ -154,5 +154,4 @@ Phases:
 Open:
 
 - Streaming text inside `Text` and `CodeBlock`. Revisit after phase 4, if time to first element is good but long text blocks still feel stalled.
-- Showing live `partialText` in the web and desktop app. It uses the same client subscription as phase 3, but it is a separate change.
 - Streaming `html_render` into its isolated iframe. That would be a separate design.

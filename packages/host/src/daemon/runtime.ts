@@ -21,6 +21,7 @@ import { loadOrCreateHostIdentity } from "../identity.ts";
 import { makeHostInbox } from "../inbox/local.ts";
 import { makeInboxPeers } from "../inbox/peers.ts";
 import { openHostInference, validateHostInferenceOptions } from "../inference.ts";
+import { createPeerInspector } from "../peer-inspector.ts";
 import { makeHostPolicy } from "../policy-host.ts";
 import { makeHostRecoveryService, openHostStoreRecovering } from "../recovery.ts";
 import { makeHostReleases } from "../releases.ts";
@@ -32,7 +33,7 @@ import {
 	startRpSocketListener,
 } from "../runners.ts";
 import { makeHostScheduler } from "../scheduler.ts";
-import { createPeerInspector, type LocalSspCallHandler, makeLocalBlobStore } from "../session.ts";
+import { type LocalSspCallHandler, makeLocalBlobStore } from "../session.ts";
 import { makeSharedReviews } from "../shared/service.ts";
 import { makeHostSpaces } from "../spaces.ts";
 import { makeEventSourceOps } from "../ssp/event-sources.ts";

@@ -25,10 +25,9 @@ import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
+import { appendLiveTailDelta, clearLiveTail, setLiveTail } from "../live-tail.ts";
 import {
 	acquireHudsonAppServices,
-	appendLiveTailDelta,
-	clearLiveTail,
 	createHudsonAppLayer,
 	createRowRenderInstrumentation,
 	sanitizeHistorySnapshotForB1,
@@ -306,6 +305,15 @@ export function createHudsonAppController(
 		};
 
 		const listeners = new Set<() => void>();
+		const liveTailOf = (threadId: string) => {
+			const thread = state.workspace.threads[threadId];
+			return {
+				scopeKey: state.workspace.scopeKey,
+				threadId,
+				conversationId: thread?.conversationId ?? "conv_1",
+				historyGeneration: thread?.historyGeneration ?? 0,
+			};
+		};
 		const notify = () => {
 			state.revision += 1;
 			for (const listener of listeners) {
@@ -458,30 +466,11 @@ export function createHudsonAppController(
 			attachTerminal: viewers.attachTerminal,
 			setViewerPlacement: viewers.setViewerPlacement,
 			closeViewer: viewers.closeViewer,
-			appendStreamingToken: (threadId, delta, opts) => {
+			appendStreamingToken: (threadId, delta, opts) =>
 				// invariant(BP05-2.3/H2): streaming token appends mutate ONLY the keyed LiveTailAtomFamily member without triggering parent/settled-row re-renders
-				const thread = state.workspace.threads[threadId];
-				return appendLiveTailDelta(
-					atomRegistry,
-					{
-						scopeKey: state.workspace.scopeKey,
-						threadId,
-						conversationId: thread?.conversationId ?? "conv_1",
-						historyGeneration: thread?.historyGeneration ?? 0,
-					},
-					delta,
-					opts,
-				);
-			},
-			clearStreamingTail: (threadId) => {
-				const thread = state.workspace.threads[threadId];
-				clearLiveTail(atomRegistry, {
-					scopeKey: state.workspace.scopeKey,
-					threadId,
-					conversationId: thread?.conversationId ?? "conv_1",
-					historyGeneration: thread?.historyGeneration ?? 0,
-				});
-			},
+				appendLiveTailDelta(atomRegistry, liveTailOf(threadId), delta, opts),
+			setStreamingTail: (threadId, tail) => setLiveTail(atomRegistry, liveTailOf(threadId), tail),
+			clearStreamingTail: (threadId) => clearLiveTail(atomRegistry, liveTailOf(threadId)),
 			invalidateSettledRow: scroller.invalidateSettledRow,
 			reconcileThreadRows: scroller.reconcileThreadRows,
 			bindThreadProjection: scroller.bindThreadProjection,

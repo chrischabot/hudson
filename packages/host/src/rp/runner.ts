@@ -161,7 +161,10 @@ export const makeRunnerHandlers = (deps: RpDaemonDispatcherDeps): RpHandlers => 
 						body.byteLength > 0
 							? body
 							: { kind: "runner.update", threadId, conversationId: convId, ...params };
-					deps.publisher.publish(`conversation:${threadId}:${convId}`, payload, { nowMs });
+					deps.publisher.publish(`conversation:${threadId}:${convId}`, payload, {
+						nowMs,
+						latestOnly: true,
+					});
 					deps.publisher.publish(
 						`thread:${threadId}`,
 						{ kind: "runner.update", threadId, conversationId: convId, ...params },

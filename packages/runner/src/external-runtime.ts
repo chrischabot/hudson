@@ -38,6 +38,7 @@ export {
 	type ExternalHarnessRuntimeService,
 	type ExternalInboxDocState,
 	type ExternalInboxItem,
+	type ExternalLivePartial,
 	type ExternalRunExecutionResult,
 	type ExternalRunOutcome,
 	HARNESS_DOC_KIND,

@@ -23,6 +23,7 @@ import type { HostInference } from "../inference.ts";
 import type { HostLayout } from "../layout.ts";
 import type { makeHostMissions } from "../mission-runtime.ts";
 import type { NativeCarriers, NativeNoiseTrust } from "../native-carriers.ts";
+import type { PeerUidInspector } from "../peer-inspector.ts";
 import type { HostRecoveryService } from "../recovery.ts";
 import type { ReleaseSource } from "../releases.ts";
 import type { HostRemovalService } from "../removal.ts";
@@ -38,7 +39,6 @@ import type {
 	LocalBlobStoreService,
 	LocalSspCallHandler,
 	LocalSspServerHandle,
-	PeerUidInspector,
 } from "../session.ts";
 import type { SharedReviewOptions } from "../shared/service.ts";
 import type { HostStoreWorkerService } from "../store.ts";

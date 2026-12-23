@@ -1,4 +1,3 @@
-import { dlopen, FFIType, ptr } from "bun:ffi";
 import {
 	chmodSync,
 	closeSync,
@@ -58,6 +57,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import { HostCallError, HostStoreError } from "./errors.ts";
+import { createPeerInspector, type PeerUidInspector } from "./peer-inspector.ts";
 import { flushSocketWrites, type SocketWriteState, writeControlFrame } from "./socket-write.ts";
 
 const utf8Encoder = new TextEncoder();
@@ -117,59 +117,6 @@ function concatFrameParts(
 	out.set(headerPrefix, 0);
 	out.set(bodyBytes, headerPrefix.byteLength);
 	return out;
-}
-
-export interface PeerUidInspector {
-	readonly inspectPeerUid: (fd: number | undefined) => number | null;
-}
-
-let cachedNativePeerInspector: PeerUidInspector | undefined;
-
-export function createPeerInspector(): PeerUidInspector {
-	if (cachedNativePeerInspector !== undefined) {
-		return cachedNativePeerInspector;
-	}
-	if (process.platform === "darwin") {
-		const libc = dlopen("libSystem.B.dylib", {
-			getpeereid: {
-				args: [FFIType.i32, FFIType.ptr, FFIType.ptr],
-				returns: FFIType.i32,
-			},
-		});
-		cachedNativePeerInspector = {
-			inspectPeerUid: (fd) => {
-				if (typeof fd !== "number" || !Number.isInteger(fd) || fd < 0) return null;
-				const euid = new Uint32Array(1);
-				const egid = new Uint32Array(1);
-				const rc = libc.symbols.getpeereid(fd, ptr(euid), ptr(egid));
-				return rc === 0 ? (euid[0] ?? null) : null;
-			},
-		};
-		return cachedNativePeerInspector;
-	}
-	if (process.platform === "linux") {
-		const libc = dlopen("libc.so.6", {
-			getsockopt: {
-				args: [FFIType.i32, FFIType.i32, FFIType.i32, FFIType.ptr, FFIType.ptr],
-				returns: FFIType.i32,
-			},
-		});
-		// external(linux-ucred): SOL_SOCKET = 1, SO_PEERCRED = 17, struct ucred { pid_t pid; uid_t uid; gid_t gid; } places uid at index 1.
-		cachedNativePeerInspector = {
-			inspectPeerUid: (fd) => {
-				if (typeof fd !== "number" || !Number.isInteger(fd) || fd < 0) return null;
-				const ucred = new Uint32Array(3);
-				const optlen = new Uint32Array([12]);
-				const rc = libc.symbols.getsockopt(fd, 1, 17, ptr(ucred), ptr(optlen));
-				return rc === 0 && optlen[0] === 12 ? (ucred[1] ?? null) : null;
-			},
-		};
-		return cachedNativePeerInspector;
-	}
-	cachedNativePeerInspector = {
-		inspectPeerUid: () => null,
-	};
-	return cachedNativePeerInspector;
 }
 
 interface ChannelRevision {
@@ -481,6 +428,7 @@ class ChannelStream {
 	#headSeq = 0;
 	#historyBytes = 0;
 	#slowPeerDrops = 0;
+	#latest: ChannelRevision | undefined;
 
 	constructor(options: ChannelStreamOptions) {
 		this.channel = options.channel;
@@ -521,6 +469,7 @@ class ChannelStream {
 
 	resetEpoch(newEpoch: string): void {
 		this.#epoch = newEpoch;
+		this.#latest = undefined;
 		this.#history.clear();
 		this.#historyBytes = 0;
 	}
@@ -530,6 +479,7 @@ class ChannelStream {
 		options?: {
 			readonly nowMs?: number;
 			readonly replaceable?: boolean;
+			readonly latestOnly?: boolean;
 			readonly equivalenceKey?: string;
 			readonly cursor?: SspSubscriptionCursor;
 		},
@@ -554,7 +504,14 @@ class ChannelStream {
 			equivalenceKey,
 		};
 
-		this.#appendHistory(revision);
+		if (options?.latestOnly) {
+			this.#history.clear();
+			this.#historyBytes = 0;
+			this.#latest = revision;
+		} else {
+			this.#latest = undefined;
+			this.#appendHistory(revision);
+		}
 
 		if (this.#subscribers.size > 0) {
 			const sharedHeaderHead = `${JSON.stringify({ t: "upd", n: seq, cursor }).slice(0, -1)},"sid":`;
@@ -647,9 +604,9 @@ class ChannelStream {
 					seq: this.#headSeq,
 					epoch: this.#epoch,
 					cursor: { epoch: this.#epoch, seq: this.#headSeq },
-					bodyBytes: utf8Encoder.encode(
-						JSON.stringify({ channel: this.channel, seq: this.#headSeq }),
-					),
+					bodyBytes:
+						this.#latest?.bodyBytes ??
+						utf8Encoder.encode(JSON.stringify({ channel: this.channel, seq: this.#headSeq })),
 					...(fromSeq !== undefined ? { reason: "cursor_evicted" } : {}),
 				};
 
@@ -681,6 +638,7 @@ class ChannelStream {
 		for (const sub of subs) {
 			sub.close(reason);
 		}
+		this.#latest = undefined;
 		this.#history.clear();
 		this.#historyBytes = 0;
 	}
@@ -725,6 +683,7 @@ export interface ChannelPublisherService {
 		options?: {
 			readonly nowMs?: number;
 			readonly replaceable?: boolean;
+			readonly latestOnly?: boolean;
 			readonly equivalenceKey?: string;
 			readonly cursor?: SspSubscriptionCursor;
 		},

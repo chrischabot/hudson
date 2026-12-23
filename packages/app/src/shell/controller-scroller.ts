@@ -295,7 +295,11 @@ export function createControllerScroller(runtime: ShellControllerRuntime) {
 		reconcileThreadRows: (threadId: string, nextRows: readonly TranscriptRow[]) => {
 			applyReconciledThreadRows(threadId, nextRows);
 		},
-		ingestThreadEntries: (threadId: string, entries: readonly TranscriptEntry[]) =>
+		ingestThreadEntries: (
+			threadId: string,
+			entries: readonly TranscriptEntry[],
+			options?: { readonly firstEntryId?: number | undefined },
+		) =>
 			Effect.gen(function* () {
 				let projection = internalProjections.get(threadId);
 				if (projection === undefined) {
@@ -323,7 +327,7 @@ export function createControllerScroller(runtime: ShellControllerRuntime) {
 					return entry.openerEntryId === 0 ? { ...entry, openerEntryId: run.user } : entry;
 				});
 				threadRuns.set(threadId, run);
-				const result = yield* projection.ingest(settled);
+				const result = yield* projection.ingest(settled, options);
 				applyReconciledThreadRows(threadId, result.snapshot.rows, {
 					conversationId: result.snapshot.conversationId,
 					historyGeneration: result.snapshot.historyGeneration,

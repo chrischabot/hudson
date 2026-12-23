@@ -16,6 +16,7 @@ export * from "./prefs.ts";
 export * from "./project.ts";
 export * from "./projection.ts";
 export * from "./queries.ts";
+export type { RoomLiveView } from "./room-live.ts";
 export * from "./room-transcript.ts";
 export * from "./ssp-session.ts";
 export * from "./thread.ts";

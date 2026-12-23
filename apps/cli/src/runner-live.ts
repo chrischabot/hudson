@@ -1,9 +1,11 @@
 import type { DaemonSessionService } from "@hudson/runner/rp";
-import type { HudsonLiveViewState, ThreadEngineService } from "@hudson/runner/types";
+import type { HudsonLiveViewState, LiveViewEvent } from "@hudson/runner/types";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 
-const FLUSH_WINDOW = "40 millis";
+const FRAME_MS = 16;
+const SLOWEST_FRAME_MS = 80;
+const CHARS_PER_MS = 512;
 const encoder = new TextEncoder();
 
 export const announceLiveView = (
@@ -32,18 +34,24 @@ export const announceLiveView = (
 		)
 		.pipe(Effect.ignore);
 
+const pauseAfter = (state: HudsonLiveViewState) =>
+	Math.min(
+		SLOWEST_FRAME_MS,
+		Math.max(FRAME_MS, (state.partialText.length + state.partialThinking.length) / CHARS_PER_MS),
+	);
+
 export const forwardLiveView = (
-	engine: Pick<ThreadEngineService, "subscribeLive" | "getLiveState">,
+	engine: { readonly subscribeLive: () => Stream.Stream<LiveViewEvent> },
 	session: Pick<DaemonSessionService, "notify">,
 	redact: (text: string) => string,
 	publishSummary: Effect.Effect<void>,
 ) => {
 	let lastStatus: string | undefined;
 	return engine.subscribeLive().pipe(
-		Stream.groupedWithin(256, FLUSH_WINDOW),
-		Stream.runForEach(() =>
+		Stream.buffer({ capacity: 1, strategy: "sliding" }),
+		Stream.runForEach(({ snapshot: state }) =>
 			Effect.gen(function* () {
-				const state = yield* engine.getLiveState();
+				if (!state) return;
 				yield* announceLiveView(state, session, redact);
 				const status = [
 					state.conversationId,
@@ -56,9 +64,11 @@ export const forwardLiveView = (
 					state.queuedCount,
 					state.openInteractionCount,
 				].join("/");
-				if (lastStatus === status) return;
-				yield* publishSummary;
-				lastStatus = status;
+				if (lastStatus !== status) {
+					yield* publishSummary;
+					lastStatus = status;
+				}
+				yield* Effect.sleep(pauseAfter(state));
 			}),
 		),
 		Effect.forkScoped,

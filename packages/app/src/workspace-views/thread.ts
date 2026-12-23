@@ -16,11 +16,8 @@ import {
 	type ThemeMode,
 } from "@hudson/ui";
 import { defaultVoiceState, type ElementsEvent } from "../elements-actions.ts";
-import {
-	encodeLiveTailKey,
-	LiveTailLeafComponent,
-	type RowRenderInstrumentation,
-} from "../runtime.ts";
+import { encodeLiveTailKey, LiveTailLeafComponent } from "../live-tail.ts";
+import type { RowRenderInstrumentation } from "../runtime.ts";
 import { hostDisplayName } from "./hosts.ts";
 import { renderB1Placeholder } from "./placeholder.ts";
 import { renderThreadApproval } from "./thread-approval.ts";
@@ -546,7 +543,7 @@ export function ThreadScreenView<Msg>(
 								: null,
 							h.div
 								.key(tailKey)
-								.attrs({ "data-slot": "thread-live-tail" })
+								.attrs({ "data-slot": "thread-live-tail", "aria-live": "off" })
 								.children(
 									LiveTailLeafComponent(h, {
 										key: `live-tail:${tailKey}`,

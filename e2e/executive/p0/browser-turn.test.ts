@@ -47,6 +47,17 @@ test("the browser composer reaches a supervised runner and reloads the settled a
 	await composer.fill("Verify the browser turn.");
 	await page.getByRole("button", { name: "Send message" }).click();
 	await page.getByText("Verified supervised answer.", { exact: true }).first().waitFor();
+	await until(async () =>
+		JSON.stringify(
+			await host.call("thread.entries", {
+				thread: threadId,
+				conversation: "active",
+				bodies: "full",
+			}),
+		).includes("run_end")
+			? true
+			: undefined,
+	);
 	await capture("settled");
 	const info = await host.call("thread.get", { threadId });
 	const runner = info.activeRunner as { pid: number };

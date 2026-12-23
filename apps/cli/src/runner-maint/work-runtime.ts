@@ -436,6 +436,7 @@ export async function executeNativeWork(
 									...(fields.inferenceBaseURL ? { baseURL: fields.inferenceBaseURL } : {}),
 								},
 								journal,
+								live: yield* external.makeExternalLive(threadId, journal),
 								blobs,
 								ask,
 								policy,

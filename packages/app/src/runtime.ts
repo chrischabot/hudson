@@ -1,5 +1,3 @@
-import * as Html from "@effect/ui/html/Html";
-import * as UiAtom from "@effect/ui/UiAtom";
 import {
 	type AccountScopeKey,
 	buildRowsWindowed,
@@ -51,11 +49,6 @@ import {
 	type UploadTransportPort,
 	uploadAttachment,
 } from "@hudson/client";
-import {
-	type IncrementalMarkdownSnapshot,
-	MarkdownView,
-	resolveCachedMarkdownSnapshot,
-} from "@hudson/elements";
 import {
 	type AudioDictationPlatform,
 	type BrowserPlatformOptions,
@@ -428,7 +421,10 @@ export interface LiveThreadProjection {
 	readonly residentEntryCount: () => number;
 	readonly residentPayloadBytes: () => number;
 	readonly subscribe: (listener: (snapshot: LiveThreadProjectionSnapshot) => void) => () => void;
-	readonly ingest: (entries: readonly TranscriptEntry[]) => Effect.Effect<{
+	readonly ingest: (
+		entries: readonly TranscriptEntry[],
+		options?: { readonly firstEntryId?: number | undefined },
+	) => Effect.Effect<{
 		readonly impactedKeys: readonly string[];
 		readonly snapshot: LiveThreadProjectionSnapshot;
 	}>;
@@ -687,8 +683,11 @@ function createLiveThreadProjectionCore(config: {
 					subscribers.delete(listener);
 				};
 			},
-			ingest: (entries) =>
+			ingest: (entries, options) =>
 				Effect.gen(function* () {
+					const first = options?.firstEntryId;
+					if (first !== undefined && (knownFirstEntryId === null || first < knownFirstEntryId))
+						knownFirstEntryId = first;
 					if (entries.length === 0) {
 						return { impactedKeys: [], snapshot: latestSnapshot };
 					}
@@ -801,163 +800,6 @@ export function createLiveThreadProjection(options: {
 		),
 	);
 }
-
-interface LiveTailIdentity {
-	readonly scopeKey: string;
-	readonly threadId: string;
-	readonly conversationId?: string | undefined;
-	readonly historyGeneration?: number | undefined;
-	readonly rowKey?: string | undefined;
-}
-
-export interface LiveTailState {
-	readonly rowKey: string;
-	readonly markdown: string;
-	readonly streaming: boolean;
-	readonly tokenCount: number;
-	readonly revision: number;
-	readonly stopReason?: string | undefined;
-}
-
-export function encodeLiveTailKey(identity: LiveTailIdentity): string {
-	return [
-		identity.scopeKey,
-		identity.threadId,
-		identity.conversationId ?? "default",
-		String(identity.historyGeneration ?? 0),
-		identity.rowKey ?? "tail",
-	].join("\0");
-}
-
-function decodeLiveTailKey(encoded: string): LiveTailIdentity {
-	const [scopeKey = "", threadId = "", conversationId = "default", genStr = "0", rowKey = "tail"] =
-		encoded.split("\0");
-	const parsedGen = Number.parseInt(genStr, 10);
-	return {
-		scopeKey,
-		threadId,
-		conversationId,
-		historyGeneration: Number.isSafeInteger(parsedGen) ? parsedGen : 0,
-		rowKey,
-	};
-}
-
-const liveTailCoreFamily = Atom.family((_tailKey: string) =>
-	Atom.make<LiveTailState | null>(null).pipe(Atom.keepAlive),
-);
-
-const LiveTailAtomFamily = UiAtom.family(liveTailCoreFamily, {
-	name: "hudson/liveTail",
-});
-
-function getLiveTailAtom(
-	identity: LiveTailIdentity | string,
-): Atom.Writable<LiveTailState | null, LiveTailState | null> {
-	const key = typeof identity === "string" ? identity : encodeLiveTailKey(identity);
-	return liveTailCoreFamily(key);
-}
-
-export function setLiveTail(
-	registry: AtomRegistry.AtomRegistry,
-	identity: LiveTailIdentity | string,
-	state: LiveTailState | null,
-): void {
-	registry.set(getLiveTailAtom(identity), state);
-}
-
-export function appendLiveTailDelta(
-	registry: AtomRegistry.AtomRegistry,
-	identity: LiveTailIdentity | string,
-	delta: string,
-	options?: {
-		readonly rowKey?: string;
-		readonly streaming?: boolean;
-		readonly stopReason?: string;
-	},
-): LiveTailState {
-	const atom = getLiveTailAtom(identity);
-	const prev = registry.get(atom);
-	const rowKey =
-		options?.rowKey ??
-		prev?.rowKey ??
-		(typeof identity === "string" ? decodeLiveTailKey(identity).rowKey : identity.rowKey) ??
-		"tail";
-	const next: LiveTailState = {
-		rowKey,
-		markdown: `${prev?.markdown ?? ""}${delta}`,
-		streaming: options?.streaming ?? true,
-		tokenCount: (prev?.tokenCount ?? 0) + 1,
-		revision: (prev?.revision ?? 0) + 1,
-		...(options?.stopReason !== undefined ? { stopReason: options.stopReason } : {}),
-	};
-	registry.set(atom, next);
-	return next;
-}
-
-export function clearLiveTail(
-	registry: AtomRegistry.AtomRegistry,
-	identity: LiveTailIdentity | string,
-): void {
-	registry.set(getLiveTailAtom(identity), null);
-}
-
-const LiveTailLeafPropsSchema = Schema.Struct({
-	tailKey: Schema.String,
-	theme: Schema.Literals(["light", "dark"]),
-	hydrated: Schema.Boolean,
-});
-
-export const LiveTailLeafComponent = Html.component({
-	name: "HudsonLiveTailLeaf",
-	props: LiveTailLeafPropsSchema,
-	model: Schema.Null,
-	message: Schema.Never,
-	reads: {
-		tail: {
-			owner: LiveTailAtomFamily,
-			select: (_model, props) => props.tailKey,
-		},
-	},
-}).make({
-	init: () => null,
-	update: ($) => $.model,
-	view: (h) => {
-		if (!h.props.hydrated) {
-			return h.div.attrs({
-				"data-slot": "live-tail-placeholder",
-				"data-b1-placeholder": "true",
-			});
-		}
-		const tail = h.reads.tail;
-		if (tail === null || tail.markdown.length === 0) {
-			return h.div.attrs({
-				"data-slot": "live-tail-idle",
-				"data-tail-key": h.props.tailKey,
-			});
-		}
-		const snapshot: IncrementalMarkdownSnapshot = resolveCachedMarkdownSnapshot(
-			`live-tail:${h.props.tailKey}:${tail.rowKey}`,
-			tail.markdown,
-			tail.streaming,
-		);
-		return h.article
-			.attrs({
-				"data-slot": "conversation-row",
-				"data-row-kind": "live-tail",
-				"data-row-key": tail.rowKey,
-				"data-streaming": tail.streaming ? "true" : "false",
-				"data-token-count": String(tail.tokenCount),
-				"data-tail-revision": String(tail.revision),
-			})
-			.children(
-				MarkdownView(h, {
-					snapshot,
-					theme: h.props.theme,
-					streaming: tail.streaming,
-				}),
-			);
-	},
-});
 
 export interface RowRenderInstrumentation {
 	readonly recordRowView: (rowKey: string) => void;

@@ -9,6 +9,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import type { OutboxSendOutcome, OutboxWirePort } from "./outbox.ts";
 import type { StoredOutboxRecord } from "./persistence.ts";
+import { followRoomLive } from "./room-live.ts";
 
 export interface OwnerRoomStorage {
 	readonly get: (key: string) => string | null;
@@ -47,7 +48,11 @@ type OwnerRoomReceipt =
 
 type OwnerRoomEvent =
 	| { readonly kind: "connected" }
-	| { readonly kind: "transcript"; readonly rows: readonly unknown[] }
+	| {
+			readonly kind: "transcript";
+			readonly rows: readonly unknown[];
+			readonly first?: number;
+	  }
 	| { readonly kind: "state"; readonly state: ExecutiveRoomState }
 	| { readonly kind: "home" }
 	| { readonly kind: "threads"; readonly threads: readonly ThreadSummary[] }
@@ -77,6 +82,7 @@ type OwnerRoomInfo = typeof RoomInfo.Type;
 const RoomEvents = Schema.Struct({
 	after: Schema.Int,
 	rows: Schema.Array(Schema.Unknown),
+	first: Schema.optionalKey(Schema.Int),
 	state: Schema.optionalKey(ExecutiveRoomState),
 	stateDigest: Schema.optionalKey(Schema.String),
 	home: Schema.optionalKey(Schema.String),
@@ -417,7 +423,12 @@ export async function connectOwnerRoom(host: OwnerRoomHost) {
 						failures = 0;
 						if (!healthy) emit({ kind: "connected" });
 						healthy = true;
-						if (batch.rows.length) emit({ kind: "transcript", rows: batch.rows });
+						if (batch.rows.length)
+							emit({
+								kind: "transcript",
+								rows: batch.rows,
+								...(batch.first === undefined ? {} : { first: batch.first }),
+							});
 						after = batch.after;
 						if (batch.state && batch.stateDigest !== undefined) {
 							known = batch.stateDigest;
@@ -459,6 +470,7 @@ export async function connectOwnerRoom(host: OwnerRoomHost) {
 		roomStorage: host.storage,
 		receipts: Stream.fromPubSub(receiptHub),
 		events,
+		live: followRoomLive({ fetch: authorizedFetch, onOnline: host.onOnline, retryDelay }),
 		noteDecisionSave: (attempt: string, receipt: string | null | undefined) =>
 			announce({ kind: "decision-save", attempt, receipt }),
 	};

@@ -156,9 +156,13 @@ export function executeProviderStream(
 						unflushedChars += deltaChars;
 						const elapsedSinceFlush = eventNowMs - lastFlushMs;
 						const hasPartialContent = partialText.length > 0 || partialReasoning.length > 0;
+						const streamedChars = partialText.length + partialReasoning.length;
+						// invariant(03-hudson-durable-engine-effect-v4-architecture §4.2): each flush saves the whole partial reply, so a longer reply is saved less often and a stream writes a bounded amount per second.
+						const growth = Math.max(1, streamedChars / flushChars);
 						if (
 							hasPartialContent &&
-							(unflushedChars >= flushChars || elapsedSinceFlush >= flushMs)
+							(unflushedChars >= Math.max(flushChars, streamedChars / 4) ||
+								elapsedSinceFlush >= flushMs * growth)
 						) {
 							liveDocumentId = yield* flushLivePartialDocument(
 								deps,

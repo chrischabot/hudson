@@ -44,7 +44,7 @@ import {
 	type TurnFinishCheckpoint,
 } from "./types.ts";
 
-export type { PromptAuthorityPorts, TurnLiveDeltaUpdate, TurnTaskInput };
+export type { PromptAuthorityPorts, TurnTaskInput };
 export {
 	buildUserSubmissionEntryPayload,
 	DEFAULT_MAX_RETRIES,

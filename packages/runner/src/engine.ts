@@ -45,18 +45,17 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import type * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
-import * as Stream from "effect/Stream";
 import {
 	createHookRegistry,
 	type HookRegistry,
 	type NamedRunnerHooks,
 	RunnerHookRegistry,
 } from "./hooks.ts";
+import { makeFallbackLiveViewPublisher, makeLiveRefresh, parseJsonObject } from "./live-refresh.ts";
 import { endMissionWait, missionWakeOf } from "./mission-wake.ts";
 import {
 	buildUserSubmissionEntryPayload as buildUserSubmissionEntry,
@@ -69,7 +68,6 @@ import {
 	TOOL_TASK_KIND,
 	TURN_DEFINITION_VERSION,
 	TURN_TASK_KIND,
-	type TurnLiveDeltaUpdate,
 	type TurnTaskInput,
 } from "./scheduler.ts";
 import {
@@ -82,7 +80,6 @@ import {
 import {
 	type DeliveryResult,
 	type HudsonLiveViewState,
-	type LiveViewEvent,
 	LiveViewPublisher,
 	type LiveViewPublisherService,
 	RunnerError,
@@ -242,20 +239,6 @@ type JournalCommitFailure =
 	| FenceSupersededError
 	| CommitOutcomeUnknownError;
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-function parseJsonObject(raw: string | null | undefined): Record<string, unknown> {
-	if (!raw) return {};
-	try {
-		const parsed: unknown = JSON.parse(raw);
-		return isRecord(parsed) ? parsed : {};
-	} catch {
-		return {};
-	}
-}
-
 function mapJournalError(error: JournalCommitFailure): RunnerError {
 	switch (error._tag) {
 		case "FenceSupersededError":
@@ -352,46 +335,6 @@ function isHookRegistry(
 		value !== null &&
 		"runBeforeRequest" in value
 	);
-}
-
-export function makeFallbackLiveViewPublisher(
-	initial: HudsonLiveViewState,
-): Effect.Effect<LiveViewPublisherService, never, Scope.Scope> {
-	return Effect.gen(function* () {
-		const stateRef = yield* Ref.make(initial);
-		const pubsub = yield* PubSub.unbounded<LiveViewEvent>();
-
-		yield* Effect.addFinalizer(() => PubSub.shutdown(pubsub));
-
-		const currentState: LiveViewPublisherService["currentState"] = () => Ref.get(stateRef);
-
-		const publishState: LiveViewPublisherService["publishState"] = (next) =>
-			Effect.gen(function* () {
-				const updated = yield* Ref.modify(stateRef, (prev) => {
-					const rev = Math.max(prev.rev + 1, next.rev);
-					const snapshot: HudsonLiveViewState = {
-						...next,
-						rev,
-					};
-					return [snapshot, snapshot] as const;
-				});
-				const event: LiveViewEvent = {
-					rev: updated.rev,
-					cursor: updated.cursor,
-					snapshot: updated,
-				};
-				yield* PubSub.publish(pubsub, event);
-				return event;
-			});
-
-		const subscribe: LiveViewPublisherService["subscribe"] = () => Stream.fromPubSub(pubsub);
-
-		return {
-			currentState,
-			publishState,
-			subscribe,
-		};
-	});
 }
 
 export function makeThreadEngine(
@@ -560,7 +503,6 @@ export function makeThreadEngine(
 		};
 		let codemodeEnabled = deps.codemodeEnabled ?? true;
 		const runSemaphore = yield* Semaphore.make(1);
-		const liveViewSemaphore = yield* Semaphore.make(1);
 		const activeTurnFiberRef = yield* Ref.make<Fiber.Fiber<unknown, unknown> | undefined>(
 			undefined,
 		);
@@ -581,112 +523,8 @@ export function makeThreadEngine(
 				return lock.withPermits(1)(effect);
 			});
 
-		const refreshLiveView = (
-			override?: Partial<
-				Pick<
-					HudsonLiveViewState,
-					| "streaming"
-					| "retrying"
-					| "compacting"
-					| "activeToolCount"
-					| "partialText"
-					| "partialThinking"
-					| "lastOutcome"
-				>
-			>,
-		): Effect.Effect<void> =>
-			liveViewSemaphore.withPermit(
-				Effect.gen(function* () {
-					const prev = yield* livePublisher.currentState();
-					const snap = yield* journal
-						.read((tx) => {
-							const meta = tx.getMeta();
-							const convId = meta.active_conversation_id;
-							const latestEntry = tx.get<{ readonly id: number }>(
-								"SELECT id FROM thread_entries WHERE conversation_id = ? ORDER BY id DESC LIMIT 1",
-								convId,
-							);
-							const activeTurn = tx.get<ThreadTaskRow>(
-								"SELECT * FROM thread_tasks WHERE conversation_id = ? AND kind = ? AND status IN ('queued', 'running', 'sleeping', 'parked') ORDER BY id ASC LIMIT 1",
-								convId,
-								TURN_TASK_KIND,
-							);
-							const activeTools =
-								tx.get<{ readonly count: number }>(
-									"SELECT COUNT(*) AS count FROM thread_tasks WHERE conversation_id = ? AND kind = ? AND status IN ('queued', 'running', 'parked')",
-									convId,
-									TOOL_TASK_KIND,
-								)?.count ?? 0;
-							const queuedCount =
-								tx.get<{ readonly count: number }>(
-									"SELECT COUNT(*) AS count FROM thread_submissions WHERE conversation_id = ? AND status = 'queued'",
-									convId,
-								)?.count ?? 0;
-							const openInteractionCount =
-								tx.get<{ readonly count: number }>(
-									"SELECT COUNT(*) AS count FROM thread_interactions WHERE conversation_id = ? AND status = 'open'",
-									convId,
-								)?.count ?? 0;
-							return {
-								convId: convId as ConversationId,
-								placementEpoch: meta.placement_epoch,
-								headEntryId: latestEntry?.id ?? 0,
-								activeTurn,
-								activeTools,
-								queuedCount,
-								openInteractionCount,
-							};
-						})
-						.pipe(Effect.catch(() => Effect.succeed(undefined)));
-
-					if (!snap) return;
-
-					const activeTurnInput = snap.activeTurn
-						? parseJsonObject(snap.activeTurn.input_json)
-						: undefined;
-					const activeTurnMemo = snap.activeTurn
-						? parseJsonObject(snap.activeTurn.memo_json)
-						: undefined;
-					const activeRunFirstEntryId =
-						typeof activeTurnMemo?.firstEntryId === "number"
-							? activeTurnMemo.firstEntryId
-							: typeof activeTurnInput?.firstEntryId === "number"
-								? activeTurnInput.firstEntryId
-								: undefined;
-
-					const nextPartialText = override?.partialText ?? prev.partialText;
-					const nextPartialThinking = override?.partialThinking ?? prev.partialThinking;
-					const nextLiveSeq =
-						override?.streaming === true ||
-						nextPartialText !== prev.partialText ||
-						nextPartialThinking !== prev.partialThinking
-							? prev.cursor.live + 1
-							: prev.cursor.live;
-					const lastOutcome = override?.lastOutcome ?? prev.lastOutcome;
-
-					yield* livePublisher.publishState({
-						threadId,
-						conversationId: snap.convId,
-						rev: prev.rev + 1,
-						cursor: {
-							epoch: snap.placementEpoch,
-							live: nextLiveSeq,
-							head: snap.headEntryId,
-						},
-						streaming: override?.streaming ?? prev.streaming,
-						activeToolCount: override?.activeToolCount ?? snap.activeTools,
-						compacting: override?.compacting ?? prev.compacting,
-						retrying: override?.retrying ?? prev.retrying,
-						partialText: nextPartialText,
-						partialThinking: nextPartialThinking,
-						...(snap.activeTurn !== undefined ? { activeRunTaskId: snap.activeTurn.id } : {}),
-						...(activeRunFirstEntryId !== undefined ? { activeRunFirstEntryId } : {}),
-						queuedCount: snap.queuedCount,
-						openInteractionCount: snap.openInteractionCount,
-						...(lastOutcome !== undefined ? { lastOutcome } : {}),
-					});
-				}),
-			);
+		const live = yield* makeLiveRefresh({ journal, publisher: livePublisher, threadId });
+		const refreshLiveView = live.refresh;
 
 		const toolRunner = createToolRunner({
 			journal,
@@ -785,16 +623,7 @@ export function makeThreadEngine(
 			...(deps.readAttachmentBlob !== undefined
 				? { readAttachmentBlob: deps.readAttachmentBlob }
 				: {}),
-			onLiveUpdate: (update: TurnLiveDeltaUpdate) =>
-				refreshLiveView({
-					streaming: update.streaming,
-					retrying: update.retrying,
-					compacting: update.compacting,
-					activeToolCount: update.activeToolCount,
-					partialText: update.partialText,
-					partialThinking: update.partialThinking,
-					...(update.lastOutcome !== undefined ? { lastOutcome: update.lastOutcome } : {}),
-				}),
+			onLiveUpdate: live.update,
 			executeToolSlot: executeTrackedToolSlot,
 		});
 

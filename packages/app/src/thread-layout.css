@@ -850,3 +850,16 @@ body:has(> #root > [data-thread-layout]) {
 	overflow-wrap: anywhere;
 	font: 400 13px / 20px var(--font-sans);
 }
+[data-slot="live-tail-thinking"] {
+	color: var(--muted-foreground);
+	font-size: calc(13px * var(--text-scale, 1));
+}
+[data-slot="live-tail-thinking"] p {
+	margin-block: 4px 0;
+	max-height: 9lh;
+	overflow: hidden;
+	display: flex;
+	flex-direction: column;
+	justify-content: flex-end;
+	white-space: pre-wrap;
+}

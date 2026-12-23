@@ -10,7 +10,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { type SandboxController, toolsSocketPath } from "./environments.ts";
 import { HostCallError } from "./errors.ts";
-import { createPeerInspector, type PeerUidInspector } from "./session.ts";
+import { createPeerInspector, type PeerUidInspector } from "./peer-inspector.ts";
 
 const isThread = Schema.is(ThreadIdString);
 const isSandbox = Schema.is(SandboxIdString);

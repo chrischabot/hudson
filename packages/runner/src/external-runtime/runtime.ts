@@ -21,13 +21,7 @@ import {
 	type TurnPromptAttachment,
 	transitionHandoffState,
 } from "../handoff.ts";
-import {
-	type HudsonLiveViewState,
-	LIVE_PARTIAL_FLUSH_CHARS,
-	LIVE_PARTIAL_FLUSH_MS,
-	RunnerError,
-	type RunOutcomeKind,
-} from "../types.ts";
+import { LIVE_PARTIAL_FLUSH_CHARS, LIVE_PARTIAL_FLUSH_MS, RunnerError } from "../types.ts";
 import {
 	lacksOrigin,
 	mapFaultToStoredHarnessError,
@@ -77,11 +71,6 @@ const EXTERNAL_USAGE_PROVIDERS = {
 	claude: "anthropic",
 	antigravity: "google",
 } as const satisfies Record<ExternalHarnessKind, string>;
-
-function outcomeToRunOutcomeKind(outcome: ExternalRunOutcome): RunOutcomeKind {
-	if (outcome === "answered") return "done";
-	return outcome;
-}
 
 export function makeExternalHarnessRuntime(
 	config: ExternalHarnessRuntimeConfig,
@@ -1377,25 +1366,15 @@ export function makeExternalHarnessRuntime(
 					});
 					let usageAttempts = 0;
 
-					const publishLivePartial = (streaming: boolean, lastOutcome?: RunOutcomeKind) => {
-						const liveView = config.liveView;
-						if (!liveView) return Effect.void;
-						return Effect.gen(function* () {
-							const current = yield* liveView.currentState();
-							const { activeRunTaskId: _prevTaskId, ...restCurrent } = current;
-							const nextState: HudsonLiveViewState = {
-								...restCurrent,
-								rev: current.rev + 1,
-								streaming,
-								activeToolCount: projector.activeToolCount,
-								partialText: projector.partialText,
-								partialThinking: projector.partialThinking,
-								...(streaming ? { activeRunTaskId: taskId } : {}),
-								...(lastOutcome ? { lastOutcome } : {}),
-							};
-							yield* liveView.publishState(nextState);
-						});
-					};
+					const publishLivePartial = (streaming: boolean): Effect.Effect<void> =>
+						config.onLivePartial?.({
+							conversationId,
+							taskId,
+							streaming,
+							activeToolCount: projector.activeToolCount,
+							partialText: projector.partialText,
+							partialThinking: projector.partialThinking,
+						}) ?? Effect.void;
 
 					let currentItems: readonly ExternalInboxItem[] = setup.readyItems;
 					let appliedHandoff = false;
@@ -1827,7 +1806,7 @@ export function makeExternalHarnessRuntime(
 											}
 										}
 										projector.clearRound();
-										yield* publishLivePartial(false, outcomeToRunOutcomeKind(runState.outcome));
+										yield* publishLivePartial(false);
 									}
 								}),
 							).pipe(
@@ -1882,7 +1861,7 @@ export function makeExternalHarnessRuntime(
 									.pipe(Effect.ignore);
 								projector.clearRound();
 							}
-							yield* publishLivePartial(false, outcomeToRunOutcomeKind(runState.outcome));
+							yield* publishLivePartial(false);
 							break;
 						}
 

@@ -46,8 +46,11 @@ import type { JournalOp, ThreadJournalService } from "@hudson/store/journal";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import type { ExternalLive } from "./external-live.ts";
 import type { RunnerPolicy } from "./runner-ports/policy.ts";
 import { interactionIdFor } from "./runner-ports/policy-ids.ts";
+
+export { makeExternalLive } from "./external-live.ts";
 
 const BRIDGE_TOOLS = new Set([
 	"html_render",
@@ -91,6 +94,7 @@ export interface ExternalWorkOptions {
 	};
 	readonly inference: RunnerInferenceSession;
 	readonly journal: ThreadJournalService;
+	readonly live: ExternalLive;
 	readonly blobs: BlobStoreService;
 	readonly ask: (
 		method: string,
@@ -344,6 +348,7 @@ export function supervisedExternalLoader(options: ExternalWorkOptions) {
 		accessLevel: "workspace",
 		workspace: options.workspace,
 		emitRunEndEntry: true,
+		onLivePartial: options.live.publish,
 		...(options.mission ? { missionCurrent: options.mission.current } : {}),
 		writeBlob: (bytes, mediaType) =>
 			options.blobs.put(bytes, { mediaType, origin: "tool_output" }).pipe(
@@ -399,7 +404,7 @@ export function externalWorkEngine(
 	runtime: ExternalHarnessRuntimeService,
 	options: ExternalWorkOptions,
 ) {
-	const { journal, harness } = options;
+	const { journal, harness, live } = options;
 	return Effect.gen(function* () {
 		const current = () =>
 			journal.read((tx) => tx.getMeta().active_conversation_id).pipe(Effect.mapError(storage));
@@ -565,40 +570,15 @@ export function externalWorkEngine(
 						)
 						.pipe(Effect.mapError(storage));
 					if (!task) return { turnsExecuted, ...(lastOutcome ? { lastOutcome } : {}) };
-					const result = yield* runtime.runExternalTask(task.conversation_id, task.id);
+					const result = yield* runtime
+						.runExternalTask(task.conversation_id, task.id)
+						.pipe(Effect.ensuring(live.publish(undefined)));
 					turnsExecuted++;
 					lastOutcome = result.outcome === "answered" ? "done" : result.outcome;
 				}
 			});
 		const getLiveState = () =>
-			journal
-				.read((tx) => {
-					const conversationId = Schema.decodeUnknownSync(ConversationId)(
-						tx.getMeta().active_conversation_id,
-					);
-					const active = runtime.activeHandle(conversationId);
-					return {
-						conversationId,
-						cursor: {
-							head:
-								tx.get<{ id: number }>(
-									"SELECT COALESCE(MAX(id),0) AS id FROM thread_entries WHERE conversation_id=?",
-									conversationId,
-								)?.id ?? 0,
-						},
-						activeRunTaskId: active?.taskId,
-						streaming: !!active,
-						activeToolCount: 0,
-						compacting: false,
-						retrying: false,
-						queuedCount:
-							tx.get<{ n: number }>(
-								"SELECT count(*) AS n FROM thread_tasks WHERE kind=? AND status='queued'",
-								EXTERNAL_RUN_TASK_KIND,
-							)?.n ?? 0,
-					};
-				})
-				.pipe(Effect.mapError(storage));
+			live.state((conversationId) => runtime.activeHandle(conversationId)?.taskId);
 		const ReviewParams = Schema.Struct({
 			conversationId: Schema.optionalKey(Schema.Int),
 			reviewId: Schema.String.check(Schema.isMinLength(1)),
@@ -650,6 +630,13 @@ export function externalWorkEngine(
 					return { result: { dismissed: reply.dismissed } };
 				}),
 		};
-		return { deliver, interrupt, runPending, getLiveState, requests };
+		return {
+			deliver,
+			interrupt,
+			runPending,
+			getLiveState,
+			subscribeLive: live.subscribe,
+			requests,
+		};
 	});
 }

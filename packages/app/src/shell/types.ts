@@ -65,11 +65,11 @@ import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import type * as Stream from "effect/Stream";
 import type { RoomExtrasRenderer } from "../frontstage-view.ts";
 import type { InboxEvent } from "../inbox/model.ts";
+import type { LiveTailState } from "../live-tail.ts";
 import type {
 	AppPersistenceMode,
 	ClientBootGateService,
 	HudsonAppServiceMap,
-	LiveTailState,
 	LiveThreadProjection,
 	LiveThreadProjectionSnapshot,
 	RowRenderInstrumentation,
@@ -305,6 +305,10 @@ export interface HudsonAppController {
 		delta: string,
 		options?: { readonly rowKey?: string; readonly streaming?: boolean },
 	) => LiveTailState;
+	readonly setStreamingTail: (
+		threadId: string,
+		tail: { readonly text: string; readonly thinking: string; readonly streaming: boolean },
+	) => void;
 	readonly clearStreamingTail: (threadId: string) => void;
 	readonly invalidateSettledRow: (threadId: string, rowKey: string, nextRow: TranscriptRow) => void;
 	readonly reconcileThreadRows: (threadId: string, nextRows: readonly TranscriptRow[]) => void;
@@ -315,6 +319,7 @@ export interface HudsonAppController {
 	readonly ingestThreadEntries: (
 		threadId: string,
 		entries: readonly TranscriptEntry[],
+		options?: { readonly firstEntryId?: number | undefined },
 	) => Effect.Effect<readonly string[]>;
 	readonly updateWorkspace: (updater: (prev: AppWorkspaceData) => AppWorkspaceData) => void;
 	readonly submitComposer: (

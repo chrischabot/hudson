@@ -13,7 +13,6 @@ import type {
 	DriverStartOptions,
 	ExternalProcessIdentity,
 	ExternalSession,
-	LiveViewPublisherService,
 	RunnerError,
 	SubmissionEnvelope,
 } from "../types.ts";
@@ -190,6 +189,15 @@ export interface RecoverExternalRunsOptions {
 	readonly hasActiveHandle?: (conversationId: number, taskId?: number) => boolean;
 }
 
+export interface ExternalLivePartial {
+	readonly conversationId: number;
+	readonly taskId: number;
+	readonly streaming: boolean;
+	readonly activeToolCount: number;
+	readonly partialText: string;
+	readonly partialThinking: string;
+}
+
 export interface ExternalHarnessRuntimeConfig {
 	readonly threadId: ThreadId;
 	readonly hostId: string;
@@ -201,7 +209,7 @@ export interface ExternalHarnessRuntimeConfig {
 		context: { readonly doc: HarnessDocState; readonly taskId: number },
 	) => Effect.Effect<ExternalSession, DriverFault, Scope.Scope>;
 	readonly cwdForConversation: (conversationId: number) => Effect.Effect<string, RunnerError>;
-	readonly liveView?: LiveViewPublisherService;
+	readonly onLivePartial?: (partial: ExternalLivePartial) => Effect.Effect<void>;
 	readonly writeBlob?: ExternalBlobWriter;
 	readonly readBlob?: ExternalBlobReader;
 	readonly memoryPrefixForConversation?: (

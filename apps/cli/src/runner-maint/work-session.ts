@@ -6,7 +6,7 @@ import { ConversationPageParams } from "@hudson/protocol/shapes";
 import type { DefaultNativeWorkRuntime } from "@hudson/runner/boot";
 import type { CommandJournalServiceContract } from "@hudson/runner/commands";
 import type * as RunnerRp from "@hudson/runner/rp";
-import type { ThreadEngineService } from "@hudson/runner/types";
+import type { HudsonLiveViewState, ThreadEngineService } from "@hudson/runner/types";
 import type {
 	BlobReadResult,
 	BlobStoreService,
@@ -131,6 +131,8 @@ export function connectWorkDaemonSession(input: {
 	readonly invalidateAssignedMount: Effect.Effect<void>;
 }) {
 	return Effect.gen(function* () {
+		const redactLive = (text: string) => input.redactor.threadTextStream().push(text);
+		const liveState: Effect.Effect<HudsonLiveViewState, unknown> = input.engine.getLiveState();
 		const requests = yield* makeRunnerRequests({
 			threadId: input.threadId,
 			threadDir: input.record.threadDir,
@@ -140,33 +142,14 @@ export function connectWorkDaemonSession(input: {
 			commands: input.commands,
 			blobs: input.blobs,
 			timers: input.timers,
-			liveCursor: Effect.suspend(() => {
-				const live: Effect.Effect<
-					{
-						readonly cursor: {
-							readonly head: number;
-							readonly epoch?: number;
-							readonly live?: number;
-						};
-					},
-					unknown
-				> = input.engine.getLiveState();
-				return Effect.map(live, ({ cursor }) => ({
-					epoch: cursor.epoch ?? input.journal.placementEpoch(),
-					live: cursor.live ?? 0,
-					head: cursor.head,
-				}));
-			}),
+			liveCursor: liveState.pipe(Effect.map(({ cursor }) => cursor)),
 			announceLive: Effect.suspend(() => {
 				const activeSession = input.state.session;
-				return activeSession && "subscribeLive" in input.engine
-					? input.engine
-							.getLiveState()
-							.pipe(
-								Effect.flatMap((liveState) =>
-									announceLiveView(liveState, activeSession, (text) => input.redactor.thread(text)),
-								),
-							)
+				return activeSession
+					? liveState.pipe(
+							Effect.flatMap((state) => announceLiveView(state, activeSession, redactLive)),
+							Effect.ignore,
+						)
 					: Effect.void;
 			}),
 			identity: buildRunnerIdentity(input.record, input.version),
@@ -449,16 +432,15 @@ export function connectWorkDaemonSession(input: {
 				}),
 		});
 		input.state.session = session;
-		if ("subscribeLive" in input.engine)
-			yield* forwardLiveView(
-				input.engine,
-				session,
-				(text) => input.redactor.thread(text),
-				summary.pipe(
-					Effect.flatMap((value) => session.notify("runner.summary", { summary: value })),
-					Effect.ignore,
-				),
-			);
+		yield* forwardLiveView(
+			input.engine,
+			session,
+			redactLive,
+			summary.pipe(
+				Effect.flatMap((value) => session.notify("runner.summary", { summary: value })),
+				Effect.ignore,
+			),
+		);
 		return session;
 	});
 }

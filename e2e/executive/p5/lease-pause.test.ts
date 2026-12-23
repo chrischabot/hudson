@@ -31,7 +31,8 @@ test("J48 a web room hidden past its lease stops following the host and catches 
 	await page.clock.runFor(32_000);
 	const polls: string[] = [];
 	page.on("request", (request) => {
-		if (new URL(request.url()).pathname === "/room/events") polls.push(request.url());
+		if (["/room/events", "/room/live"].includes(new URL(request.url()).pathname))
+			polls.push(request.url());
 	});
 	await home.call("thread.submit", { thread: front, text: "Sent while the room was hidden." });
 	await page.clock.runFor(60_000);
@@ -40,5 +41,7 @@ test("J48 a web room hidden past its lease stops following the host and catches 
 
 	await setVisible(page, true);
 	await page.getByText("Sent while the room was hidden.").first().waitFor();
-	expect(polls.length).toBeGreaterThan(0);
+	expect(polls.map((url) => new URL(url).pathname)).toEqual(
+		expect.arrayContaining(["/room/events", "/room/live"]),
+	);
 }, 120000);

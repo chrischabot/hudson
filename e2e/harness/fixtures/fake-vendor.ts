@@ -53,14 +53,17 @@ const callBridge = async (name: string, args: Record<string, unknown>) => {
 	return { text, refused: body.error !== undefined || body.result?.isError === true };
 };
 
-const behave = async (text: string, session: string) => {
+const answer = async (text: string, session: string, write: (delta: string) => void) => {
 	log({ event: "prompt", session, text, pid: process.pid });
 	if (isTeamWork(text))
-		return doTeamWork(text, state, async (name, args) => {
-			const reply = await callBridge(name, args);
-			log({ event: "tool", session, name, ok: !reply.refused, detail: reply.text });
-			return reply;
-		});
+		return {
+			sent: "",
+			rest: await doTeamWork(text, state, async (name, args) => {
+				const reply = await callBridge(name, args);
+				log({ event: "tool", session, name, ok: !reply.refused, detail: reply.text });
+				return reply;
+			}),
+		};
 	const ask = text.trim().split("\n").at(-1) ?? "";
 	if (ask.includes("[hang]")) {
 		writeFileSync(join(state, `hang-${harness}.pid`), `${process.pid}`);
@@ -75,7 +78,19 @@ const behave = async (text: string, session: string) => {
 		tool = refused ? ` bridge refused: ${detail}` : " bridge rendered";
 		log({ event: "tool", session, ok: !refused, detail: refused ? detail : null });
 	}
-	return `${harness} answered${tool}.`;
+	if (ask.includes("[slowly]")) {
+		const start = `${harness} is still writing`;
+		write(start);
+		while (!existsSync(join(state, "go"))) await Bun.sleep(20);
+		return { sent: start, rest: " and has finished." };
+	}
+	return { sent: "", rest: `${harness} answered${tool}.` };
+};
+
+const behave = async (text: string, session: string, write: (delta: string) => void) => {
+	const { sent, rest } = await answer(text, session, write);
+	write(rest);
+	return sent + rest;
 };
 
 const version = {
@@ -170,8 +185,9 @@ if (harness === "codex" && args[0] === "app-server") {
 			const text = plain(params.input);
 			out({ id, result: { turn: { id: "turn-1" } } });
 			out({ method: "turn/started", params: { turn: { id: "turn-1" } } });
-			void behave(text, thread).then((answer) => {
-				out({ method: "item/agentMessage/delta", params: { delta: answer } });
+			void behave(text, thread, (delta) =>
+				out({ method: "item/agentMessage/delta", params: { delta } }),
+			).then(() => {
 				out({
 					method: "thread/tokenUsage/updated",
 					params: { tokenUsage: { last: { inputTokens: 120, outputTokens: 30 } } },
@@ -327,11 +343,12 @@ if (harness === "claude" && args.includes("stream-json")) {
 				});
 				continue;
 			}
-			void behave(text, session).then((answer) => {
+			void behave(text, session, (delta) =>
 				out({
 					type: "stream_event",
-					event: { type: "content_block_delta", delta: { type: "text_delta", text: answer } },
-				});
+					event: { type: "content_block_delta", delta: { type: "text_delta", text: delta } },
+				}),
+			).then((answer) => {
 				out({
 					type: "result",
 					subtype: "success",
@@ -378,7 +395,7 @@ if (harness === "antigravity" && args[0] === "acp" && args.includes("--stdio")) 
 		}
 		if (method === "session/prompt") {
 			const text = plain(params.prompt);
-			void behave(text, params.sessionId).then((answer) => {
+			void behave(text, params.sessionId, (delta) =>
 				out({
 					jsonrpc: "2.0",
 					method: "session/update",
@@ -386,10 +403,11 @@ if (harness === "antigravity" && args[0] === "acp" && args.includes("--stdio")) 
 						sessionId: params.sessionId,
 						update: {
 							sessionUpdate: "agent_message_chunk",
-							content: { type: "text", text: answer },
+							content: { type: "text", text: delta },
 						},
 					},
-				});
+				}),
+			).then(() => {
 				reply({ stopReason: "end_turn", usage: { inputTokens: 160, outputTokens: 50 } });
 			});
 		}

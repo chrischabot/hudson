@@ -1,13 +1,11 @@
-import { type NotificationRecord, QueryError, roomTranscriptEntries } from "@hudson/client";
+import { QueryError, roomTranscriptEntries } from "@hudson/client";
 import { registerBodyLoader } from "@hudson/elements";
 import type { OwnerRoom } from "@hudson/platform";
 import { DESKTOP_BRIDGE_GLOBAL_KEY } from "@hudson/platform/desktop-ipc";
 import { canonicalJson, sha256Hex } from "@hudson/protocol/canonical";
 import type { ExecutiveRoomState } from "@hudson/protocol/decisions-executive";
 import { composerObjective } from "@hudson/protocol/decisions-executive";
-import type { ThreadSummary } from "@hudson/shared/conversation";
 import { mintUuidv7, mintUuidv7Sync } from "@hudson/shared/identity";
-import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
@@ -20,9 +18,9 @@ import {
 	registerElementsRoomBridge,
 	roomAttachmentUploader,
 } from "./elements-actions.ts";
-import { roomPresentations } from "./frontstage-view.ts";
 import type { attachHostScreens } from "./host-screens.ts";
 import { isProfileSignedIn, loadReplySpeed } from "./reply-speed.ts";
+import { attentionNotices } from "./room-attention.ts";
 import { followRoomBriefings } from "./room-briefings.ts";
 import {
 	attachRoomInspections,
@@ -30,7 +28,9 @@ import {
 	type RoomActionContext,
 	type RoomActionHandler,
 } from "./room-inspections.ts";
+import { createRoomLiveTail } from "./room-live-tail.ts";
 import type { attachRoomPreauth } from "./room-preauth.ts";
+import { followPresentations } from "./room-presentations.ts";
 import { followRoomQuestions } from "./room-questions.ts";
 import type { attachRoomExtras } from "./room-watches.ts";
 import { followRoomIntents, followThreadHops } from "./shell/room-intents.ts";
@@ -214,70 +214,6 @@ export function ownerRoomOptions(
 			},
 		},
 	};
-}
-
-const ATTENTION_LABELS = [
-	["approvals", "approval", "approvals"],
-	["questions", "question", "questions"],
-	["planReviews", "plan review", "plan reviews"],
-	["secrets", "secret request", "secret requests"],
-	["decisions", "decision", "decisions"],
-] as const;
-
-function attentionNotices(router: MountedHudsonApp["controller"]["services"]["notifications"]) {
-	const announced = new Map<string, { readonly id: string; readonly signature: string }>();
-	let generation = 0;
-	let seeded = false;
-	return (threads: readonly ThreadSummary[]) =>
-		Effect.gen(function* () {
-			const createdAt = yield* Clock.currentTimeMillis;
-			const resolved = (id: string): NotificationRecord => ({
-				id: `${id}:resolved`,
-				kind: "info",
-				title: "",
-				body: "",
-				resolves: id,
-				createdAt,
-			});
-			const records: NotificationRecord[] = [];
-			const live = new Map<string, { readonly id: string; readonly signature: string }>();
-			let waiting = 0;
-			for (const thread of threads) {
-				if (thread.lifecycle === "archived") continue;
-				const parts = ATTENTION_LABELS.flatMap(([key, one, many]) => {
-					const count = thread.attention[key];
-					return count > 0 ? [`${count} ${count === 1 ? one : many}`] : [];
-				});
-				if (parts.length === 0) continue;
-				waiting += ATTENTION_LABELS.reduce((sum, [key]) => sum + thread.attention[key], 0);
-				const signature = `${parts.join()}|${thread.attention.nextInteractionId ?? ""}`;
-				const previous = announced.get(thread.threadId);
-				if (previous?.signature === signature) {
-					live.set(thread.threadId, previous);
-					continue;
-				}
-				const id = `attention:${thread.threadId}:${++generation}`;
-				live.set(thread.threadId, { id, signature });
-				if (previous) records.push(resolved(previous.id));
-				records.push({
-					id,
-					kind: "needs_you",
-					title: `${thread.title || "A thread"} needs you`,
-					body: `${parts.join(", ")} waiting for you.`,
-					threadId: thread.threadId,
-					hostId: thread.hostId,
-					createdAt,
-				});
-			}
-			for (const [threadId, previous] of announced)
-				if (!live.has(threadId)) records.push(resolved(previous.id));
-			announced.clear();
-			for (const [threadId, notice] of live) announced.set(threadId, notice);
-			if (seeded) for (const record of records) yield* router.receive("host", record);
-			else yield* router.hostSnapshot(records);
-			seeded = true;
-			yield* router.updateBadgeCount(waiting);
-		});
 }
 
 export function bindOwnerRoom(
@@ -1202,6 +1138,24 @@ export function bindOwnerRoom(
 		);
 		syncScreen();
 
+		const liveTail = createRoomLiveTail({
+			show: (view) => controller.setStreamingTail(thread, view),
+			clear: () => controller.clearStreamingTail(thread),
+		});
+		cleanups.push(liveTail.clear);
+		const presentations = followPresentations({
+			update,
+			signal,
+			earlier: (before) =>
+				run(
+					controller.services.hostQueries.fetch(
+						room.info.hostId,
+						"thread.entries",
+						{ thread, conversation: "active", bodies: "full", before, limit: 200 },
+						{ signal },
+					),
+				),
+		});
 		const onEvent = async (event: Stream.Success<typeof room.events>) => {
 			switch (event.kind) {
 				case "connected":
@@ -1211,26 +1165,15 @@ export function bindOwnerRoom(
 					drain();
 					return restoreReceipt();
 				case "transcript": {
-					const presentations = room.info.executive ? roomPresentations(event.rows) : [];
-					if (presentations.length)
-						update((prev) => ({
-							...prev,
-							project: {
-								...prev.project,
-								presentations: [
-									...(prev.project.presentations ?? []).filter(
-										(p) => !presentations.some((v) => v.callId === p.callId),
-									),
-									...presentations,
-								].slice(-12),
-							},
-						}));
+					if (room.info.executive) presentations.add(event.rows, event.first);
 					await run(
 						controller.ingestThreadEntries(
 							thread,
 							roomTranscriptEntries(event.rows, { missionReportsApart: true }),
+							{ firstEntryId: event.first },
 						),
 					);
+					liveTail.settle(event.rows);
 					refreshPreauthCards();
 					return;
 				}
@@ -1254,6 +1197,7 @@ export function bindOwnerRoom(
 				case "inbox":
 					return loadInbox();
 				case "revoked":
+					liveTail.clear();
 					preauthRevoked = true;
 					preauthAbort.abort();
 					patch({ preauthCards: undefined });
@@ -1268,7 +1212,13 @@ export function bindOwnerRoom(
 		const { leases } = controller.services;
 		const holder = `room:${yield* mintUuidv7}`;
 		yield* leases.acquire(room.info.hostId, thread, holder, "focused");
-		let events: Fiber.Fiber<unknown, unknown> | undefined = yield* follow(room.events, onEvent);
+		const incoming = Stream.merge(
+			Stream.map(room.events, (event) => ({ event })),
+			Stream.map(room.live, (live) => ({ live })),
+		);
+		const onIncoming = async (item: Stream.Success<typeof incoming>) =>
+			"live" in item ? liveTail.follow(item.live) : onEvent(item.event);
+		let events: Fiber.Fiber<unknown, unknown> | undefined = yield* follow(incoming, onIncoming);
 		yield* follow(SubscriptionRef.changes(leases.leases), async (current) => {
 			const delivery = current.get(thread)?.delivery;
 			const delivering = delivery !== undefined && delivery !== "none";
@@ -1276,7 +1226,7 @@ export function bindOwnerRoom(
 				const stopped = events;
 				events = undefined;
 				await run(Fiber.interrupt(stopped));
-			} else if (delivering && !events) events = await run(follow(room.events, onEvent));
+			} else if (delivering && !events) events = await run(follow(incoming, onIncoming));
 		});
 		listen("visibilitychange", () => {
 			void run(leases.setVisibility(doc.visibilityState === "visible"));

@@ -15,7 +15,7 @@ import { readFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { LinkRefusalError, TransportError } from "@hudson/client/errors";
 import { readProjectBriefings } from "@hudson/client/project";
-import { followThreadEntries, makeSspSession } from "@hudson/client/ssp-session";
+import { makeSspSession } from "@hudson/client/ssp-session";
 import { dialUnixSsp } from "@hudson/platform/ssp-unix";
 import { canonicalJson, sha256Hex } from "@hudson/protocol/canonical";
 import { composerObjective, OwnerRoomControl } from "@hudson/protocol/decisions-executive";
@@ -25,7 +25,6 @@ import { MEBIBYTE } from "@hudson/protocol/limits";
 import { ReplySpeedSchema } from "@hudson/protocol/model-roles";
 import { type SspMethodName, type SspParams, sspMethodTable } from "@hudson/protocol/ssp";
 import { roomOrigin } from "@hudson/shared/room-origin";
-import { threadSummaryFromHostRow } from "@hudson/shared/thread-summary";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -42,13 +41,15 @@ import {
 	WEB_SHARE_SIGN_IN_ROUTE,
 } from "../worker/share-target.ts";
 import type { BuildWebAppResult } from "./build.ts";
+import { roomEvents } from "./room-events.ts";
 import { roomExport } from "./room-export.ts";
 import { roomHistoryText } from "./room-history-text.ts";
 import { isFinalRefusal, roomHops } from "./room-hops.ts";
+import { roomLive } from "./room-live.ts";
 import { roomPreviews } from "./room-previews.ts";
 import { roomProjects } from "./room-projects.ts";
 import { roomSecrets } from "./room-secrets.ts";
-import { digestThreads, roomThreads } from "./room-threads.ts";
+import { roomThreads } from "./room-threads.ts";
 
 const decodeDiscovery = Schema.decodeUnknownSync(
 	Schema.Struct({ ownerSock: Schema.String, ownerToken: Schema.String, hostId: Schema.String }),
@@ -70,6 +71,9 @@ const decodeThread = Schema.decodeUnknownSync(
 			placement_epoch: Schema.Int,
 		}),
 	}),
+);
+const decodeConversation = Schema.decodeUnknownSync(
+	Schema.Struct({ thread: Schema.Struct({ active_conversation_id: Schema.Int }) }),
 );
 const decodeReceipts = Schema.decodeUnknownSync(
 	Schema.Struct({
@@ -643,108 +647,27 @@ export async function serveOwnerRoom(options: OwnerRoomOptions): Promise<{
 			});
 		};
 
-		const events = async (req: Request, url: URL, isPublic: boolean) => {
-			const after = Number(url.searchParams.get("after") ?? 0);
-			const known = url.searchParams.get("state") ?? "";
-			const seenHome = url.searchParams.get("home") ?? "";
-			const knownThreads = url.searchParams.get("threads") ?? "";
-			if (!Number.isSafeInteger(after) || after < 0) return json({}, 400);
-			const publicNonSeat = isPublic && !seat;
-			const seenInbox = url.searchParams.get("inbox") ?? directoryFeed.mark();
-			if (!publicNonSeat) directoryFeed.track();
-			let checkedPublicThreads = false;
-			const directory = async () => {
-				if (publicNonSeat) {
-					if (checkedPublicThreads || knownThreads.length > 0) return {};
-					checkedPublicThreads = true;
-					const current = await call("thread.get", { threadId });
-					const summary = threadSummaryFromHostRow(current.thread, hostId);
-					const threads = summary ? [summary] : [];
-					const threadsDigest = digestThreads(threads);
-					return threadsDigest === knownThreads ? {} : { threads, threadsDigest };
-				}
-				return directoryFeed.read(knownThreads);
-			};
-			const roomState = async () => {
-				if (!seat) return {};
-				const state = (await roomOp("room_state", { roomSeat: seat })).result;
-				const stateDigest = sha256Hex(canonicalJson(state));
-				return stateDigest === known ? {} : { state, stateDigest };
-			};
-			let home = seenHome;
-			const needsInitialThreads = publicNonSeat
-				? !knownThreads
-				: directoryFeed.stale(knownThreads) || directoryFeed.mark() !== seenInbox;
-			type EventWake = {
-				readonly source: "thread" | "threads" | "home" | "initial";
-				readonly after: number;
-				readonly entries: readonly { readonly id: number }[];
-			};
-			const wakes = Stream.mergeAll(
-				[
-					followThreadEntries(session, { thread: threadId, after }).pipe(
-						Stream.map((batch): EventWake => ({ ...batch, source: "thread" })),
-					),
-					publicNonSeat
-						? Stream.empty
-						: Stream.fromPubSub(threadsWakeHub).pipe(
-								Stream.map((): EventWake => ({ after, entries: [], source: "threads" })),
-							),
-					!known || needsInitialThreads
-						? Stream.succeed<EventWake>({ after, entries: [], source: "initial" })
-						: Stream.empty,
-					scope
-						? session.subscribe(`home:${scope}`).pipe(
-								Stream.filter((frame) => {
-									const nextHome = sha256Hex(canonicalJson(frame.cursor)).slice(0, 32);
-									if (nextHome === home) return false;
-									home = nextHome;
-									return true;
-								}),
-								Stream.map((): EventWake => ({ after, entries: [], source: "home" })),
-							)
-						: Stream.empty,
-				] as Stream.Stream<EventWake, TransportError>[],
-				{ concurrency: "unbounded" },
-			);
-			const outcome = await Effect.runPromise(
-				wakes.pipe(
-					Stream.mapEffect((batch) =>
-						Effect.promise(async () => {
-							if (batch.source !== "initial" && !(await seatHolds(batch.source === "home"))) {
-								return { revoked: true as const };
-							}
-							const shouldReadState = !known || batch.source === "home" || home !== seenHome;
-							return {
-								after: Math.max(after, batch.after),
-								rows: batch.entries,
-								...(shouldReadState ? await roomState() : {}),
-								...(home !== seenHome ? { home } : {}),
-								...(await directory()),
-								...(publicNonSeat || directoryFeed.mark() === seenInbox
-									? {}
-									: { inbox: directoryFeed.mark() }),
-							};
-						}),
-					),
-					Stream.filter(
-						(reply) =>
-							"revoked" in reply ||
-							reply.rows.length > 0 ||
-							"state" in reply ||
-							"home" in reply ||
-							"threads" in reply ||
-							"inbox" in reply,
-					),
-					Stream.runHead,
-					Effect.timeoutOption("20 seconds"),
-					Effect.map((head) => Option.flatten(head)),
-				),
-				{ signal: req.signal },
-			);
-			const reply = Option.getOrElse(outcome, () => ({ after, rows: [] }));
-			return "revoked" in reply ? json({ error: "Room access revoked." }, 403) : json(reply);
-		};
+		const events = roomEvents({
+			session,
+			threadId,
+			hostId,
+			scope,
+			seated: Boolean(seat),
+			call,
+			json,
+			readState: async () => (await roomOp("room_state", { roomSeat: seat })).result,
+			seatHolds,
+			directory: directoryFeed,
+			wakes: threadsWakeHub,
+		});
+		const live = roomLive({
+			session,
+			threadId,
+			conversation: async () =>
+				decodeConversation(await call("thread.get", { threadId })).thread.active_conversation_id,
+			seatHolds,
+			headers,
+		});
 
 		// invariant(G-1): host thread.fork mints a fresh thread id per call, so a replayed outbox requestId must settle against the first call instead of reaching the host twice.
 		const inFlight = new Map<
@@ -1828,6 +1751,7 @@ export async function serveOwnerRoom(options: OwnerRoomOptions): Promise<{
 				const isPublic = req.headers.get("x-hudson-room-public") === "1";
 				if (route === "POST /room/submit") return submit(req);
 				if (route === "GET /room/events") return events(req, url, isPublic);
+				if (route === "GET /room/live") return live.serve(req);
 				if (route === "POST /room/mutate") return mutate(req);
 				if (route === "POST /room/query") return query(req);
 				if (route === "POST /room/secret") {
@@ -1989,6 +1913,7 @@ export async function serveOwnerRoom(options: OwnerRoomOptions): Promise<{
 				if (unregister) unregister();
 				hops.close();
 				previews.clear();
+				live.close();
 				closeTerminalStreams();
 				terminalDecoders.clear();
 				server.stop(true);

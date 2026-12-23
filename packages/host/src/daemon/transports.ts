@@ -5,11 +5,11 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import type { HostIdentityRecord } from "../identity.ts";
 import type { HostLayout } from "../layout.ts";
+import type { PeerUidInspector } from "../peer-inspector.ts";
 import {
 	type ChannelPublisherService,
 	type LocalBlobStoreService,
 	type LocalSspCallHandler,
-	type PeerUidInspector,
 	startLocalSspServer,
 } from "../session.ts";
 import { startSspWebSocketListener } from "../ssp-websocket.ts";

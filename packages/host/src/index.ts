@@ -6,6 +6,7 @@ export * from "./environments.ts";
 export * from "./errors.ts";
 export * from "./identity.ts";
 export * from "./layout.ts";
+export * from "./peer-inspector.ts";
 export * from "./placement-arbiter.ts";
 export * from "./recovery.ts";
 export * from "./removal.ts";

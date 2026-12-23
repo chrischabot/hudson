@@ -649,9 +649,14 @@ export function makeSspSession(
 interface ThreadEntriesBatch {
 	readonly after: number;
 	readonly entries: readonly { readonly id: number }[];
+	readonly first?: number;
 }
 
-const EntriesPage = Schema.Struct({ entries: Schema.Array(Schema.Unknown) });
+const EntriesPage = Schema.Struct({
+	entries: Schema.Array(Schema.Unknown),
+	more: Schema.Boolean,
+	before: Schema.NullOr(Schema.Number),
+});
 const LiveText = Schema.is(
 	Schema.Struct({
 		kind: Schema.Literal("runner.update"),
@@ -660,45 +665,70 @@ const LiveText = Schema.is(
 	}),
 );
 const PAGE = 64;
+const MAX_PAGE = 200;
+const entryRow = (row: unknown): row is { readonly id: number; readonly kind?: unknown } =>
+	typeof row === "object" && row !== null && Number.isSafeInteger((row as { id?: unknown }).id);
 
 export function followThreadEntries(
 	session: SspSession,
-	options: { readonly thread: string; readonly after: number; readonly idleRereadMs?: number },
+	options: {
+		readonly thread: string;
+		readonly after: number;
+		readonly newest?: number;
+		readonly idleRereadMs?: number;
+	},
 ): Stream.Stream<ThreadEntriesBatch, TransportError> {
 	return Stream.suspend(() => {
 		let after = options.after;
-		const readAfter = Effect.gen(function* () {
-			const entries: { readonly id: number }[] = [];
-			for (;;) {
-				const page = yield* session
-					.read("thread.entries", {
-						thread: options.thread,
-						conversation: "active",
-						bodies: "full",
-						after,
-						limit: PAGE,
-					})
-					.pipe(
-						Effect.flatMap((raw) =>
-							Schema.decodeUnknownEffect(EntriesPage)(raw).pipe(
-								Effect.mapError(
-									() =>
-										new TransportError({
-											code: "protocol",
-											message: "thread.entries returned an invalid page",
-											retryable: false,
-										}),
-								),
+		const readPage = (range: Readonly<Record<string, unknown>>) =>
+			session
+				.read("thread.entries", {
+					thread: options.thread,
+					conversation: "active",
+					bodies: "full",
+					...range,
+				})
+				.pipe(
+					Effect.flatMap((raw) =>
+						Schema.decodeUnknownEffect(EntriesPage)(raw).pipe(
+							Effect.mapError(
+								() =>
+									new TransportError({
+										code: "protocol",
+										message: "thread.entries returned an invalid page",
+										retryable: false,
+									}),
 							),
 						),
-					);
-				const fresh = page.entries.filter(
-					(row): row is { readonly id: number } =>
-						typeof row === "object" &&
-						row !== null &&
-						Number.isSafeInteger((row as { id?: unknown }).id) &&
-						(row as { id: number }).id > after,
+					),
 				);
+		const readNewest = (newest: number) =>
+			Effect.gen(function* () {
+				let entries: { readonly id: number; readonly kind?: unknown }[] = [];
+				let before: number | undefined;
+				for (;;) {
+					const page = yield* readPage({
+						limit: Math.min(MAX_PAGE, newest + PAGE),
+						...(before === undefined ? {} : { before }),
+					});
+					entries = [...page.entries.filter(entryRow), ...entries];
+					after = Math.max(after, entries.at(-1)?.id ?? 0);
+					if (!page.more || page.before === null || page.before === before)
+						return { after, entries };
+					// invariant(BP05-2.3): the page shows the end of a conversation correctly only when it also knows the message that opened the oldest turn it shows.
+					if (entries.slice(0, 1 - newest).some((row) => row.kind === "user")) break;
+					before = page.before;
+				}
+				const start = yield* readPage({ after: 0, limit: 1, bodies: "preview" });
+				const first = start.entries.find(entryRow)?.id;
+				return { after, entries, ...(first === undefined ? {} : { first }) };
+			});
+		const readAfter: Effect.Effect<ThreadEntriesBatch, TransportError> = Effect.gen(function* () {
+			if (after === 0 && options.newest !== undefined) return yield* readNewest(options.newest);
+			const entries: { readonly id: number }[] = [];
+			for (;;) {
+				const page = yield* readPage({ after, limit: PAGE });
+				const fresh = page.entries.filter(entryRow).filter((row) => row.id > after);
 				if (fresh.length) {
 					after = Math.max(...fresh.map((row) => row.id));
 					entries.push(...fresh);
