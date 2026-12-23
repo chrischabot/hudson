@@ -1427,13 +1427,12 @@ describe("Live mounted DOM regressions for P1-1..P1-7 and P2-1..P2-2", () => {
 						expect(trigger?.getAttribute("aria-expanded")).toBe("false");
 						expect(Boolean(app.querySelector('[role="dialog"]'))).toBe(false);
 						trigger?.click();
-						yield* flushMount;
+						yield* shows(app, '[role="dialog"] nav', true);
 						expect(app.querySelector('[role="dialog"] nav')?.textContent).toBe("Projects");
 						expect(trigger?.getAttribute("aria-expanded")).toBe("true");
 						app.querySelector<HTMLButtonElement>('button[aria-label="Close directory"]')?.click();
-						yield* flushMount;
-						expect(Boolean(app.querySelector('[role="dialog"]'))).toBe(false);
-						expect(trigger?.getAttribute("aria-expanded")).toBe("false");
+						yield* shows(app, '[role="dialog"]', false);
+						yield* shows(app, 'button[aria-label="Open directory"][aria-expanded="false"]', true);
 					}).pipe(Effect.scoped),
 				);
 				app.remove();

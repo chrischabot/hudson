@@ -271,16 +271,25 @@ test("Plan 037 /room/memory paginates <=12 batches up to 100 and /room/events om
 	expect((await room.fetchRoom("/room/memory?offset=-1")).status).toBe(400);
 	expect((await room.fetchRoom("/room/memory?limit=notanumber")).status).toBe(400);
 
-	const initialRes = await room.fetchRoom("/room/events?after=0");
-	expect(initialRes.status).toBe(200);
-	const initial = (await initialRes.json()) as {
+	interface Reply {
 		after: number;
 		state?: unknown;
 		stateDigest?: string;
 		home?: string;
 		threads?: unknown[];
 		threadsDigest?: string;
+	}
+	const follow = async (seen: Partial<Reply>): Promise<Partial<Reply>> => {
+		const known = new URLSearchParams({ after: String(seen.after ?? 0) });
+		if (seen.stateDigest) known.set("state", seen.stateDigest);
+		if (seen.home) known.set("home", seen.home);
+		if (seen.threadsDigest) known.set("threads", seen.threadsDigest);
+		const res = await room.fetchRoom(`/room/events?${known}`);
+		expect(res.status).toBe(200);
+		const next = { ...seen, ...((await res.json()) as Partial<Reply>) };
+		return next.state && next.home && next.threads ? next : follow(next);
 	};
+	const initial = await follow({});
 	expect(initial.state).toBeDefined();
 	expect(initial.stateDigest).toBeDefined();
 	expect(initial.home).toBeDefined();

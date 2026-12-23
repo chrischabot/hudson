@@ -233,11 +233,17 @@ test("MC18 MC39 A34 a worker that is alive but has nothing to show is not called
 		clean,
 		desk({ missions: { [MOVE]: ({ output }) => (output("wait") ? "Done." : park("wait")) } }),
 	);
-	const { itemId } = await startWork(morning.host, "fieldnotes", MOVE);
+	const { itemId, threadId: worker } = await startWork(morning.host, "fieldnotes", MOVE);
 	const { page } = await chromeRoom(clean, morning.host, PROJECTS.finance.manager);
 	await page.goto(new URL(`/needs-you?item=${encodeURIComponent(itemId)}`, page.url()).href);
 	const said = page.locator('[data-slot="inbox-working"]');
 	await said.getByText("Working", { exact: true }).waitFor();
+	await until(async () => {
+		const { thread } = (await morning.host.call("thread.get", { threadId: worker })) as {
+			thread: { summary_json: string };
+		};
+		return JSON.parse(thread.summary_json).wake?.active === true || undefined;
+	}, 60_000);
 	await page.clock.setSystemTime(Date.now() + 25 * 60_000);
 	await morning.host.advance(25 * 60_000);
 	await page.reload({ waitUntil: "domcontentloaded" });
