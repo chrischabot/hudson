@@ -587,7 +587,7 @@ const makeFleet = (deps: {
 			store
 				.read((tx) =>
 					tx.all<FleetHostRow>(
-						"SELECT * FROM fleet_hosts WHERE state != 'removed' ORDER BY created_ms",
+						"SELECT * FROM fleet_hosts WHERE state != 'removed' AND name NOT IN (SELECT container_host_id FROM containers WHERE observed_state = 'destroyed') ORDER BY created_ms",
 					),
 				)
 				.pipe(
