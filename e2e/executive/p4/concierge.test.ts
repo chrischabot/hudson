@@ -1,4 +1,6 @@
+import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
+import { join } from "node:path";
 import { domainJourney, personal } from "../driver/domain.ts";
 import { chromeRoom, visibleReceipt } from "../driver/front-room.ts";
 import { until } from "../driver/host.ts";
@@ -50,9 +52,20 @@ test("J07 Gresham lectures respect free RSVP disclosure, paid terms and the Chie
 			(r) => r.tier === 2,
 		),
 	);
-	await until(async () =>
-		service.requests.some((r) => r.domain === "lectures" && r.op === "prepare") ? true : undefined,
-	);
+	await until(async () => {
+		using db = new Database(join(d.home.home, "projects", "account.sqlite"), {
+			readwrite: true,
+			create: false,
+		});
+		return (
+			db
+				.query(
+					"SELECT 1 FROM lecture_reservations WHERE item='optics' AND attempts=1 AND lease_ms>0",
+				)
+				.get() ?? undefined
+		);
+	});
+	expect(service.requests.some((r) => r.domain === "lectures" && r.op === "prepare")).toBe(true);
 	service.offer("lectures", "optics", { fields: ["attendee email"], merchant: "Gresham College" });
 	service.loseAck();
 	await d.home.advance(60001);

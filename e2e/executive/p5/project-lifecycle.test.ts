@@ -110,8 +110,9 @@ test("The owner creates two projects, then pauses, archives, finds and restores 
 	await menu("Archive project");
 	await banner.filter({ hasText: "This project is archived." }).waitFor();
 	await status(p.home, garden.projectId, "archived");
+	const projectRoom = new URL(page.url()).origin;
 	await page.getByRole("button", { name: "Projects", exact: true }).click();
-	await page.waitForURL(/\/projects$/);
+	await page.waitForURL((url) => url.origin !== projectRoom && url.pathname === "/projects");
 	const archived = page.getByRole("region", { name: "Archived projects" });
 	await archived.getByRole("heading", { name: "Archived" }).waitFor();
 	await archived.locator('[data-slot="project-entry"]', { hasText: garden.name }).waitFor();

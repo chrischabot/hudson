@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import type { Locator } from "playwright";
 import { executive } from "../driver/executive.ts";
 import { chromeRoom } from "../driver/front-room.ts";
 import { until } from "../driver/host.ts";
@@ -47,11 +48,13 @@ test("J45 the room loads a long thread's earlier history from the host on reques
 			r.ok(),
 	);
 	const first = page.getByText("Ledger note 1 of the move.", { exact: true });
-	await page.getByRole("button", { name: "Load earlier messages" }).click();
+	const press = (button: Locator) => button.click({ timeout: 1_000 }).catch(() => undefined);
+	const earlier = page.getByRole("button", { name: "Load earlier messages" });
+	await earlier.click();
 	await loaded;
 	await until(async () => {
 		if ((await first.count()) > 0) return true;
-		await page.getByRole("button", { name: "Load earlier messages" }).click();
+		await press(earlier);
 		return undefined;
 	});
 	expect(await page.getByText(`Ledger note ${total} of the move.`).count()).toBe(0);
@@ -61,7 +64,7 @@ test("J45 the room loads a long thread's earlier history from the host on reques
 	const newer = page.getByRole("button", { name: "Load newer messages" });
 	await until(async () => {
 		if ((await newer.count()) === 0) return true;
-		await newer.click();
+		await press(newer);
 		return undefined;
 	});
 	await page.getByText(`Ledger note ${total} of the move.`).first().waitFor();

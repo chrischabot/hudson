@@ -266,10 +266,11 @@ export function pairedEdge(
 					};
 
 					const published = new Map<string, typeof PublishedDecision.Type>();
+					const sent = new Map<string, Promise<unknown>>();
 					publish = (raw) => {
 						const data = Schema.decodeUnknownSync(PublishedDecision)(raw);
 						published.set(data.card.id, data);
-						return Effect.runPromise(
+						const sending = Effect.runPromise(
 							publishHomeDecision(
 								gw,
 								account,
@@ -287,6 +288,11 @@ export function pairedEdge(
 									: undefined,
 							).pipe(Effect.map((r) => r.state === "sent" && r.copies.length > 0)),
 						);
+						sent.set(
+							data.card.id,
+							sending.catch(() => undefined),
+						);
+						return sending;
 					};
 					let message = 0;
 					return {
@@ -301,6 +307,7 @@ export function pairedEdge(
 								Effect.gen(function* () {
 									const entry = published.get(decision);
 									if (!entry) throw new Error(`Missing published decision: ${decision}`);
+									yield* Effect.promise(async () => sent.get(decision));
 									const { scope, card, seat, createdAt } = entry;
 									const spec = executiveDecisionCard(
 										scope,

@@ -56,15 +56,16 @@ test("MC33 A43 J08 three comments on one point stay apart, and turning a phone k
 					return { left, right, bottom };
 				}),
 			);
-			return box && spots.length === count ? { box, spots } : undefined;
+			const placed =
+				box &&
+				spots.length === count &&
+				spots.every(({ bottom }) => bottom > box.y && bottom < box.y + box.height);
+			return placed ? spots : undefined;
 		});
-	const check = ({ box, spots }: Awaited<ReturnType<typeof settled>>) => {
+	const check = (spots: Awaited<ReturnType<typeof settled>>) => {
 		const sorted = spots.toSorted((a, b) => a.left - b.left);
-		for (const [i, spot] of sorted.entries()) {
+		for (const [i, spot] of sorted.entries())
 			expect(spot.left - (sorted[i - 1]?.left ?? spot.left - 26)).toBeGreaterThanOrEqual(24);
-			expect(spot.bottom).toBeGreaterThan(box.y);
-			expect(spot.bottom).toBeLessThan(box.y + box.height);
-		}
 	};
 	await page.setViewportSize({ width: 1440, height: 900 });
 	check(await settled(3));
