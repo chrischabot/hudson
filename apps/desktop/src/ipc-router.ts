@@ -31,163 +31,42 @@ import * as Effect from "effect/Effect";
 import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import type { DaemonSidecarProcessPort } from "./utility-connector.ts";
-
-const UnknownRecordSchema = Schema.Record(Schema.String, Schema.Unknown);
-const OptionalPayloadSchema = Schema.Union([
-	Schema.Undefined,
-	Schema.Null,
-	Schema.String,
-	Schema.Number,
-	Schema.Boolean,
-	Schema.Array(Schema.Unknown),
-	UnknownRecordSchema,
-]);
-const VoidResponseSchema = Schema.Union([Schema.Undefined, Schema.Null, UnknownRecordSchema]);
-const BooleanResponseSchema = Schema.Union([Schema.Boolean, UnknownRecordSchema]);
-const StringPayloadSchema = Schema.String;
-const BytesLikeSchema = Schema.Union([
-	Schema.instanceOf(Uint8Array),
-	Schema.Array(Schema.Int),
-	Schema.String,
-]);
-const NonEmptyIdSchema = Schema.String.check(Schema.isMinLength(1));
-
-const KeysSignPayloadSchema = Schema.Union([
+import {
+	BooleanResponseSchema,
 	BytesLikeSchema,
-	Schema.Struct({ bytes: BytesLikeSchema }),
-]);
-
-const KeysOpenPayloadSchema = Schema.Struct({
-	key: Schema.Union([BytesLikeSchema, Schema.String]),
-	associatedData: Schema.Union([BytesLikeSchema, Schema.String]),
-	ciphertext: Schema.Union([BytesLikeSchema, Schema.String]),
-});
-
-const IdScopedPayloadSchema = Schema.Union([
+	ConnectorOpenPayloadSchema,
+	ControlPlaneDeployPayloadSchema,
+	ControlPlaneInvitePayloadSchema,
+	ControlPlaneOriginPayloadSchema,
+	FilesSaveOrOpenPayloadSchema,
+	FilesStreamWritePayloadSchema,
+	FilesThreadExportPayloadSchema,
+	IdScopedPayloadSchema,
+	KeysOpenPayloadSchema,
+	KeysSignPayloadSchema,
 	NonEmptyIdSchema,
-	Schema.StructWithRest(Schema.Struct({ id: NonEmptyIdSchema }), [UnknownRecordSchema]),
-]);
-
-const ControlPlaneOriginPayloadSchema = Schema.Struct({
-	id: NonEmptyIdSchema,
-	origin: NonEmptyIdSchema,
-});
-
-const ControlPlaneInvitePayloadSchema = Schema.Struct({
-	origin: NonEmptyIdSchema,
-	invite: NonEmptyIdSchema,
-});
-
-const ControlPlaneDeployPayloadSchema = Schema.Struct({
-	id: NonEmptyIdSchema,
-	request: UnknownRecordSchema,
-});
-
-const NotifyShowPayloadSchema = Schema.StructWithRest(
-	Schema.Struct({
-		id: NonEmptyIdSchema,
-		title: Schema.String,
-	}),
-	[UnknownRecordSchema],
-);
-
-const NotifyBadgePayloadSchema = Schema.Union([
-	Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
-	Schema.Struct({ count: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)) }),
-]);
-
-const NotifyFinishPayloadSchema = Schema.Struct({
-	id: NonEmptyIdSchema,
-	review: Schema.Boolean,
-});
-
-const ConnectorOpenPayloadSchema = Schema.Struct({
-	kind: Schema.Literals(["directory", "host", "keeper", "ssh"]),
-	key: NonEmptyIdSchema,
-	hostId: Schema.optionalKey(NonEmptyIdSchema),
-});
-
-const PreviewBoundsSchema = Schema.Struct({
-	x: Schema.Number,
-	y: Schema.Number,
-	width: Schema.Number,
-	height: Schema.Number,
-});
-
-const PreviewAttachPayloadSchema = Schema.Struct({
-	id: NonEmptyIdSchema,
-	target: Schema.Union([Schema.String, UnknownRecordSchema]),
-});
-
-const PreviewBoundsPayloadSchema = Schema.Struct({
-	id: NonEmptyIdSchema,
-	bounds: PreviewBoundsSchema,
-});
-
-const PreviewVisiblePayloadSchema = Schema.Struct({
-	id: NonEmptyIdSchema,
-	visible: Schema.Boolean,
-});
-
-const SshSignInPayloadSchema = Schema.Struct({
-	hostId: NonEmptyIdSchema,
-	profileId: Schema.optionalKey(Schema.String),
-});
-
-const SshCallbackPayloadSchema = Schema.Struct({
-	hostId: NonEmptyIdSchema,
-	callback: NonEmptyIdSchema,
-});
-
-const SshPromptAnswerPayloadSchema = Schema.Struct({
-	id: NonEmptyIdSchema,
-	answer: Schema.NullOr(Schema.String),
-});
-
-const SshLingerStartPayloadSchema = Schema.Struct({
-	id: NonEmptyIdSchema,
-	destination: NonEmptyIdSchema,
-});
-
-const SshLingerInputPayloadSchema = Schema.Struct({
-	id: NonEmptyIdSchema,
-	text: Schema.String,
-});
-
-const UpdateChannelSchema = Schema.Literals(["stable", "beta", "nightly"]);
-
-const FilesSaveOrOpenPayloadSchema = Schema.Struct({
-	name: NonEmptyIdSchema,
-	bytes: BytesLikeSchema,
-});
-
-const FilesThreadExportPayloadSchema = Schema.Struct({
-	id: NonEmptyIdSchema,
-	thread: NonEmptyIdSchema,
-	format: Schema.Literals(["archive", "jsonl"]),
-});
-
-const FilesStreamWritePayloadSchema = Schema.Struct({
-	id: NonEmptyIdSchema,
-	chunk: BytesLikeSchema,
-});
-
-const ThemeModePayloadSchema = Schema.Union([
-	Schema.Literals(["light", "dark", "system"]),
-	Schema.Struct({ theme: Schema.Literals(["light", "dark", "system"]) }),
-]);
-
-const QuitPreferencesPayloadSchema = Schema.Struct({
-	confirmQuit: Schema.Boolean,
-	keepInMenuBar: Schema.Boolean,
-});
-
-const WindowZoomPayloadSchema = Schema.Union([
-	Schema.Literals(["in", "out", "reset"]),
-	Schema.Number,
-	Schema.Struct({ factor: Schema.Number }),
-]);
+	NotifyBadgePayloadSchema,
+	NotifyFinishPayloadSchema,
+	NotifyShowPayloadSchema,
+	OptionalPayloadSchema,
+	PreviewAttachPayloadSchema,
+	PreviewBoundsPayloadSchema,
+	PreviewVisiblePayloadSchema,
+	QuitPreferencesPayloadSchema,
+	SshCallbackPayloadSchema,
+	SshLingerInputPayloadSchema,
+	SshLingerStartPayloadSchema,
+	SshPromptAnswerPayloadSchema,
+	SshSignInPayloadSchema,
+	StringPayloadSchema,
+	ThemeModePayloadSchema,
+	UnknownRecordSchema,
+	UpdateChannelSchema,
+	VoidResponseSchema,
+	WindowAheadPayloadSchema,
+	WindowZoomPayloadSchema,
+} from "./ipc-payloads.ts";
+import type { DaemonSidecarProcessPort } from "./utility-connector.ts";
 
 const ConnectorPortEventSchema = Schema.Struct({
 	key: NonEmptyIdSchema,
@@ -391,6 +270,7 @@ const INVOKE_CHANNEL_SCHEMAS: Readonly<
 		response: VoidResponseSchema,
 	},
 	"hudson:window:zoom": { payload: WindowZoomPayloadSchema, response: VoidResponseSchema },
+	"hudson:window:ahead": { payload: WindowAheadPayloadSchema, response: VoidResponseSchema },
 	"hudson:whiteboard:request": { payload: WhiteboardRequest, response: WhiteboardResponse },
 };
 
@@ -439,6 +319,7 @@ export interface DesktopIpcSenderFrame {
 	readonly frameRoutingId?: number;
 	readonly processId?: number;
 	readonly windowId?: string;
+	readonly contentsId?: number;
 	readonly fromPreloadBridge?: boolean;
 	readonly isPasskeyRegistrationFrame?: boolean;
 }
@@ -456,6 +337,7 @@ export interface ValidatedSenderFrame {
 	readonly protocol: string;
 	readonly isMainFrame: boolean;
 	readonly windowId: string | undefined;
+	readonly contentsId: number | undefined;
 }
 
 function parseTrustedUrl(raw: string): URL | null {
@@ -524,6 +406,7 @@ export function validateSenderFrame(
 				protocol: parsed.protocol,
 				isMainFrame: true,
 				windowId: frame.windowId,
+				contentsId: frame.contentsId,
 			});
 		}
 	}
@@ -534,6 +417,7 @@ export function validateSenderFrame(
 			protocol: parsed.protocol,
 			isMainFrame: true,
 			windowId: frame.windowId,
+			contentsId: frame.contentsId,
 		});
 	}
 
@@ -544,6 +428,7 @@ export function validateSenderFrame(
 			protocol: parsed.protocol,
 			isMainFrame: true,
 			windowId: frame.windowId,
+			contentsId: frame.contentsId,
 		});
 	}
 

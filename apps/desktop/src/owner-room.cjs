@@ -348,7 +348,7 @@ async function ready(lifecycle) {
 	const closedListeners = [];
 	let coordinator;
 	const show = (window, url) => {
-		if (!window.isDestroyed()) void window.webContents.loadURL(url).catch(() => undefined);
+		if (!window.isDestroyed()) windows.open(window, url);
 	};
 	const page = (window, path) => show(window, `${APP}${path}`);
 	const enter = async (window, scope = "chief") => {
@@ -362,7 +362,7 @@ async function ready(lifecycle) {
 	const shellAction = (window, target) => {
 		if (
 			target.pathname === "/whiteboard" &&
-			window.webContents.getURL().split("?")[0] === `${APP}/pair`
+			windows.page(window).getURL().split("?")[0] === `${APP}/pair`
 		)
 			return show(window, BOARD_PAGE);
 		if (target.pathname === "/enrol/start") {
@@ -463,8 +463,8 @@ async function ready(lifecycle) {
 		const target = URL.canParse(next) ? new URL(next) : undefined;
 		if (target === undefined) return event.preventDefault();
 		if (target.protocol === "hudson-desktop:" && target.host === "app") {
-			if (window.webContents.getURL() === BOARD_PAGE && target.href === `${APP}/pair`) return;
-			if (!window.webContents.getURL().startsWith(`${APP}/`)) return event.preventDefault();
+			if (windows.page(window).getURL() === BOARD_PAGE && target.href === `${APP}/pair`) return;
+			if (!windows.page(window).getURL().startsWith(`${APP}/`)) return event.preventDefault();
 			if (PAGES[target.pathname] !== undefined) return;
 			event.preventDefault();
 			void shellAction(window, target);
@@ -484,6 +484,44 @@ async function ready(lifecycle) {
 			.catch(() => undefined);
 	};
 
+	const remember = (window, contents) => () => {
+		if (window.isDestroyed() || windows.page(window) !== contents) return;
+		const currentUrl = contents.getURL();
+		const location = URL.canParse(currentUrl) ? new URL(currentUrl) : undefined;
+		if (location?.pathname === INBOX && location.origin === room?.origin)
+			location.pathname = room.pathname;
+		const scope = location ? roomScope(location.pathname) : undefined;
+		if (
+			!location ||
+			!localRoom(location) ||
+			!scope ||
+			!registeredRoomOrigins.get(scope)?.has(location.origin)
+		)
+			return;
+		writeFileSync(`${saved}.tmp`, JSON.stringify(location.origin + location.pathname), {
+			mode: 0o600,
+		});
+		renameSync(`${saved}.tmp`, saved);
+	};
+	const followPage = (window, contents) => {
+		const leave = () => {
+			const windowId = windows.windowFor(contents.id)?.[0];
+			if (windowId !== undefined && windows.page(window) === contents)
+				native.closeWhiteboard(windowId);
+		};
+		contents.on("render-process-gone", leave);
+		contents.on("did-start-navigation", (_event, details, inPlace, main) => {
+			if (
+				typeof details === "object"
+					? details?.isMainFrame && !details?.isSameDocument
+					: main && !inPlace
+			)
+				leave();
+		});
+		contents.on("did-finish-load", remember(window, contents));
+		contents.on("did-navigate-in-page", remember(window, contents));
+	};
+
 	const windows = createDesktopWindows({
 		electron: { BrowserWindow, WebContentsView, Menu, screen },
 		preload,
@@ -491,6 +529,16 @@ async function ready(lifecycle) {
 		screen,
 		url: routeUrl,
 		onNavigate,
+		openAhead: async (next) => {
+			const target = URL.canParse(next) ? new URL(next) : undefined;
+			if (!target || !localRoom(target) || !linked(target)) return false;
+			if (!(await verifyRoomOrigin(target))) return false;
+			allow(target.origin);
+			return true;
+		},
+		onPage: followPage,
+		onShown: (window, contents) => remember(window, contents)(),
+		onLeft: (windowId) => native.closeWhiteboard(windowId),
 		openFromMenu: (route) => void run(coordinator.openWindow(route)),
 		onWindowClosed: (windowId) => {
 			for (const listener of closedListeners) listener(windowId);
@@ -913,43 +961,11 @@ async function ready(lifecycle) {
 					isMainFrame: true,
 					fromPreloadBridge: true,
 					windowId,
+					contentsId: event.sender.id,
 					...(passkey ? { isPasskeyRegistrationFrame: true } : {}),
 				}),
 			);
 		});
-
-	const remember = (window) => () => {
-		const currentUrl = window.webContents.getURL();
-		const location = URL.canParse(currentUrl) ? new URL(currentUrl) : undefined;
-		if (location?.pathname === INBOX && location.origin === room?.origin)
-			location.pathname = room.pathname;
-		const scope = location ? roomScope(location.pathname) : undefined;
-		if (
-			!location ||
-			!localRoom(location) ||
-			!scope ||
-			!registeredRoomOrigins.get(scope)?.has(location.origin)
-		)
-			return;
-		writeFileSync(`${saved}.tmp`, JSON.stringify(location.origin + location.pathname), {
-			mode: 0o600,
-		});
-		renameSync(`${saved}.tmp`, saved);
-	};
-	app.on("browser-window-created", (_event, window) => {
-		const leave = () => native.closeWhiteboard(windows.windowFor(window.webContents.id)?.[0]);
-		window.webContents.on("render-process-gone", leave);
-		window.webContents.on("did-start-navigation", (_event, details, inPlace, main) => {
-			if (
-				typeof details === "object"
-					? details?.isMainFrame && !details?.isSameDocument
-					: main && !inPlace
-			)
-				leave();
-		});
-		window.webContents.on("did-finish-load", remember(window));
-		window.webContents.on("did-navigate-in-page", remember(window));
-	});
 
 	const connectInvitation = (window, invitation, options) => {
 		if (options?.confirmed !== true) return Promise.resolve();
@@ -975,7 +991,7 @@ async function ready(lifecycle) {
 				title: "Invalid host invitation",
 				message: "That Hudson host invitation link is invalid.",
 			});
-			if (!window.isDestroyed() && window.webContents.getURL().startsWith(`${APP}/`)) {
+			if (!window.isDestroyed() && windows.page(window).getURL().startsWith(`${APP}/`)) {
 				page(window, "/pair?retry=1");
 			}
 			return;

@@ -250,6 +250,7 @@ const VALID_INVOKE_PAYLOADS: Readonly<Record<DesktopIpcInvokeChannel, unknown>> 
 	"hudson:window:open": "/settings/general",
 	"hudson:window:quit-preferences": { confirmQuit: true, keepInMenuBar: true },
 	"hudson:window:zoom": "reset",
+	"hudson:window:ahead": { load: "http://127.0.0.1:4100/t/thr_1#room=x" },
 	"hudson:whiteboard:request": { op: "close", session: "aaaabbbb-2222-4555-8444-99990000eeee" },
 };
 
@@ -321,6 +322,7 @@ function createExplicitlyBoundTestIpcHandlers(): Partial<
 		"hudson:notify:clear": noopVoid,
 		"hudson:notify:owns": () => Effect.succeed(true),
 		"hudson:notify:finish": noopVoid,
+		"hudson:window:ahead": noopVoid,
 		"hudson:preview:attach": noopVoid,
 		"hudson:preview:bounds": noopVoid,
 		"hudson:preview:visible": noopVoid,
@@ -385,10 +387,10 @@ function createExplicitlyBoundTestIpcHandlers(): Partial<
 }
 
 describe("apps/desktop Ring 6A invariants", () => {
-	test("1. wires all 103 IPC channels across 21 groups with strict schema decode, sender-frame validation, and context-isolated preload", async () => {
-		expect(DESKTOP_IPC_CHANNELS.length).toBe(103);
-		expect(DESKTOP_IPC_CHANNEL_REGISTRY.length).toBe(103);
-		expect(DESKTOP_IPC_INVOKE_CHANNELS.length).toBe(87);
+	test("1. wires all 104 IPC channels across 21 groups with strict schema decode, sender-frame validation, and context-isolated preload", async () => {
+		expect(DESKTOP_IPC_CHANNELS.length).toBe(104);
+		expect(DESKTOP_IPC_CHANNEL_REGISTRY.length).toBe(104);
+		expect(DESKTOP_IPC_INVOKE_CHANNELS.length).toBe(88);
 		expect(DESKTOP_IPC_EVENT_CHANNELS.length).toBe(16);
 		expect(DESKTOP_IPC_GROUPS.length).toBe(21);
 		expect(DESKTOP_IPC_INVOKE_GROUPS.length).toBe(15);
@@ -513,7 +515,7 @@ describe("apps/desktop Ring 6A invariants", () => {
 		expect("ipcRenderer" in (preloadBridge as unknown as Record<string, unknown>)).toBe(false);
 		expect("process" in (preloadBridge as unknown as Record<string, unknown>)).toBe(false);
 		expect("require" in (preloadBridge as unknown as Record<string, unknown>)).toBe(false);
-		expect(preloadBridge.invokeChannels.length).toBe(87);
+		expect(preloadBridge.invokeChannels.length).toBe(88);
 		expect(preloadBridge.eventChannels.length).toBe(16);
 
 		const info = await preloadBridge.invoke<{ readonly kind: string; readonly version: string }>(

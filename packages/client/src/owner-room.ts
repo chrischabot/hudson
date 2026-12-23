@@ -157,7 +157,7 @@ export async function connectOwnerRoom(host: OwnerRoomHost) {
 		await host.durable.put(authorityKey, authority);
 		return reply;
 	};
-	const nonce = host.takeLinkNonce();
+	let nonce = host.takeLinkNonce();
 	let offered: OwnerRoomInfo | undefined;
 	if (nonce) {
 		const opened = await host.fetch("/room/open", {
@@ -168,8 +168,10 @@ export async function connectOwnerRoom(host: OwnerRoomHost) {
 			redirect: "error",
 			cache: "no-store",
 		});
-		if (!opened.ok) throw new Error("This room link has expired.");
-		offered = Option.getOrUndefined(decodeOffer(await remember(opened)))?.info;
+		// invariant(mission-control-15): a page loaded ahead uses its link up even when it is thrown away. A device that holds this room's credentials then opens it with those, as a reload does.
+		if (opened.ok) offered = Option.getOrUndefined(decodeOffer(await remember(opened)))?.info;
+		else if (authority) nonce = null;
+		else throw new Error("This room link has expired.");
 	}
 	let renewal: Promise<number> | undefined;
 	const authorizedFetch = async (path: string, init: RequestInit) => {

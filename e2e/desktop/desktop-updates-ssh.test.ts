@@ -21,6 +21,7 @@ const sender = (windowId: string): ValidatedSenderFrame => ({
 	protocol: "app:",
 	isMainFrame: true,
 	windowId,
+	contentsId: undefined,
 });
 
 function makeTestNativeContext(

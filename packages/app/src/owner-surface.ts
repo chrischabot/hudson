@@ -1,7 +1,6 @@
 import { QueryError, roomTranscriptEntries } from "@hudson/client";
 import { registerBodyLoader } from "@hudson/elements";
 import type { OwnerRoom } from "@hudson/platform";
-import { DESKTOP_BRIDGE_GLOBAL_KEY } from "@hudson/platform/desktop-ipc";
 import { canonicalJson, sha256Hex } from "@hudson/protocol/canonical";
 import type { ExecutiveRoomState } from "@hudson/protocol/decisions-executive";
 import { composerObjective } from "@hudson/protocol/decisions-executive";
@@ -34,6 +33,7 @@ import { followPresentations } from "./room-presentations.ts";
 import { followRoomQuestions } from "./room-questions.ts";
 import { watchRoomTyping } from "./room-typing.ts";
 import type { attachRoomExtras } from "./room-watches.ts";
+import { announceRoomReady, desktopBridge } from "./shell/room-ahead.ts";
 import { followRoomIntents, followThreadHops } from "./shell/room-intents.ts";
 import {
 	type CreateHudsonAppControllerOptions,
@@ -857,10 +857,8 @@ export function bindOwnerRoom(
 
 		yield* controller.services.hostQueries.attachHost(room.info.hostId);
 		const openExternalAuthUrl = (authUrl: string) => {
-			const bridge = (win as unknown as Record<string, unknown>)[DESKTOP_BRIDGE_GLOBAL_KEY] as
-				| { readonly invoke?: (channel: string, payload?: unknown) => Promise<unknown> }
-				| undefined;
-			if (typeof bridge?.invoke === "function") {
+			const bridge = desktopBridge(win);
+			if (bridge) {
 				void bridge.invoke("hudson:auth:external", authUrl).catch(() => undefined);
 				return;
 			}
@@ -1127,7 +1125,7 @@ export function bindOwnerRoom(
 		};
 		cleanups.push(
 			controller.subscribe(syncScreen),
-			followThreadHops(win, controller, room.info, post),
+			followThreadHops(win, controller, room.info, post, signal),
 			followRoomQuestions(controller, thread, post),
 		);
 		syncScreen();
@@ -1168,6 +1166,7 @@ export function bindOwnerRoom(
 						),
 					);
 					liveTail.settle(event.rows);
+					announceRoomReady(win);
 					refreshPreauthCards();
 					return;
 				}

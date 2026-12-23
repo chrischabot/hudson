@@ -1,6 +1,7 @@
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Stream from "effect/Stream";
+import { openRoomsAhead, requestRoomLink } from "./room-ahead.ts";
 import type { HudsonAppController, RoomIntent } from "./types.ts";
 
 const PROJECT_ROOM = /^\/p\/(proj_[0-7][0-9A-HJKMNP-TV-Z]{25})(?:\/|$)/u;
@@ -43,7 +44,10 @@ export const followThreadHops = (
 	controller: Pick<HudsonAppController, "getState" | "subscribe" | "updateWorkspace">,
 	room: HopRoom,
 	post: (path: string, body: unknown) => Promise<Response>,
+	signal: AbortSignal,
 ) => {
+	const link = (thread: string) => requestRoomLink(post, thread);
+	const ahead = openRoomsAhead(win, link, signal);
 	let last: string | null | undefined;
 	let timer: number | undefined;
 	let told: string | undefined;
@@ -53,24 +57,19 @@ export const followThreadHops = (
 		controller.updateWorkspace((prev) => ({ ...prev, project: { ...prev.project, openingError } }));
 	};
 	const open = async (target: string, attempt: number): Promise<void> => {
-		const response = await post("/room/thread", { thread: target }).catch(() => undefined);
-		const reply = (await response?.json().catch(() => undefined)) as
-			| { readonly url?: unknown; readonly error?: unknown }
-			| undefined;
+		const found = (attempt === 0 ? await ahead.take(target) : undefined) ?? (await link(target));
 		if (last !== target) return;
-		if (response?.ok && typeof reply?.url === "string") {
+		if ("url" in found) {
 			const { parsed } = controller.getState().history.current;
-			const url = new URL(reply.url);
+			const url = new URL(found.url);
 			if (target === "chief" || PROJECT_ROOM.test(parsed.pathname)) url.pathname = parsed.pathname;
 			for (const [name, value] of Object.entries(parsed.rawSearch))
 				if (value !== undefined) url.searchParams.set(name, value);
 			tell(undefined);
 			return win.location.assign(url.href);
 		}
-		if (response !== undefined && response.status < 500)
-			return tell(
-				typeof reply?.error === "string" ? reply.error : "This room could not be opened.",
-			);
+		ahead.release();
+		if ("refused" in found) return tell(found.refused);
 		tell("This isn’t answering yet. It opens by itself when it does.");
 		timer = win.setTimeout(
 			() => void open(target, attempt + 1),
@@ -85,8 +84,12 @@ export const followThreadHops = (
 		last = target;
 		win.clearTimeout(timer);
 		tell(undefined);
-		if (!target || target === room.threadId || target === home) return;
-		if (target !== "chief" && !target.startsWith("proj_") && !THREAD_ID.test(target)) return;
+		const elsewhere = target && target !== room.threadId && target !== home;
+		if (
+			!elsewhere ||
+			(target !== "chief" && !target.startsWith("proj_") && !THREAD_ID.test(target))
+		)
+			return ahead.release();
 		void open(target, 0);
 	};
 	const unsubscribe = controller.subscribe(hop);

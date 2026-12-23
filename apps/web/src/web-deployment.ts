@@ -15,7 +15,7 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 const WEB_SW_SKIP_WAITING_MESSAGE_TYPE = "SKIP_WAITING" as const;
 
 export const WEB_META_CSP =
-	"default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self'; connect-src 'self' https: wss:; frame-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'" as const;
+	"default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'inline-speculation-rules'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self'; connect-src 'self' https: wss:; frame-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'" as const;
 
 export const WEB_DOCUMENT_CSP = `${WEB_META_CSP}; frame-ancestors 'none'` as const;
 

@@ -50,6 +50,7 @@ import { roomPresence } from "./room-presence.ts";
 import { roomPreviews } from "./room-previews.ts";
 import { roomProjects } from "./room-projects.ts";
 import { roomSecrets } from "./room-secrets.ts";
+import { roomShellAssets } from "./room-shell-assets.ts";
 import { roomThreads } from "./room-threads.ts";
 
 const decodeDiscovery = Schema.decodeUnknownSync(
@@ -480,18 +481,14 @@ export async function serveOwnerRoom(options: OwnerRoomOptions): Promise<{
 				.slice(0, 20),
 			routes,
 			entry: path,
-			assets: assets.outputFiles
-				.filter(
-					(file) =>
-						file.endsWith(".css") ||
-						(file.endsWith(".js") &&
-							file !== "assets/owner-room-worker.js" &&
-							!file.includes("sw.js")),
-				)
-				.map((file) => `/${file}`),
+			assets: roomShellAssets(assets.outputFiles),
 		};
 		const files = new Set(assets.outputFiles.map((file) => `/${file}`));
-		const shellHeaders = { ...headers, "Content-Type": "text/html; charset=utf-8" };
+		const shellHeaders = {
+			...headers,
+			"Content-Type": "text/html; charset=utf-8",
+			"Supports-Loading-Mode": "credentialed-prerender",
+		};
 		const serve = (id: string) => serveOwnerRoom({ ...options, threadId: id });
 		const hops = roomHops({ call, surface, accountId, thread, serve, json });
 		const previews = roomPreviews({ call, json });

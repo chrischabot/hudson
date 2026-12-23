@@ -10,6 +10,7 @@ export const DESKTOP_IPC_BRIDGE_VERSION = 1 as const;
 export const DESKTOP_BRIDGE_GLOBAL_KEY = "hudsonDesktop" as const;
 export const DESKTOP_SANDBOX_ORIGIN = "hudson-mcp://sandbox" as const;
 export const DESKTOP_PORT_CORRELATION_KEY_LENGTH = 36 as const;
+export const ROOM_AHEAD_KEEP_MS = 30_000 as const;
 export const DESKTOP_TITLEBAR_MAC_CLOSED_SIDEBAR_LEFT_PX = 78 as const;
 export const DESKTOP_TITLEBAR_NON_MAC_RIGHT_PX = 138 as const;
 export const DESKTOP_TITLEBAR_HEIGHT_PX = 32 as const;
@@ -139,6 +140,7 @@ export const DESKTOP_IPC_INVOKE_CHANNELS = [
 	"hudson:window:open",
 	"hudson:window:quit-preferences",
 	"hudson:window:zoom",
+	"hudson:window:ahead",
 	"hudson:whiteboard:request",
 ] as const;
 
@@ -388,6 +390,7 @@ export const DESKTOP_IPC_CHANNEL_TABLE: readonly DesktopIpcChannelSpec[] = [
 	spec("hudson:window:open", "window", "invoke"),
 	spec("hudson:window:quit-preferences", "window", "invoke"),
 	spec("hudson:window:zoom", "window", "invoke"),
+	spec("hudson:window:ahead", "window", "invoke"),
 	spec("hudson:whiteboard:request", "whiteboard", "invoke"),
 
 	spec("hudson:auth:received", "auth-events", "event"),

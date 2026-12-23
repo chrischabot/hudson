@@ -5,6 +5,7 @@ import { makePlatformError } from "@hudson/platform/errors";
 import * as Effect from "effect/Effect";
 import { DESKTOP_HARDENED_WEB_PREFERENCES } from "./main.ts";
 import { fail, idOf, type NativeHandlers, writeFileAtomic } from "./native.ts";
+import { createWindowPages } from "./window-pages.ts";
 
 export interface WindowBounds {
 	readonly x?: number;
@@ -184,8 +185,13 @@ export function writeWindowBounds(boundsPath: string, state: PersistedWindowBoun
 	writeFileAtomic(boundsPath, new TextEncoder().encode(JSON.stringify(state)));
 }
 
-interface WebContentsLike {
+export interface WebContentsLike {
 	readonly id: number;
+	getTitle?(): string;
+	focus?(): void;
+	reload?(): void;
+	reloadIgnoringCache?(): void;
+	toggleDevTools?(): void;
 	send(channel: string, payload: unknown): void;
 	getURL(): string;
 	loadURL(url: string): Promise<void>;
@@ -206,6 +212,9 @@ export interface BrowserWindowLike {
 	once(event: string, listener: (...args: never[]) => void): unknown;
 	isDestroyed(): boolean;
 	isFullScreen(): boolean;
+	getContentSize?(): number[];
+	setTitle?(title: string): void;
+	isFocused?(): boolean;
 	getBounds?(): {
 		readonly x: number;
 		readonly y: number;
@@ -228,8 +237,10 @@ export interface BrowserWindowLike {
 	close(): void;
 }
 
-interface WebContentsViewLike {
+export interface WebContentsViewLike {
 	readonly webContents: WebContentsLike;
+	addChildView?(view: unknown): void;
+	removeChildView?(view: unknown): void;
 	setBounds(bounds: { x: number; y: number; width: number; height: number }): void;
 	setVisible(visible: boolean): void;
 }
@@ -257,12 +268,21 @@ export interface DesktopWindowsOptions {
 		event: { preventDefault(): void },
 		url: string,
 	) => void;
+	readonly onPage?: (window: BrowserWindowLike, contents: WebContentsLike) => void;
+	readonly onShown?: (window: BrowserWindowLike, contents: WebContentsLike) => void;
+	readonly onLeft?: (windowId: string) => void;
+	readonly openAhead?: (url: string) => Promise<boolean>;
 	readonly openFromMenu: (route: string) => void;
 	readonly boundsPath?: string;
 	readonly screen?: {
 		getAllDisplays(): readonly DisplayLike[];
 		getPrimaryDisplay(): DisplayLike;
 	};
+}
+
+interface ViewParent {
+	addChildView?(view: unknown): void;
+	removeChildView?(view: unknown): void;
 }
 
 interface MenuCommandItem {
@@ -287,7 +307,12 @@ export function createDesktopWindows(options: DesktopWindowsOptions) {
 	const state = new Map<string, { sidebar: boolean }>();
 	const previews = new Map<
 		string,
-		{ readonly owner: string; readonly view: WebContentsViewLike }
+		{
+			readonly owner: string;
+			readonly page: number | undefined;
+			readonly surface: ViewParent;
+			readonly view: WebContentsViewLike;
+		}
 	>();
 	const commandSubscribers = new Set<string>();
 	const queuedCommands: string[] = [];
@@ -366,20 +391,33 @@ export function createDesktopWindows(options: DesktopWindowsOptions) {
 	const send = (channel: DesktopIpcEventChannel, payload: unknown, windowId?: string) =>
 		Effect.sync(() => {
 			const targets = windowId !== undefined ? [live(windowId)] : [...windows.keys()].map(live);
-			for (const window of targets) window?.webContents.send(channel, payload);
+			for (const window of targets)
+				if (window) for (const page of pages.all(window)) page.send(channel, payload);
 		});
 	const disposePreview = (id: string) => {
 		const preview = previews.get(id);
 		if (preview === undefined) return;
 		previews.delete(id);
-		live(preview.owner)?.contentView.removeChildView(preview.view);
+		if (live(preview.owner)) preview.surface.removeChildView?.(preview.view);
 		if (!preview.view.webContents.isDestroyed()) preview.view.webContents.close();
 	};
 	const dispatchCommand = (command: string) => {
 		const target = [...commandSubscribers].map(live).find((window) => window !== undefined);
 		if (target === undefined) queuedCommands.push(command);
-		else target.webContents.send("hudson:window:command", command);
+		else pages.current(target).send("hudson:window:command", command);
 	};
+	const pageItem = (
+		label: string,
+		accelerator: string,
+		act: (page: WebContentsLike) => void,
+	): Record<string, unknown> => ({
+		label,
+		accelerator,
+		click: (_item: unknown, window: BrowserWindowLike | undefined) => {
+			const target = live(window === undefined ? undefined : String(window.id));
+			if (target) act(pages.current(target));
+		},
+	});
 	const installApplicationMenu = (commands: readonly MenuCommandItem[] = []) => {
 		options.electron.Menu.setApplicationMenu(
 			options.electron.Menu.buildFromTemplate([
@@ -404,38 +442,84 @@ export function createDesktopWindows(options: DesktopWindowsOptions) {
 							})),
 					],
 				},
-				{ role: "viewMenu" },
+				{
+					label: "View",
+					submenu: [
+						pageItem("Reload", "CommandOrControl+R", (page) => page.reload?.()),
+						pageItem("Force Reload", "Shift+CommandOrControl+R", (page) =>
+							page.reloadIgnoringCache?.(),
+						),
+						pageItem(
+							"Toggle Developer Tools",
+							process.platform === "darwin" ? "Alt+Command+I" : "Ctrl+Shift+I",
+							(page) => page.toggleDevTools?.(),
+						),
+						{ type: "separator" },
+						{ role: "resetZoom" },
+						{ role: "zoomIn" },
+						{ role: "zoomOut" },
+						{ type: "separator" },
+						{ role: "togglefullscreen" },
+					],
+				},
 				{ role: "windowMenu" },
 			]),
 		);
 	};
 
+	const leavePage = (windowId: string) => {
+		const window = live(windowId);
+		const left = window && pages.current(window).id;
+		for (const [id, preview] of previews)
+			if (preview.owner === windowId && preview.page === left) disposePreview(id);
+		options.onLeft?.(windowId);
+	};
+	const pages = createWindowPages({
+		electron: options.electron,
+		preload: options.preload,
+		onPage: (window, contents) => guardPage(window, contents),
+		onShown: options.onShown,
+		onLeft: leavePage,
+	});
 	installApplicationMenu();
 
+	const tellFullscreen = (window: BrowserWindowLike, fullscreen: boolean) => {
+		if (window.isDestroyed()) return;
+		for (const page of pages.all(window))
+			if (!page.isDestroyed()) page.send("hudson:window:fullscreen", fullscreen);
+	};
+	const guardPage = (window: BrowserWindowLike, contents: WebContentsLike) => {
+		contents.setWindowOpenHandler(() => ({ action: "deny" }));
+		const guardNavigation = ((event: { preventDefault(): void }, url: string) => {
+			if (contents === pages.current(window) && pages.take(window, url)) event.preventDefault();
+			else options.onNavigate(window, event, url);
+		}) as never;
+		contents.on("will-navigate", guardNavigation);
+		contents.on("will-redirect", guardNavigation);
+		options.onPage?.(window, contents);
+	};
 	const adopt = (window: BrowserWindowLike, route: string | undefined) => {
 		const windowId = String(window.id);
 		windows.set(windowId, window);
 		state.set(windowId, { sidebar: true });
-		window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-		const guardNavigation = ((event: { preventDefault(): void }, url: string) =>
-			options.onNavigate(window, event, url)) as never;
-		window.webContents.on("will-navigate", guardNavigation);
-		window.webContents.on("will-redirect", guardNavigation);
+		guardPage(window, window.webContents);
+		window.on("page-title-updated", ((event: { preventDefault(): void }) => {
+			if (pages.covers(window)) event.preventDefault();
+		}) as never);
 		window.on("move", () => scheduleSaveBounds(window));
-		window.on("resize", () => scheduleSaveBounds(window));
+		window.on("resize", () => {
+			pages.resize(window);
+			scheduleSaveBounds(window);
+		});
 		window.on("maximize", () => scheduleSaveBounds(window));
 		window.on("unmaximize", () => scheduleSaveBounds(window));
 		window.on("enter-full-screen", () => {
 			scheduleSaveBounds(window);
-			if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
-				window.webContents.send("hudson:window:fullscreen", true);
-			}
+			tellFullscreen(window, true);
 		});
 		window.on("leave-full-screen", () => {
 			scheduleSaveBounds(window);
-			if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
-				window.webContents.send("hudson:window:fullscreen", false);
-			}
+			tellFullscreen(window, false);
 		});
 		window.on("close", () => {
 			const captured = captureBounds(window);
@@ -450,11 +534,14 @@ export function createDesktopWindows(options: DesktopWindowsOptions) {
 			state.delete(windowId);
 			commandSubscribers.delete(windowId);
 			for (const [id, preview] of previews) if (preview.owner === windowId) disposePreview(id);
+			pages.closed(windowId);
 			options.onWindowClosed(windowId);
 		});
 		if (route !== undefined)
 			void Promise.resolve(options.url(route))
-				.then((target) => (window.isDestroyed() ? undefined : window.webContents.loadURL(target)))
+				.then((target) =>
+					window.isDestroyed() ? undefined : pages.current(window).loadURL(target),
+				)
 				.catch(() => undefined);
 		return windowId;
 	};
@@ -510,7 +597,8 @@ export function createDesktopWindows(options: DesktopWindowsOptions) {
 			const window = live(sender.windowId);
 			if (window === undefined) return fail("hudson:window:zoom", "The window is gone.");
 			return Effect.sync(() => {
-				const current = window.webContents.getZoomFactor();
+				const page = pages.current(window);
+				const current = page.getZoomFactor();
 				const requested =
 					payload === "in"
 						? current + 0.1
@@ -522,9 +610,26 @@ export function createDesktopWindows(options: DesktopWindowsOptions) {
 									? payload
 									: (payload as { readonly factor: number }).factor;
 				const factor = Math.min(3, Math.max(0.5, Number.isFinite(requested) ? requested : 1));
-				window.webContents.setZoomFactor(factor);
+				page.setZoomFactor(factor);
 				for (const preview of previews.values())
 					if (preview.owner === sender.windowId) preview.view.webContents.setZoomFactor(factor);
+				return undefined;
+			});
+		},
+		"hudson:window:ahead": (payload, sender) => {
+			const window = live(sender.windowId);
+			if (window === undefined) return fail("hudson:window:ahead", "The window is gone.");
+			if (payload === "ready") return Effect.sync(() => pages.ready(window, sender.contentsId));
+			if (payload === "drop")
+				return Effect.sync(() => {
+					if (pages.current(window).id === sender.contentsId) pages.drop(window);
+				});
+			const { load } = payload as { readonly load: string };
+			const turn = pages.turn(window);
+			return Effect.promise(async () => {
+				const allowed = await options.openAhead?.(load).catch(() => false);
+				if (!allowed || window.isDestroyed() || pages.turn(window) !== turn) return undefined;
+				if (pages.current(window).id === sender.contentsId) pages.load(window, load);
 				return undefined;
 			});
 		},
@@ -567,9 +672,15 @@ export function createDesktopWindows(options: DesktopWindowsOptions) {
 					view.webContents.on("will-navigate", guardPreviewNavigation);
 					view.webContents.on("will-redirect", guardPreviewNavigation);
 					view.setVisible(false);
-					view.webContents.setZoomFactor(owner.webContents.getZoomFactor());
-					owner.contentView.addChildView(view);
-					previews.set(input.id, { owner: sender.windowId ?? "", view });
+					view.webContents.setZoomFactor(pages.current(owner).getZoomFactor());
+					const surface: ViewParent = pages.viewOf(owner, sender.contentsId) ?? owner.contentView;
+					surface.addChildView?.(view);
+					previews.set(input.id, {
+						owner: sender.windowId ?? "",
+						page: sender.contentsId,
+						surface,
+						view,
+					});
 					await view.webContents.loadURL(url);
 					return undefined;
 				},
@@ -585,7 +696,8 @@ export function createDesktopWindows(options: DesktopWindowsOptions) {
 			const preview = previews.get(input.id);
 			if (preview === undefined || preview.owner !== sender.windowId)
 				return fail("hudson:preview:bounds", "That preview is not open in this window.");
-			const zoom = live(sender.windowId)?.webContents.getZoomFactor() ?? 1;
+			const owner = live(sender.windowId);
+			const zoom = owner ? pages.current(owner).getZoomFactor() : 1;
 			return Effect.sync(() => {
 				preview.view.setBounds({
 					x: Math.round(input.bounds.x * zoom),
@@ -620,7 +732,13 @@ export function createDesktopWindows(options: DesktopWindowsOptions) {
 		adopt,
 		window: live,
 		windowFor: (contentsId: number) =>
-			[...windows.entries()].find(([, window]) => window.webContents.id === contentsId),
+			[...windows.entries()].find(
+				([, window]) =>
+					window.webContents.id === contentsId ||
+					(!window.isDestroyed() && pages.all(window).some((page) => page.id === contentsId)),
+			),
+		page: pages.current,
+		open: pages.open,
 		all: () => [...windows.values()],
 		dispatchCommand,
 		flushBounds,

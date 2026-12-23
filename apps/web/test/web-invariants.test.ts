@@ -335,7 +335,7 @@ describe("@hudson/web Ring 6A PWA shell invariants", () => {
 		expect(html).toContain("script-src 'self'");
 		expect(html).toContain("object-src 'none'");
 		expect(html).not.toContain("frame-ancestors");
-		expect(html).toContain("script-src 'self' 'wasm-unsafe-eval';");
+		expect(html).toContain("script-src 'self' 'wasm-unsafe-eval' 'inline-speculation-rules';");
 		expect(html).toContain('<link rel="manifest" href="/manifest.webmanifest" />');
 		expect(html).toContain('<script type="module" src="/src/main.ts"></script>');
 
@@ -846,7 +846,9 @@ describe("@hudson/web Ring 6A PWA shell invariants", () => {
 		expect(ssr.documentHtml).toContain('<style data-hudson-thread-layout="1">');
 		expect(ssr.documentHtml).toContain("Content-Security-Policy");
 		expect(ssr.documentHtml).not.toContain("frame-ancestors");
-		expect(ssr.documentHtml).toContain("script-src 'self' 'wasm-unsafe-eval';");
+		expect(ssr.documentHtml).toContain(
+			"script-src 'self' 'wasm-unsafe-eval' 'inline-speculation-rules';",
+		);
 		expect(ssr.documentHtml).toContain('content="#ffffff"');
 		expect(ssr.documentHtml).toContain('content="#191919"');
 		expect(ssr.documentHtml).toContain("viewport-fit=cover");
@@ -1079,7 +1081,9 @@ describe("@hudson/web Ring 6A PWA shell invariants", () => {
 			const headersFile = readFileSync(join(built.outDir, "_headers"), "utf8");
 			const policy = /^\/\*\n {2}Content-Security-Policy: (.+)$/m.exec(headersFile)?.[1];
 			if (!policy) throw new Error("Built site is missing its HTTP content security policy");
-			expect(policy.split("; ")).toContain("script-src 'self' 'wasm-unsafe-eval'");
+			expect(policy.split("; ")).toContain(
+				"script-src 'self' 'wasm-unsafe-eval' 'inline-speculation-rules'",
+			);
 			expect(policy.split("; ")).toContain("frame-ancestors 'none'");
 			const originRequests: string[] = [];
 			const missing: string[] = [];

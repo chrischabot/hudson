@@ -18,9 +18,6 @@
 		"packages/app/src/elements-run.ts": {
 			"double-assertion": 1
 		},
-		"packages/app/src/owner-surface.ts": {
-			"double-assertion": 1
-		},
 		"packages/broker/src/browser/extension.ts": {
 			"double-assertion": 1
 		},
