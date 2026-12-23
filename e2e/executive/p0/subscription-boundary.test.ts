@@ -10,6 +10,7 @@ import { sendCacheProbe } from "@hudson/inference/cache-probe";
 import {
 	makeOpenAIResponsesProvider,
 	makeRunnerResponsesProvider,
+	readRunnerSubscriptionGrant,
 } from "@hudson/inference/providers";
 import { OPENAI_ISSUER, OPENAI_PLAN_SCOPE } from "@hudson/inference/types";
 import { canonicalJson, sha256Hex } from "@hudson/protocol/canonical";
@@ -17,6 +18,7 @@ import { base64UrlEncode, p256Keygen, p256Sign } from "@hudson/protocol/crypto";
 import { InferenceProfileId, SessionId } from "@hudson/protocol/ids";
 import { subscriptionGrantBytes } from "@hudson/protocol/rp";
 import { hostIdFromSigningKey } from "@hudson/protocol/trust";
+import { makeRpFault } from "@hudson/runner/rp";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { until } from "../driver/host.ts";
@@ -684,4 +686,22 @@ test("runner rejects forged, replayed and API-key grants before the first provid
 	} finally {
 		endpoint.stop(true);
 	}
+});
+
+test("a credential request lost to a daemon restart is tried again, and a refused one is not", async () => {
+	const profileId = Schema.decodeUnknownSync(InferenceProfileId)(profile);
+	const outcome = (code: string) =>
+		Effect.runPromise(
+			readRunnerSubscriptionGrant({
+				baseURL: "http://127.0.0.1:9",
+				profileId,
+				threadId: opsThreadId,
+				runnerInstanceId: "fixture-runner",
+				hostId: hostIdFromSigningKey(p256Keygen().jwk),
+				daemon: () => ({ call: () => Effect.fail(makeRpFault(-32000, code, { code })) }),
+			}).pipe(Effect.flip),
+		);
+	for (const lost of ["disconnected", "write_failed", "daemon_unavailable", "closed"])
+		expect(await outcome(lost)).toMatchObject({ _tag: "CredentialError", code: "transient" });
+	expect(await outcome("forbidden")).toMatchObject({ code: "invalid_grant" });
 });

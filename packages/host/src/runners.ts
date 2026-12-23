@@ -36,6 +36,7 @@ import { issueToolsTokenTx, revokeToolsTokensForThreadTx } from "./environments.
 import { HostCallError, HostStoreError } from "./errors.ts";
 import { hostErrorFromRunnerFault } from "./runner-fault.ts";
 import { verifyRunnerProcessIdentity } from "./runner-identity.ts";
+import { markRunnerLostTx, settledExit } from "./runner-lost.ts";
 import { flushSocketWrites, type SocketWriteState, writeControlFrame } from "./socket-write.ts";
 import { type HostStoreWorkerService, kvPrefixBounds } from "./store.ts";
 
@@ -1016,16 +1017,9 @@ export function makeRunnerSupervisor(options: RunnerSupervisorOptions): RunnerSu
 					});
 				} else {
 					reapedDead += 1;
-					yield* options.store.write((tx, nowMs) => {
-						tx.run(
-							"UPDATE runners SET state = 'exited', updated_ms = ? WHERE runner_instance_id = ?",
-							nowMs,
-							row.runner_instance_id,
-						);
-						if (row.mode === "work") {
-							revokeToolsTokensForThreadTx(tx, row.thread_id);
-						}
-					});
+					yield* options.store.write((tx, nowMs) =>
+						markRunnerLostTx(tx, nowMs, row.runner_instance_id),
+					);
 				}
 			}
 
@@ -1080,20 +1074,18 @@ export function makeRunnerSupervisor(options: RunnerSupervisorOptions): RunnerSu
 					observed.processStart === row.process_start;
 
 				if (!sameProcess) {
+					const exitCode = yield* settledExit(liveProcesses.get(row.runner_instance_id));
+					if (exitCode !== undefined) {
+						yield* handleRunnerExit(row.runner_instance_id, exitCode);
+						continue;
+					}
 					liveProcesses.delete(row.runner_instance_id);
 					detachedAtMonoMs.delete(row.runner_instance_id);
 					termSentAtMonoMs.delete(row.runner_instance_id);
 					yield* options.deliveries.reclaimHandedForRunner(row.runner_instance_id);
-					yield* options.store.write((tx, nowMs) => {
-						tx.run(
-							"UPDATE runners SET state = 'exited', updated_ms = ? WHERE runner_instance_id = ?",
-							nowMs,
-							row.runner_instance_id,
-						);
-						if (row.mode === "work") {
-							revokeToolsTokensForThreadTx(tx, row.thread_id);
-						}
-					});
+					yield* options.store.write((tx, nowMs) =>
+						markRunnerLostTx(tx, nowMs, row.runner_instance_id),
+					);
 					continue;
 				}
 
@@ -1133,16 +1125,9 @@ export function makeRunnerSupervisor(options: RunnerSupervisorOptions): RunnerSu
 					detachedAtMonoMs.delete(row.runner_instance_id);
 					termSentAtMonoMs.delete(row.runner_instance_id);
 					yield* options.deliveries.reclaimHandedForRunner(row.runner_instance_id);
-					yield* options.store.write((tx, nowMs) => {
-						tx.run(
-							"UPDATE runners SET state = 'exited', updated_ms = ? WHERE runner_instance_id = ?",
-							nowMs,
-							row.runner_instance_id,
-						);
-						if (row.mode === "work") {
-							revokeToolsTokensForThreadTx(tx, row.thread_id);
-						}
-					});
+					yield* options.store.write((tx, nowMs) =>
+						markRunnerLostTx(tx, nowMs, row.runner_instance_id),
+					);
 				}
 			}
 
@@ -1266,20 +1251,10 @@ export function makeRunnerSupervisor(options: RunnerSupervisorOptions): RunnerSu
 			for (const [id, proc] of allLive) {
 				if (proc.isAlive()) proc.kill("SIGTERM");
 				yield* options.deliveries.reclaimHandedForRunner(id);
-				yield* options.store.write((tx, nowMs) => {
-					const runnerRow = tx.get<{ readonly mode: string; readonly thread_id: string }>(
-						"SELECT mode, thread_id FROM runners WHERE runner_instance_id = ?",
-						id,
-					);
-					tx.run(
-						"UPDATE runners SET state = 'exited', updated_ms = ? WHERE runner_instance_id = ?",
-						nowMs,
-						id,
-					);
-					if (runnerRow?.mode === "work") {
-						revokeToolsTokensForThreadTx(tx, runnerRow.thread_id);
-					}
-				});
+				const rested = (yield* settledExit(proc)) === processExitCodes.clean;
+				yield* options.store.write((tx, nowMs) =>
+					markRunnerLostTx(tx, nowMs, id, rest !== undefined && !rested),
+				);
 			}
 			const remaining = new Set<SpawnedProcess>([
 				...[...allLive.values()].filter((proc) => proc.isAlive()),

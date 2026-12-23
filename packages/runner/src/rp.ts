@@ -412,6 +412,7 @@ export function createRunnerLink(
 
 		const closedDeferred = yield* Deferred.make<void>();
 		const closedRef = yield* Ref.make(false);
+		let unwritable = false;
 		const nextIdRef = yield* Ref.make(0);
 		const writeLock = yield* Semaphore.make(1);
 
@@ -441,7 +442,12 @@ export function createRunnerLink(
 							),
 						catch: toRpFault,
 					});
-					yield* options.port.send(framed);
+					yield* options.port.send(framed).pipe(
+						Effect.tapError(() => {
+							unwritable = true;
+							return options.port.close;
+						}),
+					);
 				}),
 			);
 
@@ -555,9 +561,7 @@ export function createRunnerLink(
 					}).pipe(
 						Effect.ensuring(
 							Effect.sync(() => {
-								if (id !== undefined) {
-									inboundInFlight.delete(id);
-								}
+								if (id !== undefined) inboundInFlight.delete(id);
 								replyWaiters.delete(replyDone);
 							}).pipe(Effect.andThen(Deferred.succeed(replyDone, undefined).pipe(Effect.ignore))),
 						),
@@ -695,11 +699,6 @@ export function createRunnerLink(
 						makeRpFault(-32000, "RP call aborted before send", { code: "aborted" }),
 					);
 				}
-				if (yield* Ref.get(closedRef)) {
-					return yield* Effect.fail(
-						makeRpFault(-32000, "Runner link closed", { code: "disconnected" }),
-					);
-				}
 				const id = yield* Ref.updateAndGet(nextIdRef, (n) => n + 1);
 				const waiter = yield* Deferred.make<Envelope, RpFaultError>();
 				pendingCalls.set(id, waiter);
@@ -778,7 +777,7 @@ export function createRunnerLink(
 			flushReplies,
 			verifyPeer,
 			closed: Deferred.await(closedDeferred),
-			isClosed: Ref.get(closedRef),
+			isClosed: Effect.map(Ref.get(closedRef), (closed) => closed || unwritable),
 			close: failAll(makeRpFault(-32000, "Runner link closed", { code: "closed" })),
 		};
 	});

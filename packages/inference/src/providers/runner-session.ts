@@ -101,6 +101,14 @@ export interface RunnerInferenceSession {
 	readonly webSocket?: ResponsesWebSocketTransport;
 }
 
+const isLinkLoss = Schema.is(
+	Schema.Struct({
+		data: Schema.Struct({
+			code: Schema.Literals(["disconnected", "write_failed", "daemon_unavailable", "closed"]),
+		}),
+	}),
+);
+
 export function readRunnerSubscriptionGrant(options: RunnerInferenceSession) {
 	const invalid = () =>
 		new CredentialError({
@@ -114,13 +122,24 @@ export function readRunnerSubscriptionGrant(options: RunnerInferenceSession) {
 		const profileId = options.profileId;
 		if (!daemon || !profileId) return yield* invalid();
 		const challenge = yield* mintUuidv7;
+		const retryAtMs = (yield* Clock.currentTimeMillis) + 1_000;
 		const response = yield* daemon
 			.call("credential.token", {
 				profileId,
 				threadId: options.threadId,
 				challenge,
 			})
-			.pipe(Effect.mapError(invalid));
+			.pipe(
+				Effect.mapError((error) =>
+					isLinkLoss(error)
+						? new CredentialError({
+								code: "transient",
+								message: "The daemon went away before it answered.",
+								retryAtMs,
+							})
+						: invalid(),
+				),
+			);
 		const grant = yield* Schema.decodeUnknownEffect(RpCredentialProof)(response.header.result).pipe(
 			Effect.mapError(invalid),
 		);

@@ -20,7 +20,6 @@ import {
 	EVENT_IDLE_TIMEOUT_MS,
 	HEADER_TIMEOUT_MS,
 	InferenceConfigError,
-	InferenceFailure,
 	InferenceProvider,
 	type InferenceProviderError,
 	type InferenceProviderService,
@@ -197,10 +196,11 @@ export function createResponsesProvider(
 					? yield* config.catalogue.capabilitiesForModel(request.model, grant.profileId).pipe(
 							Effect.mapError(
 								() =>
-									new InferenceFailure({
-										code: "provider_error",
+									new InferenceRetryDeferred({
+										reason: "transient_http",
+										retryAfterMs: 1_000,
 										message: "Unable to read model capability observations",
-										fatal: false,
+										partialDiscarded: false,
 										retryOwner: "runner",
 									}),
 							),

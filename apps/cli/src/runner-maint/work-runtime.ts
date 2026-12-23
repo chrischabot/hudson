@@ -169,7 +169,10 @@ export async function executeNativeWork(
 				};
 				const ask = (method: string, params: Record<string, unknown>) =>
 					state.session
-						? state.session.call(method, params).pipe(
+						? (method === "policy.snapshot.get" || method === "interaction.request"
+								? state.session.retryDisconnectedCall(method, params)
+								: state.session.call(method, params)
+							).pipe(
 								Effect.map((reply) => reply.header.result),
 								Effect.option,
 							)

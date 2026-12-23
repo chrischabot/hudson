@@ -70,6 +70,43 @@ test("a host crash mid-turn recovers the thread on reboot and answers the turn o
 	expect((await thread(host, threadId)).recovery).toBeNull();
 }, 120000);
 
+const interruptedTurn = async (stop: (host: Host, runner: number) => Promise<void>) => {
+	await using clean = new AsyncDisposableStack();
+	const gate = Promise.withResolvers<void>();
+	clean.defer(() => gate.resolve());
+	let requests = 0;
+	const { endpoint } = startResponses(async () => {
+		if (++requests === 1) await gate.promise;
+		return "The Nile, by most measures.";
+	});
+	clean.defer(() => endpoint.stop(true));
+	const host = await startHost(endpoint.url.origin);
+	clean.defer(() => host.stop());
+	const threadId = "thr_01J9MANT000000000000000403";
+	await host.call("thread.create", { threadId, title: "Power cut", inferenceProfileId: PROFILE });
+	await host.call("thread.submit", { threadId, text: "Which river is longest?" });
+	await until(async () => (requests > 0 ? true : undefined));
+	const runner = await until(async () => (await thread(host, threadId)).activeRunner ?? undefined);
+	await stop(host, runner.pid);
+	gate.resolve();
+	await host.restart();
+	await until(async () => (requests > 1 ? true : undefined), 30_000);
+	const after = await answered(host, threadId, 1);
+	expect(after.filter((e) => e.endsWith(":user:Which river is longest?"))).toHaveLength(1);
+	expect(after.filter((e) => e.includes(":assistant:"))).toHaveLength(1);
+};
+
+test("a turn cut off by a power loss is answered after the restart before anyone opens the thread", async () => {
+	await interruptedTurn(async (host, runner) => {
+		await host.crash();
+		process.kill(runner, "SIGKILL");
+	});
+}, 120000);
+
+test("a turn cut off by quitting Hudson is answered after the restart before anyone opens the thread", async () => {
+	await interruptedTurn((host) => host.halt());
+}, 120000);
+
 test("damaged thread storage is quarantined with an owner-visible receipt and restored from a verified snapshot", async () => {
 	await using clean = new AsyncDisposableStack();
 	let answers = 0;
