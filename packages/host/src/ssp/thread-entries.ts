@@ -27,10 +27,15 @@ const lastSavedEntry = (deps: RunnerCallDeps, threadId: string) =>
 export const readThreadEntries = (deps: RunnerCallDeps, params: Record<string, unknown>) =>
 	Effect.gen(function* () {
 		const threadId = String(params.thread);
-		if (params.conversation === "active" && params.before === undefined) {
-			const saved = yield* lastSavedEntry(deps, threadId);
-			if (saved && Number(params.after ?? 0) >= saved.last_entry_id)
-				return { entries: [], before: null, more: false };
-		}
-		return yield* callThreadRunner(deps, threadId, "thread.entries", params);
+		const newest = params.conversation === "active" && params.before === undefined;
+		const nothingNewer = Effect.gen(function* () {
+			const saved = newest ? yield* lastSavedEntry(deps, threadId) : undefined;
+			return saved && Number(params.after ?? 0) >= saved.last_entry_id
+				? { entries: [], before: null, more: false }
+				: undefined;
+		});
+		return (
+			(yield* nothingNewer) ??
+			(yield* callThreadRunner(deps, threadId, "thread.entries", params, nothingNewer))
+		);
 	});

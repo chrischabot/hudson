@@ -11,6 +11,10 @@ export const callThreadRunner = (
 	threadId: string,
 	method: string,
 	params: Record<string, unknown>,
+	answerOnceClosed: Effect.Effect<
+		Record<string, unknown> | undefined,
+		HostCallError
+	> = Effect.undefined,
 ) => {
 	const read = READ_METHODS.has(method);
 	const connect = Effect.gen(function* () {
@@ -67,6 +71,8 @@ export const callThreadRunner = (
 			if ((yield* Clock.currentTimeMillis) >= until) return yield* fault;
 			yield* Effect.sleep(10);
 		}
+		const known = yield* answerOnceClosed;
+		if (known) return known;
 		const replacement = yield* connect;
 		return (yield* replacement.call(method, params)).result;
 	});

@@ -7,7 +7,7 @@ import { startResponses } from "../executive/fixtures/responses.ts";
 import { openRoom } from "../settings/room.ts";
 
 type Entry = { kind: string; payload: Record<string, unknown> };
-type Runner = { runner_instance_id: string; pid: number } | null;
+type Runner = { runner_instance_id: string; pid: number; writer_epoch: number } | null;
 
 function isPidAlive(pid: number): boolean {
 	try {
@@ -175,6 +175,7 @@ test("typing in a thread whose runner was unloaded starts it again before the me
 
 	await composer.pressSequentially("Are");
 	const started = await until(async () => (await runner(threadId)) ?? undefined, 15_000);
+	expect(started.writer_epoch).toBe(2);
 	await composer.pressSequentially(" you there?");
 	await send.click();
 	await until(async () => ((await answers.count()) === 2 ? true : undefined), 15_000);
