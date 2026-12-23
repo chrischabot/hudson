@@ -706,7 +706,14 @@ export const makeExecutionEnvironment = (deps: {
 			}).pipe(Effect.ignore);
 		yield* containers.reconcileAll().pipe(
 			Effect.andThen(containers.list()),
-			Effect.flatMap((rows) => Effect.forEach(rows, syncGuest, { discard: true })),
+			Effect.flatMap((rows) =>
+				Effect.forEach(
+					rows,
+					(row) =>
+						containers.row(row.container_host_id).pipe(Effect.flatMap(syncGuest), Effect.ignore),
+					{ discard: true },
+				),
+			),
 			Effect.ignore,
 			Effect.forkScoped,
 		);

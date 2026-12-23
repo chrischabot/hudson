@@ -52,6 +52,7 @@ import { type HostIdentityRecord, signHostPayload, verifyHostPayload } from "./i
 import { FLY_WORKSPACE, FlyMachines, flyDailyQuote } from "./sandbox-fly.ts";
 import { makeProviderKeys, type ProviderKeys } from "./sandbox-provider-keys.ts";
 import type { HostStoreWorkerService } from "./store.ts";
+import { makeTurns } from "./turns.ts";
 
 const utf8Encoder = new TextEncoder();
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
@@ -1176,6 +1177,7 @@ export class ContainerController {
 	readonly #engines: ReadonlyMap<ContainerEngineKind, ContainerEngine>;
 	readonly #parentHostId: string;
 	readonly #parentKeyPem: string;
+	readonly #turn = makeTurns();
 
 	constructor(
 		store: HostStoreWorkerService,
@@ -1398,7 +1400,7 @@ export class ContainerController {
 				) as ContainerRow;
 			});
 			return yield* self.#launch(row, journal, false);
-		});
+		}).pipe(this.#turn(input.containerHostId));
 	}
 
 	start(containerHostId: string): Effect.Effect<ContainerRow, ControllerError> {
@@ -1419,7 +1421,7 @@ export class ContainerController {
 				desired: "running",
 				journal: { ...journal, step: "running" },
 			});
-		});
+		}).pipe(this.#turn(containerHostId));
 	}
 
 	stop(containerHostId: string): Effect.Effect<ContainerRow, ControllerError> {
@@ -1439,7 +1441,7 @@ export class ContainerController {
 				observed: "stopped",
 				journal: { ...journal, step: "stopped" },
 			});
-		});
+		}).pipe(this.#turn(containerHostId));
 	}
 
 	recreate(
@@ -1492,7 +1494,7 @@ export class ContainerController {
 				journal,
 			});
 			return yield* self.#launch(row, journal, true);
-		});
+		}).pipe(this.#turn(containerHostId));
 	}
 
 	destroy(
@@ -1519,7 +1521,7 @@ export class ContainerController {
 				objectId: null,
 				journal: { ...journal, step: keepVolumes ? "destroyed_volumes_kept" : "destroyed" },
 			});
-		});
+		}).pipe(this.#turn(containerHostId));
 	}
 
 	#markLost(row: ContainerRow, journal: ContainerJournal) {
@@ -1577,7 +1579,7 @@ export class ContainerController {
 				};
 			}
 			return { status: "ok" as const, row };
-		});
+		}).pipe(this.#turn(containerHostId));
 	}
 
 	reconcileAll(): Effect.Effect<void, HostStoreError> {
@@ -1587,9 +1589,7 @@ export class ContainerController {
 			yield* Effect.forEach(
 				rows,
 				(row) => self.reconcile(row.container_host_id).pipe(Effect.ignore),
-				{
-					discard: true,
-				},
+				{ discard: true },
 			);
 		});
 	}

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startHost, until } from "../executive/driver/host.ts";
@@ -107,6 +107,44 @@ test("UJ-05: a container host keeps its identity across stop, start, recreate an
 	expect(after.volumes.filter((v) => v.includes(id))).toEqual([]);
 	const hosts = (await parent.call("host.list")).hosts as { name: string }[];
 	expect(hosts.map((h) => h.name)).toEqual(["local"]);
+}, 180000);
+
+test("UJ-05: a container destroyed while a restarted host is still starting it stays destroyed", async () => {
+	await using clean = new AsyncDisposableStack();
+	const doubles = await installDoubles(clean);
+	const { endpoint } = startResponses(() => "Unused.");
+	clean.defer(() => endpoint.stop(true));
+	const parent = await startHost(endpoint.url.origin);
+	clean.defer(parent.stop);
+
+	const { containerHostId: id } = await parent.call("container.create", {
+		name: "lab",
+		engine: "docker",
+		image,
+	});
+	await until(async () => {
+		const detail = await parent.call("host.detail", { host: id }).catch(() => undefined);
+		return detail?.state === "ready" ? detail : undefined;
+	}, 45000);
+	await parent.crash();
+	process.kill((await doubles.engineState()).boxes[`hudson-${id}`]?.pid as number, "SIGKILL");
+	writeFileSync(join(doubles.dir, "slow-start"), "");
+	await parent.restart();
+	const reached = async (step: string) =>
+		existsSync(join(doubles.dir, `slow-start-${step}`)) || undefined;
+	await until(() => reached("reached"), 30000);
+
+	expect(await parent.call("container.destroy", { containerHostId: id })).toMatchObject({
+		state: "destroyed",
+	});
+	await until(() => reached("ended"));
+	expect(readFileSync(join(doubles.dir, "slow-start-ended"), "utf8")).toBe("kept");
+	expect((await doubles.engineState()).boxes[`hudson-${id}`]).toBeUndefined();
+	const hosts = (await parent.call("host.list")).hosts as { name: string }[];
+	expect(hosts.map((h) => h.name)).toEqual(["local"]);
+	await expect(parent.call("container.start", { containerHostId: id })).rejects.toThrow(
+		/unknown/iu,
+	);
 }, 180000);
 
 test("Plan 021: container.create rejects mount paths containing commas or control characters before engine invocation", async () => {

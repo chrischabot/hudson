@@ -203,6 +203,15 @@ if (verb === "start") {
 		}
 		box.running = true;
 	});
+	if (existsSync(join(stateDir, "slow-start"))) {
+		writeFileSync(join(stateDir, "slow-start-reached"), "");
+		const present = () => {
+			const state: State = JSON.parse(readFileSync(statePath, "utf8"));
+			return find(state, rest[0] ?? "") !== undefined;
+		};
+		for (let i = 0; i < 120 && present(); i++) await Bun.sleep(25);
+		writeFileSync(join(stateDir, "slow-start-ended"), present() ? "kept" : "removed");
+	}
 	process.exit(0);
 }
 
