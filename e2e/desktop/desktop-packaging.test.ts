@@ -1,5 +1,12 @@
 import { expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	writeFileSync,
+} from "node:fs";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,8 +25,8 @@ const BUILD_OWNER_ROOM_SCRIPT = new URL(
 	import.meta.url,
 ).pathname;
 const roomsBeside = (root: string) => {
-	mkdirSync(join(root, "owner-rooms/desktop"), { recursive: true });
-	writeFileSync(join(root, "owner-rooms/desktop/room-assets.json"), '{"outputFiles":[]}');
+	mkdirSync(join(root, "owner-rooms/web"), { recursive: true });
+	writeFileSync(join(root, "owner-rooms/web/room-assets.json"), '{"outputFiles":[]}');
 };
 const CLI_MAIN = new URL("../../apps/cli/src/main.ts", import.meta.url).pathname;
 
@@ -239,15 +246,20 @@ test("Plan 033: package-desktop CLI signs macOS bundle inside-out without --deep
 		signedTargets.findIndex((target) => target.endsWith(suffix));
 	const outerAppIndex = signedTargets.indexOf(summary.root);
 	const frameworkRootIndex = indexOfTarget("Contents/Frameworks/Electron Framework.framework");
-	const vkIndex = indexOfTarget("Libraries/libvk_swiftshader.dylib");
+	const libraryIndex = indexOfTarget("Libraries/libffmpeg.dylib");
 	const helperRendererIndex = indexOfTarget("Contents/Frameworks/Electron Helper (Renderer).app");
 	const hostAppIndex = indexOfTarget("Contents/Resources/host/Hudson Host.app");
-	expect(vkIndex).toBeGreaterThanOrEqual(0);
-	expect(frameworkRootIndex).toBeGreaterThan(vkIndex);
+	expect(libraryIndex).toBeGreaterThanOrEqual(0);
+	expect(frameworkRootIndex).toBeGreaterThan(libraryIndex);
 	expect(helperRendererIndex).toBeGreaterThan(frameworkRootIndex);
 	expect(hostAppIndex).toBeGreaterThan(helperRendererIndex);
 	expect(outerAppIndex).toBe(signedTargets.length - 1);
 	expect(outerAppIndex).toBeGreaterThan(hostAppIndex);
+	expect(
+		readdirSync(
+			join(summary.root, "Contents/Frameworks/Electron Framework.framework/Versions/A/Libraries"),
+		),
+	).toEqual(["libffmpeg.dylib"]);
 
 	expect(
 		Bun.spawnSync([

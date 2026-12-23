@@ -305,8 +305,8 @@ test("H12: the packaged desktop build carries the v1 fuses, a valid signature, a
 			hostCli,
 		]).exitCode,
 	).toBe(0);
-	mkdirSync(join(root, "owner-rooms/desktop"), { recursive: true });
-	writeFileSync(join(root, "owner-rooms/desktop/room-assets.json"), '{"outputFiles":[]}');
+	mkdirSync(join(root, "owner-rooms/web"), { recursive: true });
+	writeFileSync(join(root, "owner-rooms/web/room-assets.json"), '{"outputFiles":[]}');
 	const packaged = packageDesktop({
 		electron: join(executablePath, "../../.."),
 		distribution,

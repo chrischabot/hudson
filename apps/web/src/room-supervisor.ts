@@ -42,29 +42,29 @@ export function roomSupervisor(home: string, config = process.env) {
 		},
 	};
 	const rooms = new Map<string, { binding: string; scope?: string; room: Promise<Room> }>();
-	const assets = new Map<Surface, Promise<BuildWebAppResult>>();
+	let assets: Promise<BuildWebAppResult> | undefined;
 	let temporary: Promise<string> | undefined;
-	const scratch = () => {
+	const buildRooms = async () => {
 		temporary ??= mkdtemp(join(tmpdir(), "hudson-rooms-"));
-		return temporary;
+		return buildWebApp(await temporary, { rooms: true });
 	};
-	const load = (surface: Surface) => {
-		const cached = assets.get(surface);
-		if (cached) return cached;
+	const load = () => {
+		if (assets) return assets;
 		const execPath = existsSync(process.execPath)
 			? realpathSync(process.execPath)
 			: process.execPath;
-		const packed = join(dirname(execPath), "owner-rooms", surface);
-		const prebuilt = existsSync(join(packed, "room-assets.json"));
-		const build = prebuilt
+		const packed = join(dirname(execPath), "owner-rooms/web");
+		const build = existsSync(join(packed, "room-assets.json"))
 			? readFile(join(packed, "room-assets.json"), "utf8").then((s) => ({
 					...JSON.parse(s),
 					outDir: packed,
 					indexHtmlPath: join(packed, "index.html"),
 				}))
-			: scratch().then((root) => buildWebApp(join(root, surface), { roomSurface: surface }));
-		assets.set(surface, build);
-		void build.catch(() => assets.delete(surface));
+			: buildRooms();
+		assets = build;
+		void build.catch(() => {
+			assets = undefined;
+		});
 		return build;
 	};
 	const acquire = async (
@@ -85,7 +85,7 @@ export function roomSupervisor(home: string, config = process.env) {
 			() => undefined,
 		);
 		const room = Promise.resolve(prior)
-			.then(() => load(surface))
+			.then(() => load())
 			.then((assets) =>
 				serveOwnerRoom({
 					home,
@@ -112,7 +112,7 @@ export function roomSupervisor(home: string, config = process.env) {
 				home,
 				threadId: thread,
 				surface,
-				assets: await load(surface),
+				assets: await load(),
 				rebind,
 				...(ingress ? { ingress } : {}),
 			});

@@ -5,18 +5,21 @@ export const cliEntrypoints = (root: string) => [
 	join(root, "packages/agent/src/codemode-worker.ts"),
 ];
 
-export function compileCli(root: string, output: string) {
+export function compileCli(root: string, output: string, version?: string) {
 	const build = Bun.spawnSync(
 		[
 			process.execPath,
 			"build",
 			"--compile",
 			"--bytecode",
+			"--minify",
+			"--keep-names",
 			"--splitting",
 			"--format=esm",
 			"--root",
 			root,
 			...cliEntrypoints(root),
+			...(version === undefined ? [] : ["--define", `HUDSON_VERSION=${JSON.stringify(version)}`]),
 			"--outfile",
 			output,
 		],

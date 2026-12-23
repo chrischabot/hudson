@@ -32,7 +32,7 @@ import {
 	verifySignedAdvisories,
 } from "@hudson/protocol/release-signing";
 import { IdentityFactoryLive } from "@hudson/shared/identity";
-import { buildWebRoomSurfaces } from "@hudson/web/build";
+import { buildWebApp } from "@hudson/web/build";
 import * as Effect from "effect/Effect";
 import {
 	downloadVerifiedRelease,
@@ -988,27 +988,12 @@ async function waitForIsolatedDaemon(isoHome: string, expectedVersion: string) {
 
 async function stageOwnerRoomsFixture(destDir: string) {
 	const prebuilt = new URL("../../apps/cli/dist/owner-rooms", import.meta.url).pathname;
-	if (
-		existsSync(join(prebuilt, "web", "room-assets.json")) &&
-		existsSync(join(prebuilt, "desktop", "room-assets.json")) &&
-		existsSync(join(prebuilt, "mobile", "room-assets.json"))
-	) {
+	if (existsSync(join(prebuilt, "web", "room-assets.json"))) {
 		cpSync(prebuilt, destDir, { recursive: true, force: true });
 		return;
 	}
-	const results = await buildWebRoomSurfaces({
-		web: join(destDir, "web"),
-		desktop: join(destDir, "desktop"),
-		mobile: join(destDir, "mobile"),
-	});
-	await Promise.all(
-		(["web", "desktop", "mobile"] as const).map((surface) =>
-			Bun.write(
-				join(destDir, surface, "room-assets.json"),
-				JSON.stringify({ outputFiles: results[surface].outputFiles }),
-			),
-		),
-	);
+	const { outputFiles } = await buildWebApp(join(destDir, "web"), { rooms: true });
+	await Bun.write(join(destDir, "web", "room-assets.json"), JSON.stringify({ outputFiles }));
 }
 
 test(
@@ -1293,13 +1278,11 @@ test(
 				tmpdir(),
 			);
 			expect(installed.code, installed.stderr).toBe(0);
-			for (const surface of ["web", "desktop", "mobile"] as const) {
-				expect(
-					existsSync(
-						join(env.isoHome, "releases", "0.1.0", "owner-rooms", surface, "room-assets.json"),
-					),
-				).toBe(true);
-			}
+			expect(
+				existsSync(
+					join(env.isoHome, "releases", "0.1.0", "owner-rooms", "web", "room-assets.json"),
+				),
+			).toBe(true);
 			expect(realpathSync(join(env.isoHome, "bin", "hudson"))).toBe(
 				realpathSync(join(env.isoHome, "releases", "0.1.0", "hudson")),
 			);
@@ -1351,13 +1334,11 @@ test(
 			const applied = await env.runCli(managed, ["update", "apply"], tmpdir());
 			expect(applied.code, applied.stderr).toBe(0);
 			expect(applied.body).toMatchObject({ outcome: "applied", toVersion: "0.2.0" });
-			for (const surface of ["web", "desktop", "mobile"] as const) {
-				expect(
-					existsSync(
-						join(env.isoHome, "releases", "0.2.0", "owner-rooms", surface, "room-assets.json"),
-					),
-				).toBe(true);
-			}
+			expect(
+				existsSync(
+					join(env.isoHome, "releases", "0.2.0", "owner-rooms", "web", "room-assets.json"),
+				),
+			).toBe(true);
 
 			const updatedDaemon = await waitForIsolatedDaemon(env.isoHome, "0.2.0");
 			const ownerClient = openOwnerSocket(updatedDaemon);

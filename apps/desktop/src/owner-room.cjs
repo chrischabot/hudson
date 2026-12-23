@@ -22,6 +22,7 @@ const { createDesktopMainCoordinator, DESKTOP_HARDENED_WEB_PREFERENCES } = requi
 const { DESKTOP_IPC_INVOKE_CHANNELS } = require("@hudson/platform/desktop-ipc");
 const { LOCAL_WHITEBOARD_ORIGIN } = require("@hudson/platform/whiteboard");
 const BOARD_PAGE = `${LOCAL_WHITEBOARD_ORIGIN}/`;
+const REMOTE_SCRIPT = /^\/(?:remote|assets\/[\w.-]+)\.js$/u;
 const { makeDesktopHostBridge, resolveHudsonCommand } = require("./host-bridge.ts");
 const { createDesktopWindows } = require("./desktop-windows.ts");
 const { createNativeDesktopHandlers } = require("./native-desktop.ts");
@@ -752,10 +753,14 @@ async function ready(lifecycle) {
 			const reply = native.membership.serveAccountRequest(url.pathname, request.method);
 			return reply ? run(reply) : new Response(null, { status: 404 });
 		}
-		if (url.hostname === "app" && url.pathname === "/remote.js")
-			return new Response(readFileSync(join(app.getAppPath(), "remote.js")), {
-				headers: { "Content-Type": "text/javascript; charset=utf-8" },
-			});
+		if (url.hostname === "app" && REMOTE_SCRIPT.test(url.pathname)) {
+			const script = join(app.getAppPath(), url.pathname);
+			return existsSync(script)
+				? new Response(readFileSync(script), {
+						headers: { "Content-Type": "text/javascript; charset=utf-8" },
+					})
+				: new Response(null, { status: 404 });
+		}
 		if (file === "enrol")
 			return enrolment
 				? html(enrolPageHtml(enrolment), SHELL_PAGE_CSP)

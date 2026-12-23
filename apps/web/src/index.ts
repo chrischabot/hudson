@@ -27,7 +27,6 @@ export {
 export {
 	APP_ENTRY,
 	buildWebApp,
-	buildWebRoomSurfaces,
 	collectStaticClosure,
 	webBundleOptions,
 } from "./build.ts";

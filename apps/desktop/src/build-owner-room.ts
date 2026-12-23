@@ -273,9 +273,11 @@ export async function buildDesktopRoom(outdir: string, options: DesktopRoomBuild
 		const surface = await Bun.build({
 			entrypoints: [new URL(source, import.meta.url).pathname],
 			outdir,
-			naming: `${entry}.js`,
+			naming: { entry: `${entry}.js`, chunk: "assets/[name]-[hash].[ext]" },
 			format: "esm",
 			target: "browser",
+			minify: true,
+			splitting: entry === "remote",
 		});
 		if (!surface.success)
 			throw new AggregateError(surface.logs, `Desktop ${entry} page build failed`);

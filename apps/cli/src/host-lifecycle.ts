@@ -450,10 +450,8 @@ export async function recoverInterruptedTrial(
 	};
 }
 
-const OWNER_ROOM_SURFACES = ["web", "desktop", "mobile"] as const;
-
 function hasOwnerRoomAssetsSync(dir: string): boolean {
-	return OWNER_ROOM_SURFACES.some((surface) => existsSync(join(dir, surface, "room-assets.json")));
+	return existsSync(join(dir, "web", "room-assets.json"));
 }
 
 function stageOwnerRoomsSync(

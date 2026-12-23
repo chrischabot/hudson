@@ -37,7 +37,7 @@ export async function surfaceRoom(
 ) {
 	const root = await mkdtemp(join(tmpdir(), "hudson-surface-"));
 	stack.defer(() => rm(root, { recursive: true, force: true }));
-	const assets = await buildWebApp(join(root, "www"), { roomSurface: surface });
+	const assets = await buildWebApp(join(root, "www"), { rooms: true });
 	let room = await serveOwnerRoom({ home: host.home, threadId, assets, surface });
 	stack.defer(() => room.close());
 	let page: Page;

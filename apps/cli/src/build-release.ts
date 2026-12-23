@@ -49,6 +49,7 @@ const release = (target: string, sourcemap?: "external") =>
 		entrypoints: cliEntrypoints(root),
 		compile: { outfile: target },
 		bytecode: true,
+		minify: { whitespace: true, syntax: true, identifiers: true, keepNames: true },
 		splitting: true,
 		format: "esm",
 		env: "HUDSON_RELEASE_*",

@@ -139,7 +139,7 @@ test("a mobile owner room uses native Capacitor plugins to register APNs push an
 		home,
 		threadId,
 		surface: "mobile",
-		assets: await buildWebApp(out, { roomSurface: "mobile" }),
+		assets: await buildWebApp(out, { rooms: true }),
 	});
 	stack.defer(() => room.close());
 

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { auditSsrAndHistoryLeakage, createThreadViewData } from "@hudson/app";
@@ -17,7 +17,6 @@ import {
 	APP_ENTRY,
 	bootWebApp,
 	buildWebApp,
-	buildWebRoomSurfaces,
 	checkWebShellBudget,
 	classifyWebShareTarget,
 	collectStaticClosure,
@@ -1276,18 +1275,14 @@ describe("@hudson/web Ring 6A PWA shell invariants", () => {
 		}
 	});
 
-	test("7. buildWebRoomSurfaces emits consistent minified CSS and surface-specific room bundles", async () => {
+	test("7. one room build serves the browser, desktop and phone from the same chunks", async () => {
 		const tempRoot = mkdtempSync(join(tmpdir(), "hudson-web-surfaces-"));
 		try {
-			const built = await buildWebRoomSurfaces(
-				{
-					web: join(tempRoot, "web"),
-					desktop: join(tempRoot, "desktop"),
-					mobile: join(tempRoot, "mobile"),
-				},
-				{ repoRoot: REPO_ROOT },
-			);
-			const minifiedCss = readFileSync(built.web.globalsCssPath, "utf8");
+			const built = await buildWebApp(join(tempRoot, "rooms"), {
+				repoRoot: REPO_ROOT,
+				rooms: true,
+			});
+			const minifiedCss = readFileSync(built.globalsCssPath, "utf8");
 			expect(minifiedCss).not.toContain("/*");
 			expect(minifiedCss).toContain("calc(100% - 32px)");
 			expect(minifiedCss).toContain('url("/assets/fonts/pt-serif-latin-400-normal.woff2")');
@@ -1296,20 +1291,31 @@ describe("@hudson/web Ring 6A PWA shell invariants", () => {
 			expect(minifiedCss).not.toContain('[data-slot="dropdown-menu-popup"]');
 			expect(minifiedCss).not.toContain('[data-slot="table-container"]');
 
-			expect(built.web.outputFiles).not.toContain("desktop-room.js");
-			expect(built.web.outputFiles).not.toContain("mobile-room.js");
-			expect(built.desktop.outputFiles).toContain("desktop-room.js");
-			expect(built.desktop.outputFiles).not.toContain("mobile-room.js");
-			expect(built.mobile.outputFiles).toContain("mobile-room.js");
-			expect(built.mobile.outputFiles).not.toContain("desktop-room.js");
-
-			const stripSurfaceEntry = (files: readonly string[]) =>
-				files.filter((file) => file !== "desktop-room.js" && file !== "mobile-room.js");
-			expect(stripSurfaceEntry(built.desktop.outputFiles)).toEqual([...built.web.outputFiles]);
-			expect(stripSurfaceEntry(built.mobile.outputFiles)).toEqual([...built.web.outputFiles]);
-			expect(built.web.outputFiles).toContain("assets/owner-room-worker.js");
-			expect(built.web.outputFiles).toContain("assets/globals.css");
-			expect(built.web.outputFiles).toContain("sw.js");
+			expect(built.outputFiles).toEqual(
+				expect.arrayContaining([
+					"assets/globals.css",
+					"assets/owner-room-worker.js",
+					"desktop-room.js",
+					"mobile-room.js",
+					"sw.js",
+				]),
+			);
+			const started = (entry: string) => {
+				const loaded = new Set([entry]);
+				for (const file of loaded)
+					for (const [, chunk] of readFileSync(join(built.outDir, file), "utf8").matchAll(
+						/(?:from|import)"\/(assets\/[^"]+\.js)"/gu,
+					))
+						if (chunk) loaded.add(chunk);
+				return [...loaded].reduce((sum, file) => sum + statSync(join(built.outDir, file)).size, 0);
+			};
+			for (const entry of ["desktop-room.js", "mobile-room.js"]) {
+				expect(started(entry)).toBeGreaterThan(500_000);
+				expect(started(entry)).toBeLessThan(2_200_000);
+			}
+			expect(
+				built.outputFiles.reduce((sum, file) => sum + statSync(join(built.outDir, file)).size, 0),
+			).toBeLessThan(24_000_000);
 		} finally {
 			rmSync(tempRoot, { recursive: true, force: true });
 		}

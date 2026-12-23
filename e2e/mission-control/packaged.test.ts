@@ -5,7 +5,9 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { openOwnerSocket } from "@hudson/client/owner-socket";
 import type { InboxItem } from "@hudson/protocol/ssp/inbox";
+import * as Schema from "effect/Schema";
 import { chromium } from "playwright";
+import { compileCli } from "../../apps/cli/src/build-cli.ts";
 import { buildDesktopRoom } from "../../apps/desktop/src/build-owner-room.ts";
 import { packageDesktop } from "../../apps/desktop/src/package-desktop.ts";
 import { until } from "../executive/driver/host.ts";
@@ -14,7 +16,8 @@ import { LIST, measure } from "./layout-geometry.ts";
 import { furnish, PROFILE, PROJECTS } from "./morning.ts";
 
 const VERSION = "0.9.7";
-const CLI = new URL("../../apps/cli/src/main.ts", import.meta.url).pathname;
+const Targets = Schema.Array(Schema.Struct({ type: Schema.String, url: Schema.String }));
+const REPO = new URL("../..", import.meta.url).pathname;
 const ROOMS = new URL("../../apps/cli/src/build-rooms.ts", import.meta.url).pathname;
 const REGISTER =
 	"/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
@@ -40,18 +43,7 @@ test("the packaged desktop app opens on the Inbox, keeps an unsent reply through
 		Bun.spawnSync(["/usr/bin/pkill", "-KILL", "-f", `${root}/`]);
 	});
 	const hostCli = join(root, "hudson");
-	expect(
-		Bun.spawnSync([
-			process.execPath,
-			"build",
-			"--compile",
-			CLI,
-			"--define",
-			`HUDSON_VERSION="${VERSION}"`,
-			"--outfile",
-			hostCli,
-		]).exitCode,
-	).toBe(0);
+	compileCli(REPO, hostCli, VERSION);
 	expect(Bun.spawnSync([process.execPath, ROOMS, join(root, "owner-rooms")]).exitCode).toBe(0);
 	const packaged = packageDesktop({
 		electron: await electronApp(root),
@@ -141,7 +133,17 @@ test("the packaged desktop app opens on the Inbox, keeps an unsent reply through
 					: undefined,
 			60_000,
 		);
-		const browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
+		const debug = `http://127.0.0.1:${port}`;
+		await until(async () => {
+			const targets = await fetch(`${debug}/json/list`)
+				.then((response) => response.json())
+				.then(Schema.decodeUnknownSync(Targets))
+				.catch(() => []);
+			return targets.some(({ type, url }) => type === "page" && url.startsWith("http://127.0.0.1"))
+				? true
+				: undefined;
+		}, 60_000);
+		const browser = await chromium.connectOverCDP(debug);
 		const page = await until(
 			async () =>
 				browser

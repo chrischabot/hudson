@@ -210,6 +210,16 @@ function flipElectronFuses(binaryPath: string): void {
 	writeFileSync(binaryPath, binary);
 }
 
+// external(electron): SwiftShader draws WebGL where there is no graphics chip. A Mac draws through Metal, and Electron turns WebGL off there without a chip, so nothing opens it.
+const dropSoftwareVulkan = (root: string) => {
+	const libraries = join(
+		root,
+		"Contents/Frameworks/Electron Framework.framework/Versions/A/Libraries",
+	);
+	for (const name of ["libvk_swiftshader.dylib", "vk_swiftshader_icd.json"])
+		rmSync(join(libraries, name), { force: true });
+};
+
 // invariant(mission-control-07): the host finds the screens it serves in owner-rooms beside its own binary, so an app packaged without them installs, signs and never opens a room.
 function bundleHostCli(
 	resources: string,
@@ -447,7 +457,7 @@ export function packageDesktop(options: PackageDesktopOptions): PackagedDesktop 
 		throw new Error(`Compiled host CLI binary not found: ${options.hostCli}`);
 	}
 	const ownerRooms = options.ownerRooms ?? join(dirname(options.hostCli), "owner-rooms");
-	if (!existsSync(join(ownerRooms, "desktop", "room-assets.json"))) {
+	if (!existsSync(join(ownerRooms, "web", "room-assets.json"))) {
 		throw new Error(
 			`Owner rooms not found: ${ownerRooms}. Build them with bun run build:rooms, or name them with --owner-rooms.`,
 		);
@@ -458,6 +468,7 @@ export function packageDesktop(options: PackageDesktopOptions): PackagedDesktop 
 	run(mac ? ["ditto", options.electron, root] : ["cp", "-R", options.electron, root]);
 	const resources = mac ? join(root, "Contents", "Resources") : join(root, "resources");
 	rmSync(join(resources, "default_app.asar"), { force: true });
+	if (mac) dropSoftwareVulkan(root);
 	const { headerHash } = writeAsar(options.distribution, join(resources, "app.asar"));
 	const fuseBinary = mac
 		? join(root, "Contents", "Frameworks", "Electron Framework.framework", "Electron Framework")

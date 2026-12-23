@@ -10,7 +10,7 @@ import {
 } from "./web-deployment.ts";
 
 interface BuildWebAppOptions {
-	readonly roomSurface?: "web" | "desktop" | "mobile";
+	readonly rooms?: boolean;
 	readonly repoRoot?: string;
 	readonly entryPath?: string;
 	readonly workerUrl?: string;
@@ -27,9 +27,18 @@ export interface BuildWebAppResult {
 	readonly outputFiles: readonly string[];
 }
 
-export function webBundleOptions(appWebDir: string): Bun.BuildConfig {
+const ROOM_ENTRIES = [
+	["apps/desktop/src/room-entry.ts", "./_.._/desktop/src/room-entry.js", "/desktop-room.js"],
+	["apps/mobile/src/main.ts", "./_.._/mobile/src/main.js", "/mobile-room.js"],
+] as const;
+
+export function webBundleOptions(appWebDir: string, rooms = false): Bun.BuildConfig {
 	return {
-		entrypoints: [resolve(appWebDir, "src/main.ts"), resolve(appWebDir, "worker/main.ts")],
+		entrypoints: [
+			resolve(appWebDir, "src/main.ts"),
+			resolve(appWebDir, "worker/main.ts"),
+			...(rooms ? ROOM_ENTRIES.map(([source]) => resolve(appWebDir, "../..", source)) : []),
+		],
 		root: appWebDir,
 		target: "browser",
 		format: "esm",
@@ -126,6 +135,11 @@ export async function prepareWebShell(
 	const lazyPaths: string[] = [];
 	for (const artifact of build.outputs) {
 		if (artifact.path === WORKER_ENTRY) continue;
+		const room = ROOM_ENTRIES.find(([, output]) => output === artifact.path);
+		if (room) {
+			files.set(room[2], artifact);
+			continue;
+		}
 		const path = artifact.path === APP_ENTRY ? entryPath : artifact.path.replace(/^\.\//, "/");
 		files.set(path, artifact);
 		if (closure.has(artifact.path) || path.endsWith(".css")) shell.set(path, artifact);
@@ -157,21 +171,9 @@ export async function prepareWebShell(
 	return { files, icons, workerScript, css };
 }
 
-type RoomSurface = "web" | "desktop" | "mobile";
-
-interface SharedWebShellBuild {
-	readonly repoRoot: string;
-	readonly appWebDir: string;
-	readonly entryPath: string;
-	readonly workerUrl: string;
-	readonly files: Map<string, Blob>;
-	readonly icons: readonly string[];
-	readonly css: string;
-}
-
-async function bundleRoomEntry(repoRoot: string, entry: string): Promise<Bun.BuildArtifact> {
+async function bundleRoomWorker(appWebDir: string): Promise<Bun.BuildArtifact> {
 	const result = await Bun.build({
-		entrypoints: [resolve(repoRoot, entry)],
+		entrypoints: [resolve(appWebDir, "worker/room.ts")],
 		target: "browser",
 		format: "esm",
 		minify: true,
@@ -181,22 +183,6 @@ async function bundleRoomEntry(repoRoot: string, entry: string): Promise<Bun.Bui
 		throw new Error(`Owner room build failed: ${result.logs.join("\n")}`);
 	}
 	return result.outputs[0];
-}
-
-async function buildSharedWebShell(
-	options: Omit<BuildWebAppOptions, "roomSurface"> = {},
-): Promise<SharedWebShellBuild> {
-	const repoRoot = options.repoRoot ?? resolve(import.meta.dir, "../../..");
-	const appWebDir = resolve(repoRoot, "apps/web");
-	const entryPath = options.entryPath ?? DEFAULT_WEB_ENTRY_PATH;
-	const workerUrl = options.workerUrl ?? DEFAULT_WEB_SERVICE_WORKER_URL;
-	const [build, roomWorker] = await Promise.all([
-		Bun.build({ ...webBundleOptions(appWebDir), metafile: true }),
-		bundleRoomEntry(repoRoot, "apps/web/worker/room.ts"),
-	]);
-	const { files, icons, css } = await prepareWebShell(build, appWebDir, entryPath, workerUrl);
-	files.set("/assets/owner-room-worker.js", roomWorker);
-	return { repoRoot, appWebDir, entryPath, workerUrl, files, icons, css };
 }
 
 async function writeWebOutputFiles(
@@ -223,13 +209,21 @@ async function writeWebOutputFiles(
 	}
 }
 
-function toBuildWebAppResult(
-	resolvedOutDir: string,
-	entryPath: string,
-	workerUrl: string,
-	icons: readonly string[],
-	files: ReadonlyMap<string, Blob>,
-): BuildWebAppResult {
+export async function buildWebApp(
+	outDir: string,
+	options: BuildWebAppOptions = {},
+): Promise<BuildWebAppResult> {
+	const appWebDir = resolve(options.repoRoot ?? resolve(import.meta.dir, "../../.."), "apps/web");
+	const resolvedOutDir = resolve(outDir);
+	const entryPath = options.entryPath ?? DEFAULT_WEB_ENTRY_PATH;
+	const workerUrl = options.workerUrl ?? DEFAULT_WEB_SERVICE_WORKER_URL;
+	const [build, roomWorker] = await Promise.all([
+		Bun.build({ ...webBundleOptions(appWebDir, options.rooms), metafile: true }),
+		bundleRoomWorker(appWebDir),
+	]);
+	const { files, icons } = await prepareWebShell(build, appWebDir, entryPath, workerUrl);
+	files.set("/assets/owner-room-worker.js", roomWorker);
+	await writeWebOutputFiles(resolvedOutDir, files);
 	return {
 		outDir: resolvedOutDir,
 		indexHtmlPath: join(resolvedOutDir, "index.html"),
@@ -239,89 +233,5 @@ function toBuildWebAppResult(
 		globalsCssPath: join(resolvedOutDir, "assets/globals.css"),
 		iconPaths: icons.map((path) => join(resolvedOutDir, path)),
 		outputFiles: Array.from(files.keys(), (path) => path.replace(/^\/+/, "")).sort(),
-	};
-}
-
-export async function buildWebApp(
-	outDir: string,
-	options: BuildWebAppOptions = {},
-): Promise<BuildWebAppResult> {
-	const repoRoot = options.repoRoot ?? resolve(import.meta.dir, "../../..");
-	const resolvedOutDir = resolve(outDir);
-	const surface = options.roomSurface;
-	const surfaceEntry =
-		surface === "mobile"
-			? "apps/mobile/src/main.ts"
-			: surface === "desktop"
-				? "apps/desktop/src/room-entry.ts"
-				: undefined;
-	const [shared, surfaceBundle] = await Promise.all([
-		buildSharedWebShell({ ...options, repoRoot }),
-		surfaceEntry ? bundleRoomEntry(repoRoot, surfaceEntry) : Promise.resolve(undefined),
-	]);
-	const files = new Map(shared.files);
-	if (surface && surfaceBundle) {
-		files.set(`/${surface}-room.js`, surfaceBundle);
-	}
-	await writeWebOutputFiles(resolvedOutDir, files);
-	return toBuildWebAppResult(
-		resolvedOutDir,
-		shared.entryPath,
-		shared.workerUrl,
-		shared.icons,
-		files,
-	);
-}
-
-export async function buildWebRoomSurfaces(
-	surfaces: Readonly<Record<RoomSurface, string>>,
-	options: Omit<BuildWebAppOptions, "roomSurface"> = {},
-): Promise<Record<RoomSurface, BuildWebAppResult>> {
-	const repoRoot = options.repoRoot ?? resolve(import.meta.dir, "../../..");
-	const [shared, desktopBundle, mobileBundle] = await Promise.all([
-		buildSharedWebShell({ ...options, repoRoot }),
-		bundleRoomEntry(repoRoot, "apps/desktop/src/room-entry.ts"),
-		bundleRoomEntry(repoRoot, "apps/mobile/src/main.ts"),
-	]);
-	const surfaceFiles: Record<RoomSurface, Map<string, Blob>> = {
-		web: new Map(shared.files),
-		desktop: new Map(shared.files),
-		mobile: new Map(shared.files),
-	};
-	surfaceFiles.desktop.set("/desktop-room.js", desktopBundle);
-	surfaceFiles.mobile.set("/mobile-room.js", mobileBundle);
-
-	const resolvedDirs: Record<RoomSurface, string> = {
-		web: resolve(surfaces.web),
-		desktop: resolve(surfaces.desktop),
-		mobile: resolve(surfaces.mobile),
-	};
-	await Promise.all(
-		(["web", "desktop", "mobile"] as const).map((surface) =>
-			writeWebOutputFiles(resolvedDirs[surface], surfaceFiles[surface]),
-		),
-	);
-	return {
-		web: toBuildWebAppResult(
-			resolvedDirs.web,
-			shared.entryPath,
-			shared.workerUrl,
-			shared.icons,
-			surfaceFiles.web,
-		),
-		desktop: toBuildWebAppResult(
-			resolvedDirs.desktop,
-			shared.entryPath,
-			shared.workerUrl,
-			shared.icons,
-			surfaceFiles.desktop,
-		),
-		mobile: toBuildWebAppResult(
-			resolvedDirs.mobile,
-			shared.entryPath,
-			shared.workerUrl,
-			shared.icons,
-			surfaceFiles.mobile,
-		),
 	};
 }
