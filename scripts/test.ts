@@ -12,6 +12,7 @@ const MEASURES_SPEED = new Set([
 	"e2e/mission-control/answer-pace.test.ts",
 	"e2e/mission-control/live-pace.test.ts",
 	"e2e/mission-control/pace.test.ts",
+	"e2e/mission-control/view-pace.test.ts",
 	"packages/elements/test/elements-invariants.test.ts",
 	"packages/events/test/events-invariants.test.ts",
 	"packages/policy/test/preflight-latency.test.ts",

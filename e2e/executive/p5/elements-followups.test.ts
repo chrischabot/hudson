@@ -299,7 +299,7 @@ test("G-26: Room transcripts show real tool rows and PM receives actual attachme
 						args: {
 							title: "Crate checklist",
 							summary: "Verified packing note",
-							spec: JSON.stringify({
+							spec: {
 								root: "root",
 								elements: {
 									root: {
@@ -307,7 +307,7 @@ test("G-26: Room transcripts show real tool rows and PM receives actual attachme
 										props: { text: "Crate A confirmed." },
 									},
 								},
-							}),
+							},
 						},
 					},
 				];
@@ -448,7 +448,7 @@ test("G-26: By-reference spec/HTML loaders, remote html-frame script, and ui-spe
 						args: {
 							title: "Workspace files",
 							summary: "Open plan file",
-							spec: JSON.stringify({
+							spec: {
 								root: "btn",
 								elements: {
 									btn: {
@@ -462,7 +462,7 @@ test("G-26: By-reference spec/HTML loaders, remote html-frame script, and ui-spe
 										},
 									},
 								},
-							}),
+							},
 						},
 					},
 				];

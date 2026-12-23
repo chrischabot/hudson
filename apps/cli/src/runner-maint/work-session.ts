@@ -20,7 +20,7 @@ import * as Queue from "effect/Queue";
 import * as RcMap from "effect/RcMap";
 import * as Schema from "effect/Schema";
 import type { externalWorkEngine } from "../external-work.ts";
-import { announceLiveView, forwardLiveView } from "../runner-live.ts";
+import { announceLiveView, forwardLiveView, liveRedaction } from "../runner-live.ts";
 import { makeMcpPromptRequests } from "../runner-mcp-prompts.ts";
 import type { RunnerPortContext } from "../runner-ports/context.ts";
 import type { RunnerPolicy } from "../runner-ports/policy.ts";
@@ -131,7 +131,7 @@ export function connectWorkDaemonSession(input: {
 	readonly invalidateAssignedMount: Effect.Effect<void>;
 }) {
 	return Effect.gen(function* () {
-		const redactLive = (text: string) => input.redactor.threadTextStream().push(text);
+		const redactLive = liveRedaction(input.redactor);
 		const liveState: Effect.Effect<HudsonLiveViewState, unknown> = input.engine.getLiveState();
 		const requests = yield* makeRunnerRequests({
 			threadId: input.threadId,

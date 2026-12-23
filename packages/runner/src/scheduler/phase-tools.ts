@@ -320,6 +320,7 @@ export function stepToolsPhase(
 			activeToolCount: 0,
 			partialText: "",
 			partialThinking: "",
+			partialViews: [],
 		});
 		return undefined;
 	});

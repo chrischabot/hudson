@@ -26,10 +26,10 @@ Find tools by keyword, "+required" or "select:a,b". Continue with next_offset.
 }
 
 ## ui_render [function]
-Render native inline UI.
-Spec: {root, elements: Record<key, {type, props?, children?, slots?, visible?, on?, repeat?}>, state?}.
-Containers (Stack, Grid, Card) list child keys in children[]. Controls bind via bindPath ('/k') or {$bindState:'/k'}.
-Events: on:{press:{action,params}} (no watch).
+Native inline UI.
+Spec: {root, state?, elements (parents first): Record<key, {type, props?, children?, slots?, visible?, on?, repeat?}>}.
+Stack, Grid and Card list child keys in children[]. Controls bind via bindPath ('/k') or {$bindState:'/k'}.
+Events: on:{press:{action,params}}.
 {
   "type": "object",
   "properties": {
@@ -40,8 +40,15 @@ Events: on:{press:{action,params}} (no watch).
       "type": "string"
     },
     "spec": {
-      "type": "string",
-      "description": "JSON UI spec ({root, elements, state?}); see ui_render description."
+      "type": "object",
+      "properties": {
+        "root": {
+          "type": "string"
+        },
+        "state": {},
+        "elements": {}
+      },
+      "additionalProperties": false
     }
   },
   "required": [

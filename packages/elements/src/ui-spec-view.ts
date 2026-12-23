@@ -4,16 +4,13 @@ import * as UiSchema from "@effect/ui/UiSchema";
 import type * as View from "@effect/ui/View";
 import {
 	DEFAULT_UI_TABLE_PAGE_SIZE,
-	type HudsonUiActionName,
 	type HudsonUiElement,
-	type HudsonUiSpec,
-	hudsonUiActionSchemas,
 	isSafeStatePath,
-	MAX_UI_ACTION_CHAIN_LENGTH,
 	MAX_UI_RENDERED_NODES,
 	MAX_UI_REPEAT_ITEMS,
 	MAX_UI_SPEC_DEPTH,
 } from "@hudson/shared/ui-catalog";
+import type { HudsonUiSpec } from "@hudson/shared/ui-spec-validation";
 import {
 	Accordion,
 	Badge,
@@ -47,45 +44,29 @@ import {
 	UiTimeSpanBar,
 } from "@hudson/ui";
 import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import {
+	bindingsFor,
+	bindTarget,
+	leavesTheView,
+	safeAction,
+	type UiSpecActionRequest,
+} from "./ui-spec-actions.ts";
 import { decodeHudsonUiSpec, loadBody } from "./ui-spec-load.ts";
 import {
+	addUiSpecWrite,
+	applyUiSpecWrites,
 	conditionHolds,
 	isRecord,
 	type Json,
 	type RenderContext,
 	readPointer,
 	resolve,
-	resolveParams,
-	setUiSpecState,
+	type UiSpecWrite,
 } from "./ui-spec-state.ts";
 import { ArtifactViewer } from "./viewers.ts";
 
 type Content<Msg> = View.Content<Msg, never>;
-
-interface UiSpecActionRequest {
-	readonly action: HudsonUiActionName;
-	readonly params: Json;
-}
-
-function safeAction(request: UiSpecActionRequest): UiSpecActionRequest | undefined {
-	const schema = hudsonUiActionSchemas[request.action];
-	if (schema === undefined) return undefined;
-	const decoded = Schema.decodeUnknownOption(schema as Schema.Codec<unknown>)(request.params);
-	if (Option.isNone(decoded)) return undefined;
-	if (request.action === "openUrl") {
-		try {
-			const protocol = new URL(String(request.params.url)).protocol;
-			if (protocol !== "https:" && protocol !== "http:") return undefined;
-		} catch {
-			return undefined;
-		}
-	}
-	if (request.action === "setState" && !isSafeStatePath(String(request.params.statePath)))
-		return undefined;
-	return request;
-}
 
 const str = (value: unknown, fallback = ""): string =>
 	typeof value === "string"
@@ -128,7 +109,6 @@ function toCsv(columns: readonly { key: string; label: string }[], rows: readonl
 }
 
 const UiSpecMessage = UiSchema.TaggedEnum({
-	SetState: { path: Schema.String, value: Schema.Unknown },
 	SetUi: { key: Schema.String, value: Schema.Unknown },
 	Run: { actions: Schema.Array(Schema.Unknown) },
 });
@@ -141,33 +121,10 @@ export const UiSpecEvents = UiSchema.TaggedEnum({
 interface Renderer {
 	readonly h: Html.H<UiSpecMessage>;
 	readonly spec: HudsonUiSpec;
+	readonly partial: boolean;
 	readonly ui: Json;
 	budget: number;
 	truncated: boolean;
-}
-
-function bindingsFor(
-	el: HudsonUiElement,
-	event: string,
-	ctx: RenderContext,
-): readonly UiSpecActionRequest[] {
-	const raw = el.on?.[event];
-	const list = raw === undefined ? [] : Array.isArray(raw) ? raw : [raw];
-	return list.slice(0, MAX_UI_ACTION_CHAIN_LENGTH).map((binding) => ({
-		action: binding.action,
-		params: resolveParams(binding.params, ctx),
-	}));
-}
-
-function bindTarget(props: Json, ctx: RenderContext, valueKey: string): string | undefined {
-	if (typeof props.bindPath === "string" && isSafeStatePath(props.bindPath)) return props.bindPath;
-	const bound = props[valueKey];
-	if (isRecord(bound)) {
-		if (typeof bound.$bindState === "string") return bound.$bindState;
-		if (typeof bound.$bindItem === "string" && ctx.itemPath !== undefined)
-			return `${ctx.itemPath}/${bound.$bindItem.replace(/^\//u, "")}`;
-	}
-	return undefined;
 }
 
 function controlUpdate(
@@ -225,7 +182,15 @@ function renderElement(
 	depth: number,
 ): Content<UiSpecMessage> | null {
 	const el = r.spec.elements[key];
-	if (el === undefined || depth > MAX_UI_SPEC_DEPTH) return null;
+	if (depth > MAX_UI_SPEC_DEPTH) return null;
+	if (el === undefined)
+		return r.partial && !ctx.index
+			? r.h.div.attrs({
+					"data-slot": "ui-spec-pending-element",
+					"data-element-id": key,
+					"aria-hidden": "true",
+				})
+			: null;
 	if (r.budget <= 0) {
 		r.truncated = true;
 		return null;
@@ -534,7 +499,9 @@ function renderComponent(
 					series: optStr(d.series),
 				})),
 			});
-		case "Button":
+		case "Button": {
+			const press = bindingsFor(el, "press", ctx);
+			const waits = r.partial && press.some(leavesTheView);
 			return Button(h, {
 				variant: pick(
 					p.variant,
@@ -542,10 +509,11 @@ function renderComponent(
 					"default",
 				),
 				size: pick(p.size, ["sm", "default"] as const),
-				disabled: p.disabled === true,
-				onPress: UiSpecMessage.Run({ actions: [...bindingsFor(el, "press", ctx)] }),
+				disabled: p.disabled === true || waits,
+				onPress: UiSpecMessage.Run({ actions: [...press] }),
 				children: str(p.label, "Action"),
-			});
+			}).attrs(waits ? { title: "Available when the view is finished" } : {});
+		}
 		case "Input":
 			return field(
 				str(p.label),
@@ -692,41 +660,46 @@ function renderComponent(
 
 export const HudsonUiSpecView = Html.component({
 	name: "HudsonUiSpecView",
-	props: Schema.Struct({ callId: Schema.String, spec: Schema.Unknown }),
+	props: Schema.Struct({
+		callId: Schema.String,
+		spec: Schema.Unknown,
+		partial: Schema.optionalKey(Schema.Boolean),
+	}),
 	model: Schema.Struct({
-		state: Schema.Record(Schema.String, Schema.Unknown),
+		writes: Schema.Array(Schema.Struct({ path: Schema.String, value: Schema.Unknown })),
 		ui: Schema.Record(Schema.String, Schema.Unknown),
 	}),
 	message: UiSpecMessage,
 	events: UiSpecEvents,
 }).make({
-	init: ({ props }) => ({
-		state: { ...((props.spec as HudsonUiSpec).state ?? {}) },
-		ui: {},
-	}),
+	init: () => ({ writes: [], ui: {} }),
 	update: {
-		SetState: ($, { path, value }) =>
-			$.evolve({ state: setUiSpecState($.model.state, path, value) }),
 		SetUi: ($, { key, value }) => $.evolve({ ui: { ...$.model.ui, [key]: value } }),
 		Run: ($, { actions }) => {
-			let state = $.model.state;
+			let writes: readonly UiSpecWrite[] = $.model.writes;
 			const emitted: (typeof UiSpecEvents.Type)[] = [];
 			for (const raw of actions) {
 				const request = safeAction(raw as UiSpecActionRequest);
 				if (request === undefined) continue;
 				if (request.action === "setState")
-					state = setUiSpecState(state, String(request.params.statePath), request.params.value);
-				else emitted.push(UiSpecEvents.Action({ action: request.action, params: request.params }));
+					writes = addUiSpecWrite(writes, {
+						path: String(request.params.statePath),
+						value: request.params.value,
+					});
+				else if (!$.props.partial || !leavesTheView(request))
+					emitted.push(UiSpecEvents.Action({ action: request.action, params: request.params }));
 			}
-			const step = state === $.model.state ? $ : $.evolve({ state });
+			const step = writes === $.model.writes ? $ : $.evolve({ writes });
 			return emitted.length ? step.emit(...emitted) : step;
 		},
 	},
 	view: (h, model) => {
 		const spec = h.props.spec as HudsonUiSpec;
+		const partial = h.props.partial === true;
 		const renderer: Renderer = {
 			h,
 			spec,
+			partial,
 			ui: model.ui,
 			budget: MAX_UI_RENDERED_NODES,
 			truncated: false,
@@ -734,7 +707,12 @@ export const HudsonUiSpecView = Html.component({
 		const root = renderElement(
 			renderer,
 			spec.root,
-			{ state: model.state, item: undefined, index: undefined, itemPath: undefined },
+			{
+				state: applyUiSpecWrites(spec.state ?? {}, model.writes),
+				item: undefined,
+				index: undefined,
+				itemPath: undefined,
+			},
 			0,
 		);
 		return h.div
@@ -742,9 +720,15 @@ export const HudsonUiSpecView = Html.component({
 				"data-slot": "ui-spec-root",
 				"data-ui-root": spec.root,
 				"data-call-id": h.props.callId,
+				...(partial ? { "aria-busy": "true" } : {}),
 			})
 			.children(
 				root,
+				partial
+					? h.p
+							.attrs({ "data-slot": "ui-spec-writing", role: "status" })
+							.children("This view is still being written.")
+					: null,
 				renderer.truncated
 					? h.p
 							.attrs({ "data-slot": "ui-spec-truncated", role: "status" })

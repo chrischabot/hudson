@@ -27,6 +27,7 @@
 		"shiki": "catalog:"
 	},
 	"devDependencies": {
+		"fast-check": "catalog:",
 		"happy-dom": "catalog:"
 	}
 }

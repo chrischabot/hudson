@@ -16,13 +16,9 @@ test("The PM renders every catalog component in the room, hears back from its ac
 		[
 			"plan",
 			"ui_render",
-			{ title: "Moving plan", summary: "Every quote so far", spec: JSON.stringify(uiSpecCorpus) },
+			{ title: "Moving plan", summary: "Every quote so far", spec: uiSpecCorpus },
 		],
-		[
-			"broken",
-			"ui_render",
-			{ title: "Broken view", summary: "Unsupported", spec: JSON.stringify(invalidUiSpec) },
-		],
+		["broken", "ui_render", { title: "Broken view", summary: "Unsupported", spec: invalidUiSpec }],
 	];
 	const { home, model } = await executive(clean, {
 		scope: projectId,

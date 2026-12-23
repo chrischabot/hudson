@@ -44,7 +44,7 @@ function writePointer(target: unknown, segments: readonly string[], value: unkno
 	return { ...base, [head]: writePointer(base[head], rest, value) };
 }
 
-export function setUiSpecState(state: Json, path: string, value: unknown): Json {
+function setUiSpecState(state: Json, path: string, value: unknown): Json {
 	if (!isSafeStatePath(path)) return state;
 	const segments = path
 		.slice(1)
@@ -53,6 +53,27 @@ export function setUiSpecState(state: Json, path: string, value: unknown): Json 
 	const next = writePointer(state, segments, value);
 	return isRecord(next) ? next : state;
 }
+
+export interface UiSpecWrite {
+	readonly path: string;
+	readonly value: unknown;
+}
+
+const related = (a: string, b: string) => a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
+
+// invariant(07-streaming-ui-spec §7): the owner's changes are kept apart from the view's own state, so state that arrives later shows and never undoes a change; a repeated change replaces the earlier one only when nothing in between touched the same place.
+export function addUiSpecWrite(
+	writes: readonly UiSpecWrite[],
+	write: UiSpecWrite,
+): readonly UiSpecWrite[] {
+	const last = writes.findLastIndex(({ path }) => related(path, write.path));
+	return last >= 0 && writes[last]?.path === write.path && !write.path.endsWith("/-")
+		? writes.with(last, write)
+		: [...writes, write];
+}
+
+export const applyUiSpecWrites = (state: Json, writes: readonly UiSpecWrite[]): Json =>
+	writes.reduce((now, { path, value }) => setUiSpecState(now, path, value), state);
 
 function interpolate(template: string, ctx: RenderContext): string {
 	return template.replace(/\$\{([^}]+)\}/gu, (_m, raw: string) => {

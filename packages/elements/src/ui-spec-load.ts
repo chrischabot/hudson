@@ -1,4 +1,4 @@
-import { type HudsonUiSpec, HudsonUiSpecSchema } from "@hudson/shared/ui-catalog";
+import { type HudsonUiSpec, HudsonUiSpecSchema } from "@hudson/shared/ui-spec-validation";
 import * as Schema from "effect/Schema";
 
 export function decodeHudsonUiSpec(raw: unknown): HudsonUiSpec | string {

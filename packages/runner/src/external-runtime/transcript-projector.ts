@@ -2,7 +2,7 @@ import { Buffer } from "node:buffer";
 import { hexEncode, sha256 } from "@hudson/protocol/crypto";
 import type { ExternalHarnessKind } from "@hudson/protocol/harness-models";
 import { utf8ByteLength } from "@hudson/shared/output";
-import { validateHudsonUiSpec } from "@hudson/shared/ui-catalog";
+import { validateHudsonUiSpec } from "@hudson/shared/ui-spec-validation";
 import * as Effect from "effect/Effect";
 import { truncateUtf8 } from "../handoff.ts";
 import { detectRasterMimeType } from "../mcp-bridge.ts";

@@ -10,7 +10,7 @@ import {
 } from "@hudson/project/spaces";
 import { canonicalJson } from "@hudson/protocol/canonical";
 import { hexEncode, sha256 } from "@hudson/protocol/crypto";
-import { validateHudsonUiSpec } from "@hudson/shared/ui-catalog";
+import { validateHudsonUiSpec } from "@hudson/shared/ui-spec-validation";
 import { ensurePrivateDirectorySync } from "@hudson/store/fs";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";

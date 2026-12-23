@@ -38,7 +38,7 @@ export function validatePresentationArguments(
 	if (toolName === "ui_render") {
 		const title = typeof args.title === "string" ? args.title.trim() : "";
 		const summary = typeof args.summary === "string" ? args.summary.trim() : "";
-		const spec = typeof args.spec === "string" ? args.spec : "";
+		const { spec } = args;
 		if (!title || title.length > 160 || !summary || summary.length > 4_000) {
 			return Effect.fail(
 				new ToolExecutionError({
@@ -48,32 +48,21 @@ export function validatePresentationArguments(
 				}),
 			);
 		}
-		if (utf8ByteLength(spec) > UI_RENDER_MAX_BYTES) {
+		if (!isPlainRecord(spec)) {
+			return Effect.fail(
+				new ToolExecutionError({
+					code: "invalid_arguments",
+					toolName,
+					message: `ui_render spec must be a JSON object.\n\n${hudsonUiModelGuide()}`,
+				}),
+			);
+		}
+		if (utf8ByteLength(JSON.stringify(spec)) > UI_RENDER_MAX_BYTES) {
 			return Effect.fail(
 				new ToolExecutionError({
 					code: "invalid_arguments",
 					toolName,
 					message: "ui_render spec exceeds 512 KiB limit.",
-				}),
-			);
-		}
-		try {
-			const parsed: unknown = JSON.parse(spec);
-			if (!isPlainRecord(parsed)) {
-				return Effect.fail(
-					new ToolExecutionError({
-						code: "invalid_arguments",
-						toolName,
-						message: `ui_render spec must be a JSON object.\n\n${hudsonUiModelGuide()}`,
-					}),
-				);
-			}
-		} catch {
-			return Effect.fail(
-				new ToolExecutionError({
-					code: "invalid_arguments",
-					toolName,
-					message: `ui_render spec must be valid JSON.\n\n${hudsonUiModelGuide()}`,
 				}),
 			);
 		}

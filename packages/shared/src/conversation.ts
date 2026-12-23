@@ -1,7 +1,7 @@
 import { ThreadHarnessSummarySchema } from "@hudson/protocol/harness-models";
 import { openEnum, stored } from "@hudson/protocol/schema";
 import * as Schema from "effect/Schema";
-import { HudsonUiSpecSchema } from "./ui-catalog.ts";
+import { HudsonUiSpecSchema } from "./ui-spec-validation.ts";
 
 const NonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 const PositiveInt = Schema.Int.check(Schema.isGreaterThan(0));

@@ -1132,11 +1132,6 @@ export function bindOwnerRoom(
 		);
 		syncScreen();
 
-		const liveTail = createRoomLiveTail({
-			show: (view) => controller.setStreamingTail(thread, view),
-			clear: () => controller.clearStreamingTail(thread),
-		});
-		cleanups.push(liveTail.clear);
 		const presentations = followPresentations({
 			update,
 			signal,
@@ -1149,6 +1144,11 @@ export function bindOwnerRoom(
 						{ signal },
 					),
 				),
+		});
+		const liveTail = createRoomLiveTail({
+			show: (view) => controller.setStreamingTail(thread, view),
+			clear: () => controller.clearStreamingTail(thread),
+			views: room.info.executive ? presentations : undefined,
 		});
 		const onEvent = async (event: Stream.Success<typeof room.events>) => {
 			switch (event.kind) {
@@ -1225,7 +1225,7 @@ export function bindOwnerRoom(
 		listen("visibilitychange", () => {
 			void run(leases.setVisibility(doc.visibilityState === "visible"));
 		});
-		cleanups.push(() => void Effect.runFork(leases.release(thread, holder)));
+		cleanups.push(liveTail.clear, () => void Effect.runFork(leases.release(thread, holder)));
 		listen("online", () => void restoreReceipt().catch(() => undefined), win);
 
 		let released = false;

@@ -1350,6 +1350,7 @@ describe("2. Engine Delivery, Parked-Tool CAS, Interrupt & LiveViewPublisher", (
 						retrying: false,
 						partialText: "",
 						partialThinking: "",
+						partialViews: [],
 						queuedCount: 0,
 						openInteractionCount: 0,
 					};

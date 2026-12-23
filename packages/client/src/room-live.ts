@@ -1,3 +1,4 @@
+import { EMPTY_UI_SPEC_PREFIX, type PartialUiView } from "@hudson/shared/ui-spec-stream";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
@@ -10,12 +11,27 @@ const TextSplice = Schema.Struct({
 });
 type TextSplice = typeof TextSplice.Type;
 
+const Parts = Schema.Record(Schema.String, Schema.Unknown);
+type Parts = typeof Parts.Type;
+
+const ViewGrowth = Schema.Struct({
+	callId: Schema.String,
+	fresh: Schema.Boolean,
+	title: Schema.optionalKey(Schema.String),
+	summary: Schema.optionalKey(Schema.String),
+	root: Schema.optionalKey(Schema.String),
+	state: Schema.optionalKey(Parts),
+	elements: Schema.optionalKey(Parts),
+});
+type ViewGrowth = typeof ViewGrowth.Type;
+
 const RoomLiveFrame = Schema.Struct({
 	head: Schema.Int,
 	running: Schema.Boolean,
 	streaming: Schema.Boolean,
 	text: Schema.optionalKey(TextSplice),
 	thinking: Schema.optionalKey(TextSplice),
+	views: Schema.optionalKey(Schema.Array(ViewGrowth)),
 });
 
 export interface RoomLiveView {
@@ -24,6 +40,7 @@ export interface RoomLiveView {
 	readonly streaming: boolean;
 	readonly text: string;
 	readonly thinking: string;
+	readonly views: readonly PartialUiView[];
 }
 
 export const ROOM_LIVE_IDLE: RoomLiveView = {
@@ -32,6 +49,7 @@ export const ROOM_LIVE_IDLE: RoomLiveView = {
 	streaming: false,
 	text: "",
 	thinking: "",
+	views: [],
 };
 
 const spliceBetween = (before: string, after: string): TextSplice | undefined => {
@@ -43,15 +61,59 @@ const spliceBetween = (before: string, after: string): TextSplice | undefined =>
 	return { keep, add: after.slice(keep) };
 };
 
+const addedParts = (before: Parts, after: Parts): Parts | undefined => {
+	for (const [key, value] of Object.entries(before))
+		if (!Object.hasOwn(after, key) || JSON.stringify(after[key]) !== JSON.stringify(value))
+			return undefined;
+	return Object.fromEntries(Object.entries(after).filter(([key]) => !Object.hasOwn(before, key)));
+};
+
+const viewGrowth = (known: PartialUiView | undefined, view: PartialUiView): ViewGrowth => {
+	const { callId, title, summary, root } = view;
+	const state = known && addedParts(known.state, view.state);
+	const elements = known && addedParts(known.elements, view.elements);
+	if (!known || !state || !elements) return { ...view, fresh: true };
+	return {
+		callId,
+		fresh: false,
+		...(title === known.title ? {} : { title }),
+		...(summary === known.summary ? {} : { summary }),
+		...(root === known.root ? {} : { root }),
+		...(Object.keys(state).length > 0 ? { state } : {}),
+		...(Object.keys(elements).length > 0 ? { elements } : {}),
+	};
+};
+
+const viewsBetween = (
+	before: readonly PartialUiView[],
+	after: readonly PartialUiView[],
+): readonly ViewGrowth[] | undefined => {
+	const growth = after.map((view) =>
+		viewGrowth(
+			before.find(({ callId }) => callId === view.callId),
+			view,
+		),
+	);
+	const unchanged =
+		before.length === after.length &&
+		growth.every(
+			(view, at) =>
+				view.callId === before[at]?.callId && !view.fresh && Object.keys(view).length === 2,
+		);
+	return unchanged ? undefined : growth;
+};
+
 export const roomLiveFrame = (
 	before: RoomLiveView,
 	after: RoomLiveView,
 ): typeof RoomLiveFrame.Type | undefined => {
 	const text = spliceBetween(before.text, after.text);
 	const thinking = spliceBetween(before.thinking, after.thinking);
+	const views = viewsBetween(before.views, after.views);
 	if (
 		!text &&
 		!thinking &&
+		!views &&
 		before.head === after.head &&
 		before.running === after.running &&
 		before.streaming === after.streaming
@@ -63,18 +125,43 @@ export const roomLiveFrame = (
 		streaming: after.streaming,
 		...(text ? { text } : {}),
 		...(thinking ? { thinking } : {}),
+		...(views ? { views } : {}),
 	};
 };
 
 const spliced = (before: string, splice: TextSplice | undefined) =>
 	splice ? before.slice(0, splice.keep) + splice.add : before;
 
+const grown = (
+	before: readonly PartialUiView[],
+	growth: readonly ViewGrowth[] | undefined,
+): readonly PartialUiView[] | undefined => {
+	if (!growth) return before;
+	const views: PartialUiView[] = [];
+	for (const { fresh, callId, state, elements, ...texts } of growth) {
+		const known = fresh
+			? EMPTY_UI_SPEC_PREFIX
+			: before.find((candidate) => candidate.callId === callId);
+		if (!known) return undefined;
+		views.push({
+			...known,
+			...texts,
+			callId,
+			state: state ? { ...known.state, ...state } : known.state,
+			elements: elements ? { ...known.elements, ...elements } : known.elements,
+		});
+	}
+	return views;
+};
+
 const decodeFrame = Schema.decodeUnknownOption(Schema.fromJsonString(RoomLiveFrame));
 
 const applyRoomLiveFrame = (before: RoomLiveView, data: string): RoomLiveView | undefined => {
 	const frame = Option.getOrUndefined(decodeFrame(data));
+	const views = frame && grown(before.views, frame.views);
 	if (
 		!frame ||
+		!views ||
 		(frame.text && frame.text.keep > before.text.length) ||
 		(frame.thinking && frame.thinking.keep > before.thinking.length)
 	)
@@ -85,6 +172,7 @@ const applyRoomLiveFrame = (before: RoomLiveView, data: string): RoomLiveView | 
 		streaming: frame.streaming,
 		text: spliced(before.text, frame.text),
 		thinking: spliced(before.thinking, frame.thinking),
+		views,
 	};
 };
 

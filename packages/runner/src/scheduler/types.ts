@@ -18,6 +18,7 @@ import type {
 import { SourceSpan } from "@hudson/protocol/executive";
 import type { ThinkingLevel } from "@hudson/protocol/harness-models";
 import type { ConversationId, ThreadId } from "@hudson/protocol/ids";
+import type { PartialUiView } from "@hudson/shared/ui-spec-stream";
 import type {
 	BusyBeforeBeginError,
 	CommitOutcomeUnknownError,
@@ -109,6 +110,7 @@ export interface TurnLiveDeltaUpdate {
 	readonly activeToolCount: number;
 	readonly partialText: string;
 	readonly partialThinking: string;
+	readonly partialViews?: readonly PartialUiView[];
 	readonly lastOutcome?: RunOutcomeKind;
 }
 

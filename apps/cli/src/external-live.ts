@@ -50,6 +50,7 @@ export const makeExternalLive = (threadId: ThreadId, journal: ThreadJournalServi
 						retrying: false,
 						partialText: partial?.partialText ?? "",
 						partialThinking: partial?.partialThinking ?? "",
+						partialViews: [],
 						...(activeRunTaskId !== undefined ? { activeRunTaskId } : {}),
 						queuedCount: count(
 							"SELECT COUNT(*) AS n FROM thread_tasks WHERE kind='hudson.external_run' AND status='queued'",

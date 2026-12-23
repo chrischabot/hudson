@@ -6,9 +6,9 @@ export const mountPresentationPorts: RunnerPortMount = ({ ToolExecutionError }) 
 		Effect.gen(function* () {
 			if (name === "ui_render") {
 				const { validateHudsonUiSpec } = yield* Effect.promise(
-					() => import("@hudson/shared/ui-catalog"),
+					() => import("@hudson/shared/ui-spec-validation"),
 				);
-				const spec = validateHudsonUiSpec(JSON.parse(String(args.spec)));
+				const spec = validateHudsonUiSpec(args.spec);
 				if (!spec.ok)
 					return yield* new ToolExecutionError({
 						code: "invalid_arguments",

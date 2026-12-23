@@ -10,6 +10,9 @@ const settledId = (row: unknown): number => {
 export function createRoomLiveTail(tail: {
 	readonly show: (view: Pick<RoomLiveView, "text" | "thinking" | "streaming">) => void;
 	readonly clear: () => void;
+	readonly views?:
+		| { readonly follow: (view: RoomLiveView) => void; readonly clear: () => void }
+		| undefined;
 }) {
 	let settled = 0;
 	let shown: RoomLiveView | undefined;
@@ -26,6 +29,7 @@ export function createRoomLiveTail(tail: {
 	};
 	return {
 		follow: (view: RoomLiveView) => {
+			tail.views?.follow(view);
 			if (view.head >= settled && (view.text || view.thinking)) {
 				release();
 				shown = view;
@@ -41,6 +45,9 @@ export function createRoomLiveTail(tail: {
 			settled = rows.reduce<number>((max, row) => Math.max(max, settledId(row)), settled);
 			if (shown && shown.head < settled) clear();
 		},
-		clear,
+		clear: () => {
+			tail.views?.clear();
+			clear();
+		},
 	};
 }

@@ -23,6 +23,7 @@ import {
 	retireOpenLiveDocument,
 } from "./live-partial.ts";
 import { mapJournalError, unknownUsageMeasurement } from "./parsing.ts";
+import { makePartialViews } from "./partial-views.ts";
 import type { PromptProvenance, TurnRunMemo, TurnSchedulerContext } from "./types.ts";
 
 export function executeProviderStream(
@@ -69,6 +70,7 @@ export function executeProviderStream(
 		let midStreamCutFired = false;
 		let completedResponse: InferenceResponse | undefined;
 		const streamedToolCalls = new Map<string, { name: string; argumentsJson: string }>();
+		const views = makePartialViews();
 
 		yield* emitLive({
 			conversationId,
@@ -79,6 +81,7 @@ export function executeProviderStream(
 			activeToolCount: 0,
 			partialText: "",
 			partialThinking: "",
+			partialViews: [],
 		});
 
 		let streamInvalidated = false;
@@ -91,6 +94,7 @@ export function executeProviderStream(
 					}
 
 					let deltaChars = 0;
+					let changed = true;
 					switch (event._tag) {
 						case "ResponseStarted":
 							break;
@@ -111,6 +115,7 @@ export function executeProviderStream(
 								name: event.name,
 								argumentsJson: "",
 							});
+							views.start(event.callId, event.name);
 							deltaChars = Math.max(1, event.name.length);
 							break;
 						}
@@ -120,6 +125,7 @@ export function executeProviderStream(
 								existingCall.argumentsJson += event.delta;
 							}
 							deltaChars = event.delta.length;
+							changed = views.push(event.callId, event.delta);
 							break;
 						}
 						case "ToolCallDone": {
@@ -136,16 +142,18 @@ export function executeProviderStream(
 					}
 
 					if (deltaChars > 0) {
-						yield* emitLive({
-							conversationId,
-							taskId: activeTaskId,
-							streaming: true,
-							retrying: false,
-							compacting: false,
-							activeToolCount: 0,
-							partialText,
-							partialThinking: partialReasoning,
-						});
+						if (changed)
+							yield* emitLive({
+								conversationId,
+								taskId: activeTaskId,
+								streaming: true,
+								retrying: false,
+								compacting: false,
+								activeToolCount: 0,
+								partialText,
+								partialThinking: partialReasoning,
+								partialViews: views.current(),
+							});
 
 						if (!earlyStreamCutFired) {
 							earlyStreamCutFired = true;

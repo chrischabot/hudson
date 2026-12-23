@@ -22,6 +22,7 @@ type LivePatch = Partial<
 		| "activeToolCount"
 		| "partialText"
 		| "partialThinking"
+		| "partialViews"
 		| "lastOutcome"
 	>
 >;
@@ -152,6 +153,11 @@ export const makeLiveRefresh = (deps: {
 
 				const nextPartialText = patch?.partialText ?? prev.partialText;
 				const nextPartialThinking = patch?.partialThinking ?? prev.partialThinking;
+				// invariant(07-streaming-ui-spec §6): a partial view outlives the model's answer until its call has a saved result, and never outlives its turn or a retry.
+				const nextPartialViews =
+					snap.activeTurn === undefined || patch?.retrying
+						? []
+						: (patch?.partialViews ?? prev.partialViews);
 				const nextLiveSeq =
 					patch?.streaming === true ||
 					nextPartialText !== prev.partialText ||
@@ -175,6 +181,7 @@ export const makeLiveRefresh = (deps: {
 					retrying: patch?.retrying ?? prev.retrying,
 					partialText: nextPartialText,
 					partialThinking: nextPartialThinking,
+					partialViews: nextPartialViews,
 					...(snap.activeTurn !== undefined ? { activeRunTaskId: snap.activeTurn.id } : {}),
 					...(activeRunFirstEntryId !== undefined ? { activeRunFirstEntryId } : {}),
 					queuedCount: snap.queuedCount,
@@ -194,7 +201,7 @@ export const makeLiveRefresh = (deps: {
 			);
 		const update = (next: TurnLiveDeltaUpdate): Effect.Effect<void> => {
 			const text = next.partialText.length + next.partialThinking.length;
-			if (!next.streaming || text === 0) return refresh(next);
+			if (!next.streaming || (text === 0 && !next.partialViews?.length)) return refresh(next);
 			return Effect.suspend(() => {
 				waiting = next;
 				return Queue.offer(frames, undefined).pipe(Effect.asVoid);

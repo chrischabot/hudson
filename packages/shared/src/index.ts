@@ -9,4 +9,6 @@ export * from "./ring.ts";
 export * from "./sql.ts";
 export * from "./timing.ts";
 export * from "./ui-catalog.ts";
+export * from "./ui-spec-stream.ts";
+export * from "./ui-spec-validation.ts";
 export * from "./worker-entry.ts";

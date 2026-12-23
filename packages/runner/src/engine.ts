@@ -467,6 +467,7 @@ export function makeThreadEngine(
 				(t.status === "queued" || t.status === "running" || t.status === "parked"),
 		).length;
 
+		const { text: bootText, reasoning: bootReasoning } = bootSnapshot.livePayload;
 		const initialLiveState: HudsonLiveViewState = {
 			threadId,
 			conversationId: bootSnapshot.meta.active_conversation_id as ConversationId,
@@ -480,12 +481,9 @@ export function makeThreadEngine(
 			activeToolCount: initialActiveTools,
 			compacting: false,
 			retrying: false,
-			partialText:
-				typeof bootSnapshot.livePayload.text === "string" ? bootSnapshot.livePayload.text : "",
-			partialThinking:
-				typeof bootSnapshot.livePayload.reasoning === "string"
-					? bootSnapshot.livePayload.reasoning
-					: "",
+			partialText: typeof bootText === "string" ? bootText : "",
+			partialThinking: typeof bootReasoning === "string" ? bootReasoning : "",
+			partialViews: [],
 			...(initialActiveTurn !== undefined ? { activeRunTaskId: initialActiveTurn.id } : {}),
 			queuedCount: bootSnapshot.queuedCount,
 			openInteractionCount: bootSnapshot.openInteractions,

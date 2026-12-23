@@ -59,6 +59,7 @@ function normalizeLiveViewState(state: HudsonLiveViewState): HudsonLiveViewState
 		retrying: state.retrying,
 		partialText: state.partialText,
 		partialThinking: state.partialThinking,
+		partialViews: state.partialViews,
 		queuedCount: Math.max(0, Math.trunc(state.queuedCount)),
 		openInteractionCount: Math.max(0, Math.trunc(state.openInteractionCount)),
 		...(state.activeRunTaskId !== undefined ? { activeRunTaskId: state.activeRunTaskId } : {}),
@@ -86,6 +87,7 @@ function toWireLiveViewObject(state: HudsonLiveViewState): Readonly<Record<strin
 		retrying: state.retrying,
 		partialText: state.partialText,
 		partialThinking: state.partialThinking,
+		partialViews: state.partialViews,
 		queuedCount: state.queuedCount,
 		openInteractionCount: state.openInteractionCount,
 	};
@@ -113,6 +115,7 @@ function sameLogicalLiveView(a: HudsonLiveViewState, b: HudsonLiveViewState): bo
 		a.retrying === b.retrying &&
 		a.partialText === b.partialText &&
 		a.partialThinking === b.partialThinking &&
+		a.partialViews === b.partialViews &&
 		a.activeRunTaskId === b.activeRunTaskId &&
 		a.activeRunFirstEntryId === b.activeRunFirstEntryId &&
 		a.queuedCount === b.queuedCount &&
@@ -143,6 +146,7 @@ export function applyLiveViewEvent(
 					retrying: false,
 					partialText: "",
 					partialThinking: "",
+					partialViews: [],
 					queuedCount: 0,
 					openInteractionCount: 0,
 				},

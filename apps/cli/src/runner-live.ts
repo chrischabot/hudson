@@ -1,19 +1,37 @@
+import type { JsonValue } from "@hudson/protocol/canonical";
 import type { DaemonSessionService } from "@hudson/runner/rp";
 import type { HudsonLiveViewState, LiveViewEvent } from "@hudson/runner/types";
+import type { PartialUiView } from "@hudson/shared/ui-spec-stream";
+import type { RedactorService } from "@hudson/telemetry/redact";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 
 const FRAME_MS = 16;
 const SLOWEST_FRAME_MS = 80;
-const CHARS_PER_MS = 512;
+const BYTES_PER_MS = 512;
 const encoder = new TextEncoder();
+
+export const liveRedaction = (redactor: Pick<RedactorService, "thread" | "threadTextStream">) => ({
+	text: (text: string) => redactor.threadTextStream().push(text),
+	view: (view: PartialUiView) => redactor.thread(view as JsonValue),
+});
+type LiveRedaction = ReturnType<typeof liveRedaction>;
 
 export const announceLiveView = (
 	state: HudsonLiveViewState,
 	session: Pick<DaemonSessionService, "notify">,
-	redact: (text: string) => string,
-) =>
-	session
+	redact: LiveRedaction,
+) => {
+	const body = encoder.encode(
+		JSON.stringify({
+			kind: "live",
+			...state,
+			partialText: redact.text(state.partialText),
+			partialThinking: redact.text(state.partialThinking),
+			partialViews: state.partialViews.map(redact.view),
+		}),
+	);
+	return session
 		.notify(
 			"runner.update",
 			{
@@ -23,27 +41,18 @@ export const announceLiveView = (
 				cursor: state.cursor,
 				body: "value",
 			},
-			encoder.encode(
-				JSON.stringify({
-					kind: "live",
-					...state,
-					partialText: redact(state.partialText),
-					partialThinking: redact(state.partialThinking),
-				}),
-			) as Uint8Array<ArrayBuffer>,
+			body,
 		)
-		.pipe(Effect.ignore);
+		.pipe(Effect.ignore, Effect.as(body.byteLength));
+};
 
-const pauseAfter = (state: HudsonLiveViewState) =>
-	Math.min(
-		SLOWEST_FRAME_MS,
-		Math.max(FRAME_MS, (state.partialText.length + state.partialThinking.length) / CHARS_PER_MS),
-	);
+const pauseAfter = (sentBytes: number) =>
+	Math.min(SLOWEST_FRAME_MS, Math.max(FRAME_MS, sentBytes / BYTES_PER_MS));
 
 export const forwardLiveView = (
 	engine: { readonly subscribeLive: () => Stream.Stream<LiveViewEvent> },
 	session: Pick<DaemonSessionService, "notify">,
-	redact: (text: string) => string,
+	redact: LiveRedaction,
 	publishSummary: Effect.Effect<void>,
 ) => {
 	let lastStatus: string | undefined;
@@ -52,7 +61,7 @@ export const forwardLiveView = (
 		Stream.runForEach(({ snapshot: state }) =>
 			Effect.gen(function* () {
 				if (!state) return;
-				yield* announceLiveView(state, session, redact);
+				const sentBytes = yield* announceLiveView(state, session, redact);
 				const status = [
 					state.conversationId,
 					state.activeRunTaskId,
@@ -68,7 +77,7 @@ export const forwardLiveView = (
 					yield* publishSummary;
 					lastStatus = status;
 				}
-				yield* Effect.sleep(pauseAfter(state));
+				yield* Effect.sleep(pauseAfter(sentBytes));
 			}),
 		),
 		Effect.forkScoped,

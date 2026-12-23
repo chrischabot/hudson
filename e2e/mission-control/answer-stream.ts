@@ -32,6 +32,55 @@ export const writes = (body: (write: (delta: string) => void) => Promise<void>) 
 	);
 };
 
+export const writesCall = (
+	call: { readonly id: string; readonly name: string },
+	body: (write: (delta: string) => void) => Promise<void>,
+) => {
+	const response = { id: `resp_${call.id}`, model: "gpt-5.2-codex" };
+	const item = { type: "function_call", id: `item_${call.id}`, call_id: call.id, name: call.name };
+	return new Response(
+		new ReadableStream({
+			async start(controller) {
+				let text = "";
+				const send = (event: Record<string, unknown>) => controller.enqueue(frame(event));
+				send({ type: "response.created", response });
+				send({
+					type: "response.output_item.added",
+					output_index: 0,
+					item: { ...item, arguments: "" },
+				});
+				await body((delta) => {
+					text += delta;
+					send({
+						type: "response.function_call_arguments.delta",
+						output_index: 0,
+						item_id: item.id,
+						delta,
+					});
+				});
+				const done = { ...item, arguments: text };
+				send({
+					type: "response.function_call_arguments.done",
+					output_index: 0,
+					item_id: item.id,
+					arguments: text,
+				});
+				send({ type: "response.output_item.done", output_index: 0, item: done });
+				send({
+					type: "response.completed",
+					response: {
+						...response,
+						output: [done],
+						usage: { input_tokens: 100, output_tokens: 8, total_tokens: 108 },
+					},
+				});
+				controller.close();
+			},
+		}),
+		{ headers: { "content-type": "text/event-stream" } },
+	);
+};
+
 interface Watched {
 	readonly blank: number;
 	readonly twice: number;

@@ -19,6 +19,7 @@ import type {
 	ProjectId,
 	ThreadId,
 } from "@hudson/protocol/ids";
+import type { PartialUiView } from "@hudson/shared/ui-spec-stream";
 import * as Context from "effect/Context";
 import * as Data from "effect/Data";
 import type * as Effect from "effect/Effect";
@@ -364,6 +365,7 @@ export interface HudsonLiveViewState {
 	readonly retrying: boolean;
 	readonly partialText: string;
 	readonly partialThinking: string;
+	readonly partialViews: readonly PartialUiView[];
 	readonly activeRunTaskId?: number;
 	readonly activeRunFirstEntryId?: number;
 	readonly queuedCount: number;

@@ -2,7 +2,7 @@ import { isAbsolute, relative } from "node:path";
 import type { JsonObject } from "@hudson/protocol/canonical";
 import { parseReleaseVersion, precedesReleaseVersion } from "@hudson/protocol/version";
 import { utf8ByteLength } from "@hudson/shared/output";
-import { validateHudsonUiSpec } from "@hudson/shared/ui-catalog";
+import { validateHudsonUiSpec } from "@hudson/shared/ui-spec-validation";
 import * as Effect from "effect/Effect";
 import { type DriverFault, EXTERNAL_HTML_MAX_BYTES, EXTERNAL_UI_SPEC_MAX_BYTES } from "../types.ts";
 import { type DriverInteractionAnswer, MAX_ANTIGRAVITY_TOOL_PAYLOAD_CHARS } from "./types.ts";

@@ -291,7 +291,7 @@ if (harness === "claude" && args.includes("stream-json")) {
 								input: {
 									title: "Harness Status",
 									summary: "Every harness is ready",
-									spec: JSON.stringify({
+									spec: {
 										root: "status",
 										elements: {
 											status: {
@@ -304,7 +304,7 @@ if (harness === "claude" && args.includes("stream-json")) {
 												props: { label: "Harnesses ready", value: "3" },
 											},
 										},
-									}),
+									},
 								},
 							},
 						],

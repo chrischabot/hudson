@@ -1,8 +1,6 @@
 import { MODEL_CLASS_INPUTS, MODEL_FAMILIES } from "@hudson/protocol/harness-models";
-import {
-	hudsonUiCatalogSummary,
-	hudsonUiSpecParameterDescription,
-} from "@hudson/shared/ui-catalog";
+
+import { hudsonUiCatalogSummary } from "@hudson/shared/ui-catalog";
 import type { FixedToolName, ToolReplayClass } from "../types.ts";
 import {
 	APPLY_PATCH_LARK_GRAMMAR,
@@ -755,17 +753,17 @@ export function buildCoreAndWorkspaceToolSpecs(
 			namespace: "presentation",
 			replay: "idempotent",
 			deferred: true,
-			description: `Render native inline UI.\n${hudsonUiCatalogSummary()}`,
+			description: `Native inline UI.\n${hudsonUiCatalogSummary()}`,
 			parameters: closedObject(
 				{
 					title: STR,
 					summary: STR,
-					spec: { type: "string", description: hudsonUiSpecParameterDescription() },
+					spec: closedObject({ root: STR, state: {}, elements: {} }, []),
 				},
 				["title", "summary", "spec"],
 			),
 			signature:
-				"ui_render(args: { title: string; summary: string; spec: string }): Promise<UiRenderResult>;",
+				"ui_render(args: { title: string; summary: string; spec: UiSpec }): Promise<UiRenderResult>;",
 			tags: ["presentation", "ui", "components", "table", "chart"],
 		},
 		suggest_replies: {

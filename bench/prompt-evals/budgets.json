@@ -56,11 +56,11 @@
 		},
 		"chief": {
 			"instructions": 4585,
-			"tools": 12452
+			"tools": 12516
 		},
 		"manager": {
 			"instructions": 4553,
-			"tools": 12452
+			"tools": 12516
 		},
 		"staff": {
 			"instructions": 4421,

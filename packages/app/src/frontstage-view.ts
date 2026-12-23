@@ -11,7 +11,7 @@ import { sha256Hex } from "@hudson/protocol/canonical";
 import type { ExecutiveRoomState } from "@hudson/protocol/decisions-executive";
 import type { Backstage, InspectorPage, SetupState } from "@hudson/protocol/frontstage";
 import { BodyRefSchema } from "@hudson/shared/conversation";
-import { HudsonUiSpecSchema } from "@hudson/shared/ui-catalog";
+import { HudsonUiSpecSchema } from "@hudson/shared/ui-spec-validation";
 import { Badge, Button, ButtonGroup, Card, Drawer, renderIcon } from "@hudson/ui";
 import * as Schema from "effect/Schema";
 import type { ElementsEvent } from "./elements-actions.ts";
@@ -32,7 +32,7 @@ const RoomPresentation = Schema.Union([
 		presentation: Schema.Literal("ui_render"),
 		summary: Schema.String,
 		title: Schema.String,
-		spec: Schema.optionalKey(Schema.fromJsonString(HudsonUiSpecSchema)),
+		spec: Schema.optionalKey(HudsonUiSpecSchema),
 		specRef: Schema.optionalKey(BodyRefSchema),
 	}),
 	Schema.Struct({
@@ -41,8 +41,14 @@ const RoomPresentation = Schema.Union([
 		prompt: Schema.optionalKey(Schema.String),
 	}),
 ]);
-type Presentation = typeof RoomPresentation.Type;
-export function roomPresentations(rows: unknown) {
+export interface RoomPresentationItem {
+	readonly id: number;
+	readonly callId: string;
+	readonly value: typeof RoomPresentation.Type;
+	readonly digest?: string;
+	readonly partial?: boolean;
+}
+export function roomPresentations(rows: unknown): readonly RoomPresentationItem[] {
 	if (!Array.isArray(rows)) return [];
 	return rows.flatMap((row) => {
 		const structured = row?.payload?.result?.structured;
@@ -75,12 +81,7 @@ export interface FrontstageData {
 	readonly roomBinding?: { readonly thread: string; readonly scope: string };
 	readonly room?: ExecutiveRoomState | undefined;
 	readonly decisionLink?: { readonly id: string; readonly version: number } | undefined;
-	readonly presentations?: readonly {
-		id: number;
-		callId: string;
-		value: Presentation;
-		digest?: string;
-	}[];
+	readonly presentations?: readonly RoomPresentationItem[];
 	readonly setup?: SetupState | null;
 	readonly setupOpen?: boolean;
 	readonly memoriesOpen?: boolean;
@@ -366,7 +367,7 @@ export function frontstageInlineContent<Msg>(
 		preauth?.status
 			? h.p.attrs({ role: "status", "data-slot": "room-status-pill" }).children(preauth.status)
 			: null,
-		data.presentations?.map(({ callId, digest, id, value: p }) =>
+		data.presentations?.map(({ callId, digest, id, partial, value: p }) =>
 			h.section
 				.key(callId)
 				.attr("data-slot", "room-presentation")
@@ -406,13 +407,18 @@ export function frontstageInlineContent<Msg>(
 									h.h3.children(p.title),
 									h.p.children(p.summary),
 									p.spec !== undefined
-										? renderHudsonUiSpec(h, p.spec, callId, (actionCallId, action, params) =>
-												callbacks.onElements?.(data.roomBinding?.thread ?? "", {
-													_tag: "UiSpecAction",
-													callId: actionCallId,
-													action,
-													params,
-												}),
+										? renderHudsonUiSpec(
+												h,
+												p.spec,
+												callId,
+												(actionCallId, action, params) =>
+													callbacks.onElements?.(data.roomBinding?.thread ?? "", {
+														_tag: "UiSpecAction",
+														callId: actionCallId,
+														action,
+														params,
+													}),
+												partial,
 											)
 										: p.specRef !== undefined
 											? renderHudsonUiSpecRef(h, p.specRef, callId, "", (callId, action, params) =>

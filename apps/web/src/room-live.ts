@@ -1,6 +1,7 @@
 import type { TransportError } from "@hudson/client/errors";
 import { ROOM_LIVE_IDLE, type RoomLiveView, roomLiveFrame } from "@hudson/client/room-live";
 import type { SspSession } from "@hudson/client/ssp-session";
+import { PartialUiView } from "@hudson/shared/ui-spec-stream";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
@@ -22,6 +23,7 @@ const LiveView = Schema.Struct({
 	activeRunTaskId: Schema.optionalKey(Schema.Number),
 	partialText: Schema.String,
 	partialThinking: Schema.String,
+	partialViews: Schema.Array(PartialUiView),
 });
 const decodeNotice = Schema.decodeUnknownOption(LiveNotice);
 const decodeView = Schema.decodeUnknownOption(LiveView);
@@ -67,6 +69,7 @@ const liveViews = (
 						streaming: view.streaming,
 						text: view.partialText,
 						thinking: view.partialThinking,
+						views: view.partialViews,
 					}),
 			}),
 		),
