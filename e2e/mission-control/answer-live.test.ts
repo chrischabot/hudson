@@ -51,6 +51,47 @@ test("an answer is on the page while it is written, also for somebody who opens 
 	expect((await fetch(live)).status).toBe(401);
 }, 120_000);
 
+test("a click in the thread menu does what it says, also when the answer finishes while the menu is open", async () => {
+	await using clean = new AsyncDisposableStack();
+	const { promise: finish, resolve } = Promise.withResolvers<void>();
+	const { host } = await startMorning(clean, () =>
+		writes(async (write) => {
+			write(`${START} in Africa. `);
+			await finish;
+			write("It ends in Egypt.");
+		}),
+	);
+	await host.call("thread.create", {
+		threadId: PERSONAL,
+		title: "Rivers",
+		inferenceProfileId: PROFILE,
+	});
+	const { page, send } = await chromeRoom(clean, host, PERSONAL);
+	await send("Which river is longest?");
+	await page.getByText(START).waitFor();
+	await page.getByRole("button", { name: "More thread actions" }).click();
+	const menu = page.getByRole("group", { name: "Thread actions" });
+	const action = (name: string) => menu.getByRole("button", { name, exact: true });
+	await until(async () => ((await action("Interrupt").isEnabled()) ? true : undefined));
+	const places = () =>
+		menu
+			.getByRole("button")
+			.evaluateAll((items) =>
+				items.map((item) => [item.textContent, item.getBoundingClientRect().top]),
+			);
+	const before = await places();
+	const fork = await action("Fork").boundingBox();
+	if (!fork) throw new Error("The menu has no Fork.");
+	expect(await action("Regenerate").isDisabled()).toBe(true);
+	resolve();
+	await until(async () => ((await action("Regenerate").isEnabled()) ? true : undefined));
+	expect(await action("Interrupt").isDisabled()).toBe(true);
+	expect(await places()).toEqual(before);
+	const answered = page.waitForResponse((r) => r.url().endsWith("/room/mutate"));
+	await page.mouse.click(fork.x + fork.width / 2, fork.y + fork.height / 2);
+	expect((await answered).request().postDataJSON().method).toBe("thread.fork");
+}, 120_000);
+
 test("Claude, Codex and Antigravity are read while they write", async () => {
 	await using clean = new AsyncDisposableStack();
 	const agents = await installAgents(clean);

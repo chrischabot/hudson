@@ -48,6 +48,9 @@ const THREAD_ACTIONS_SPEC: readonly {
 	{ kind: "continue", label: "Continue", icon: "arrow-right" },
 ];
 
+const hasConversation = (thread: ThreadViewData) =>
+	thread.rows.some((row) => row.kind === "user" || row.kind === "response");
+
 const threadActionAvailable = (thread: ThreadViewData, kind: ThreadActionKind) => {
 	const answers = thread.rows.filter((row) => row.kind === "response");
 	switch (kind) {
@@ -59,7 +62,7 @@ const threadActionAvailable = (thread: ThreadViewData, kind: ThreadActionKind) =
 			return !thread.running && answers.at(-1)?.stop?.canContinue === true;
 		case "rewind":
 		case "fork":
-			return thread.rows.some((row) => row.kind === "user" || row.kind === "response");
+			return hasConversation(thread);
 	}
 };
 
@@ -260,9 +263,7 @@ export function ThreadScreenView<Msg>(
 	}
 
 	const snap = thread.scrollerSnapshot;
-	const availableActions = THREAD_ACTIONS_SPEC.filter((spec) =>
-		threadActionAvailable(thread, spec.kind),
-	);
+	const threadActions = hasConversation(thread) ? THREAD_ACTIONS_SPEC : [];
 	const afterRowsPx =
 		snap.gapSpacers.find((gap) => gap.beforeRowIndex === thread.rows.length)?.heightPx ??
 		snap.afterSpacerPx;
@@ -367,18 +368,19 @@ export function ThreadScreenView<Msg>(
 									...(options.menuExtras && options.menuExtras.length > 0
 										? [
 												...options.menuExtras,
-												availableActions.length > 0
+												threadActions.length > 0
 													? h.div.attrs({ "data-slot": "menu-separator", role: "separator" })
 													: null,
 											]
 										: []),
-									availableActions.map((spec) =>
+									threadActions.map((spec) =>
 										h.button
 											.attrs({
 												type: "button",
 												"data-slot": "menu-action-item",
 												popovertarget: "thread-action-menu",
 												popovertargetaction: "hide",
+												...(threadActionAvailable(thread, spec.kind) ? {} : { disabled: "" }),
 											})
 											.on("click", () =>
 												options.callbacks.onThreadAction(thread.threadId, spec.kind),
@@ -391,7 +393,7 @@ export function ThreadScreenView<Msg>(
 									options.manage
 										? manageMenuItems(h, thread, options.manage, options.callbacks, {
 												separated:
-													availableActions.length > 0 || (options.menuExtras?.length ?? 0) > 0,
+													threadActions.length > 0 || (options.menuExtras?.length ?? 0) > 0,
 											})
 										: null,
 								),

@@ -196,8 +196,12 @@ body:has(> #root > [data-thread-layout]) {
 	text-align: start;
 	cursor: pointer;
 }
-[data-slot="thread-action-menu"] button:hover {
+[data-slot="thread-action-menu"] button:enabled:hover {
 	background: var(--accent);
+}
+[data-slot="thread-action-menu"] button:disabled {
+	opacity: 0.45;
+	cursor: default;
 }
 [data-slot="thread-action-menu"] svg {
 	flex: none;

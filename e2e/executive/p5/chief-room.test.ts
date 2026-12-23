@@ -42,9 +42,11 @@ const menuActions = async (page: import("playwright").Page) => {
 	await page.getByRole("button", { name: "More thread actions" }).click();
 	const menu = page.getByRole("group", { name: "Thread actions" });
 	await menu.getByRole("button", { name: "Saved memories" }).waitFor();
-	const names = await menu.getByRole("button").allInnerTexts();
+	const named = async (disabled: boolean) =>
+		(await menu.getByRole("button", { disabled }).allInnerTexts()).map((name) => name.trim());
+	const actions = { offered: await named(false), greyed: await named(true) };
 	await page.keyboard.press("Escape");
-	return names.map((name) => name.trim());
+	return actions;
 };
 
 test("A new owner's Chief room explains itself, offers only actions that apply and shows readable session details", async () => {
@@ -55,7 +57,10 @@ test("A new owner's Chief room explains itself, offers only actions that apply a
 	expect(await composer.getAttribute("placeholder")).toBe(
 		"Ask for anything, or type / for commands…",
 	);
-	expect(await menuActions(page)).toEqual(["Sources", "Saved memories", "New project"]);
+	expect(await menuActions(page)).toEqual({
+		offered: ["Sources", "Saved memories", "New project"],
+		greyed: [],
+	});
 
 	await main.getByRole("button", { name: "Session details" }).click();
 	const inspector = page.getByRole("complementary", { name: "Inspector panel" });
@@ -69,17 +74,13 @@ test("A new owner's Chief room explains itself, offers only actions that apply a
 	await main.getByText("Happy to help. What would you like first?").waitFor();
 	await main.getByRole("heading", { name: "Your Chief of staff" }).waitFor({ state: "detached" });
 	await until(async () => {
-		const names = await menuActions(page);
-		return names.includes("Regenerate") ? names : undefined;
-	}).then((names) =>
-		expect(names).toEqual([
-			"Sources",
-			"Saved memories",
-			"New project",
-			"Regenerate",
-			"Rewind",
-			"Fork",
-		]),
+		const actions = await menuActions(page);
+		return actions.offered.includes("Regenerate") ? actions : undefined;
+	}).then((actions) =>
+		expect(actions).toEqual({
+			offered: ["Sources", "Saved memories", "New project", "Regenerate", "Rewind", "Fork"],
+			greyed: ["Interrupt", "Continue"],
+		}),
 	);
 }, 120000);
 
