@@ -9,7 +9,12 @@ import { domainService } from "../fixtures/domain-service.ts";
 type ToolLine = { call_id?: string; output?: string };
 const checkPromotion = async (
 	seat: "chief" | "manager",
-	interrupt?: "mount" | "before:candidate_filter" | "after:candidate_filter" | "runner",
+	interrupt?:
+		| "mount"
+		| "before:candidate_inbox"
+		| "before:candidate_filter"
+		| "after:candidate_filter"
+		| "runner",
 ) => {
 	const scope = seat === "chief" ? `acct_${"c".repeat(26)}` : projectId;
 	await using stack = new AsyncDisposableStack();
@@ -126,7 +131,13 @@ const checkPromotion = async (
 				}
 				const list = canPromote ? "promotion-list" : "filter-list";
 				const candidates = out(list);
-				if (!candidates) return [{ name: "candidate_inbox", id: list, args: {} }];
+				if (!candidates) {
+					if (!canPromote && interrupt === "before:candidate_inbox") {
+						await arm?.();
+						arm = undefined;
+					}
+					return [{ name: "candidate_inbox", id: list, args: {} }];
+				}
 				const fact = JSON.parse(candidates)[0];
 				if (!fact) return "NO_REPLY";
 				expect(fact.claim).toMatchObject({
@@ -261,6 +272,9 @@ test.each(["before:candidate_filter", "after:candidate_filter"] as const)(
 	(stage) => checkPromotion("chief", stage),
 	90000,
 );
+test("J05 Ops still gets its queue when Home stops while it is being read", async () => {
+	await checkPromotion("chief", "before:candidate_inbox");
+}, 90000);
 test("J05 Ops recovers a saved handoff when its runner stops before recording the result", async () => {
 	await checkPromotion("chief", "runner");
 }, 90000);

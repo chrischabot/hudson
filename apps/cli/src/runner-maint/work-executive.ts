@@ -23,13 +23,23 @@ import {
 
 const INLINE_BYTES = 16 * 1024;
 const ORDINARY_RERUN = new Set(["spawn_agent", "await", "send_input", "close_agent"]);
-// invariant(02-keyed-effect-recovery): the daemon records these calls under an id derived from the task and call, so a repeat after a lost reply returns the first result; no other tool may be repeated.
+// invariant(02-keyed-effect-recovery): the daemon records these calls under an id derived from the task and call, so a repeat after a lost reply returns the first result; besides them only a plain read may be repeated.
 const RECORDED_CALLS = new Set([
 	...ORDINARY_RERUN,
 	"candidate_filter",
 	"mission_artifact_publish",
 	"mission_artifact_read",
 	"mission_settle",
+]);
+
+const READ_CALLS = new Set([
+	"account_snapshot",
+	"candidate_inbox",
+	"effect_receipts",
+	"inspect_backstage",
+	"memory_read",
+	"project_snapshot",
+	"work_find",
 ]);
 
 async function readPublishableFile(workspace: string, requested: unknown) {
@@ -129,9 +139,10 @@ export function makeCoordinationCaller(input: {
 				...(binding.assignment?.runId ? { runId: binding.assignment.runId } : {}),
 			};
 			if (!task) return yield* input.deny(tool, "Missing mission turn");
-			const call = RECORDED_CALLS.has(tool)
-				? input.state.session.retryDisconnectedCall
-				: input.state.session.call;
+			const call =
+				RECORDED_CALLS.has(tool) || READ_CALLS.has(tool)
+					? input.state.session.retryDisconnectedCall
+					: input.state.session.call;
 			const reply = yield* call("mission.tool", {
 				tool,
 				args,

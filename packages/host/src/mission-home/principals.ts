@@ -420,10 +420,12 @@ export function makePrincipalTool(
 						yield* missionPhase("after:candidate_filter", id);
 						return result;
 					}
-					if (op === "candidate_inbox")
+					if (op === "candidate_inbox") {
+						yield* missionPhase("before:candidate_inbox", id);
 						return yield* ctx.homeRead(db, grant, op, (tx) => ({
 							candidates: readCandidates(tx, grant),
 						}));
+					}
 					const gate = yield* Schema.decodeUnknownEffect(EditorialGate)(args, {
 						onExcessProperty: "error",
 					}).pipe(Effect.mapError(forbidden));
