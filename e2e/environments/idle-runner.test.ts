@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { readdir, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { until } from "../executive/driver/host.ts";
 import { profileId, projectId, startMissionProject } from "../executive/driver/mission.ts";
 import { startResponses } from "../executive/fixtures/responses.ts";
@@ -62,6 +64,59 @@ test("SYS-30: a work runner with no subscribers exits once idle and the next mes
 	expect(await answered(2)).toEqual(["Answer 1.", "Answer 2."]);
 	const second = await until(runner, 15_000);
 	expect(second?.runner_instance_id).not.toBe(first.runner_instance_id);
+}, 120_000);
+
+test("SYS-30: a runner whose host never comes back leaves on its own and the next host answers the message", async () => {
+	await using clean = new AsyncDisposableStack();
+	const asked = Promise.withResolvers<void>();
+	const answer = Promise.withResolvers<void>();
+	const { endpoint } = startResponses(async (request) => {
+		if (JSON.stringify(request.input).includes("Are you there")) {
+			asked.resolve();
+			await answer.promise;
+		}
+		return "Still here.";
+	});
+	clean.defer(() => endpoint.stop(true));
+	const project = await startMissionProject(clean, endpoint.url.origin, 1);
+	const [host] = project.hosts;
+	if (!host) throw new Error("Expected a host");
+	const threadId = "thr_01J9MANT000000000000000E31";
+	await host.call("thread.create", {
+		threadId,
+		projectId,
+		title: "Lost host",
+		inferenceProfileId: profileId,
+	});
+	await host.call("thread.submit", { threadId, text: "Are you there?" });
+	await asked.promise;
+	const { pid } = (await host.call("thread.get", { threadId })).activeRunner as { pid: number };
+
+	await host.crash();
+	answer.resolve();
+	expect(isPidAlive(pid)).toBe(true);
+	const clock = join(host.home, "runner-clock");
+	let skewMs = 0;
+	await until(async () => {
+		skewMs += 130_000;
+		await writeFile(clock, String(skewMs));
+		return isPidAlive(pid) ? undefined : true;
+	}, 20_000);
+	await rm(clock);
+	expect(await readdir(join(host.home, "crashes")).catch(() => [])).toEqual([]);
+
+	await host.restart();
+	const texts = await until(async () => {
+		const { entries } = (await host.call("thread.entries", {
+			thread: threadId,
+			conversation: "active",
+			bodies: "full",
+		})) as { entries: Entry[] };
+		return entries.some((e) => e.payload.kind === "run_end")
+			? entries.filter((e) => e.kind === "assistant").map((e) => e.payload.text)
+			: undefined;
+	}, 45_000);
+	expect(texts).toEqual(["Still here."]);
 }, 120_000);
 
 async function hostWith(settings: Record<string, number>, clean: AsyncDisposableStack) {

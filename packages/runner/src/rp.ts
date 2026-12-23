@@ -40,6 +40,7 @@ import { RunnerError } from "./types.ts";
 
 export const RP_CANCEL_METHOD = "$/cancel" as const;
 export const DEFAULT_DISCONNECTED_EXIT_MS = 120_000;
+const LOST_STOP_GRACE_MS = 1_000;
 
 export const RUNNER_REDIAL_POLICY: RetryPolicy = Object.freeze({
 	kind: "exponential",
@@ -1203,7 +1204,7 @@ export interface DaemonSessionService {
 		body?: Uint8Array<ArrayBuffer>,
 	) => Effect.Effect<void, RpFaultError>;
 	readonly closeGracefully: Effect.Effect<RpRunnerSummary | undefined, RpFaultError | RunnerError>;
-	readonly closed: Effect.Effect<void>;
+	readonly lost: Effect.Effect<void>;
 }
 
 export class DaemonSession extends Context.Service<DaemonSession, DaemonSessionService>()(
@@ -1230,15 +1231,19 @@ export function makeDaemonSession(
 		const activeRef = yield* Ref.make<RunnerLinkHandle | undefined>(undefined);
 		const closingRef = yield* Ref.make(false);
 		const closedDeferred = yield* Deferred.make<void>();
-		const onlineWaiters = new Set<Deferred.Deferred<RunnerLinkHandle, RpFaultError>>();
+		const lostDeferred = yield* Deferred.make<void>();
+		const onlineWaiters = new Set<Deferred.Deferred<RunnerLinkHandle>>();
 
-		const settleOnline = (outcome: Exit.Exit<RunnerLinkHandle, RpFaultError>) => {
+		const wakeOnlineWaiters = (link: RunnerLinkHandle) => {
 			const waiters = [...onlineWaiters];
 			onlineWaiters.clear();
-			return Effect.forEach(waiters, (w) => Deferred.done(w, outcome), { discard: true });
+			return Effect.forEach(waiters, (w) => Deferred.succeed(w, link), { discard: true });
 		};
-		const wakeOnlineWaiters = (link: RunnerLinkHandle) => settleOnline(Exit.succeed(link));
-		const failOnlineWaiters = (error: RpFaultError) => settleOnline(Exit.fail(error));
+		// invariant(rp-session): when the daemon is gone for good the runner stops on `lost` and its successor resumes the open turn, so waiting calls fail only after that stop; a fault before it would be journaled as an answer.
+		const lostAndStopped = Deferred.await(lostDeferred).pipe(
+			Effect.andThen(clock.sleep(Duration.millis(LOST_STOP_GRACE_MS))),
+		);
+		const sessionClosed = () => makeRpFault(-32000, "Daemon session closed", { code: "closed" });
 
 		const dispatchRequest: RunnerRequestHandler = (method, params, frame, requestId) => {
 			const execute = options.onRequest(method, params, frame, requestId);
@@ -1346,14 +1351,7 @@ export function makeDaemonSession(
 
 				while (!(yield* Ref.get(closingRef))) {
 					const nowMs = clock.currentTimeMillisUnsafe();
-					if (nowMs >= deadlineMs) {
-						yield* failOnlineWaiters(
-							makeRpFault(-32000, "Daemon connection deadline expired", {
-								code: "daemon_unavailable",
-							}),
-						);
-						return;
-					}
+					if (nowMs >= deadlineMs) return;
 					const delayMs = Math.min(
 						computeRetryDelayMs(redialPolicy, { attempt }),
 						Math.max(0, deadlineMs - nowMs),
@@ -1385,10 +1383,8 @@ export function makeDaemonSession(
 						(err.data.code === "version_mismatch" ||
 							err.data.code === "daemon_identity_mismatch" ||
 							err.data.code === "invalid_hello_reply")
-					) {
-						yield* failOnlineWaiters(err);
+					)
 						return;
-					}
 				}
 
 				if (reconnected === undefined) break;
@@ -1396,12 +1392,9 @@ export function makeDaemonSession(
 			}
 		}).pipe(
 			Effect.ensuring(
-				Effect.gen(function* () {
-					yield* failOnlineWaiters(
-						makeRpFault(-32000, "Daemon session closed", { code: "closed" }),
-					);
-					yield* Deferred.succeed(closedDeferred, undefined).pipe(Effect.ignore);
-				}),
+				Effect.flatMap(Ref.get(closingRef), (closing) =>
+					Deferred.succeed(closing ? closedDeferred : lostDeferred, undefined),
+				),
 			),
 		);
 
@@ -1415,22 +1408,25 @@ export function makeDaemonSession(
 					);
 				}
 				if (yield* Ref.get(closingRef)) {
-					return yield* Effect.fail(
-						makeRpFault(-32000, "Daemon session closed", { code: "closed" }),
-					);
+					return yield* Effect.fail(sessionClosed());
 				}
 				const existing = yield* Ref.get(activeRef);
 				if (existing !== undefined && !(yield* existing.isClosed)) {
 					return existing;
 				}
-				const waiter = yield* Deferred.make<RunnerLinkHandle, RpFaultError>();
+				const waiter = yield* Deferred.make<RunnerLinkHandle>();
 				onlineWaiters.add(waiter);
 				const recheck = yield* Ref.get(activeRef);
 				if (recheck !== undefined && !(yield* recheck.isClosed)) {
 					onlineWaiters.delete(waiter);
 					return recheck;
 				}
-				const waitEffect = Deferred.await(waiter).pipe(
+				const waitEffect = Effect.raceFirst(
+					Deferred.await(waiter),
+					Effect.raceFirst(Deferred.await(closedDeferred), lostAndStopped).pipe(
+						Effect.andThen(Effect.fail(sessionClosed())),
+					),
+				).pipe(
 					Effect.ensuring(
 						Effect.sync(() => {
 							onlineWaiters.delete(waiter);
@@ -1532,7 +1528,6 @@ export function makeDaemonSession(
 				yield* Scope.close(scopeToClose, Exit.void).pipe(Effect.ignore);
 			}
 			yield* Fiber.interrupt(monitorFiber).pipe(Effect.ignore);
-			yield* failOnlineWaiters(makeRpFault(-32000, "Daemon session closed", { code: "closed" }));
 			yield* Deferred.succeed(closedDeferred, undefined).pipe(Effect.ignore);
 			return finalSummary;
 		});
@@ -1569,7 +1564,7 @@ export function makeDaemonSession(
 			retryDisconnectedCall,
 			notify,
 			closeGracefully,
-			closed: Deferred.await(closedDeferred),
+			lost: Deferred.await(lostDeferred),
 		};
 	});
 }

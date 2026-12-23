@@ -62,7 +62,13 @@ export async function runChildPipe(request: ChildPipeRequest): Promise<ChildPipe
 	}
 }
 
+// invariant(02-agent-runner-inference-and-harnesses): a diagnostic line whose reader has gone, such as a runner's daemon after a crash, is dropped, whether the write fails at once or later; it is not a crash of this process.
+const dropWithoutReader = (error: unknown): void => {
+	if ((error as { code?: unknown }).code !== "EPIPE") throw error;
+};
+
 export function createProcessCliIo(): CliIo {
+	process.stderr.off("error", dropWithoutReader).on("error", dropWithoutReader);
 	return {
 		stdin: Bun.stdin.stream(),
 		stdout: (chunk) => {
@@ -76,8 +82,7 @@ export function createProcessCliIo(): CliIo {
 			try {
 				process.stderr.write(chunk);
 			} catch (error) {
-				// invariant(02-agent-runner-inference-and-harnesses): a diagnostic line whose reader has gone, such as a runner's daemon after a crash, is dropped; it is not a crash of this process.
-				if ((error as { code?: unknown }).code !== "EPIPE") throw error;
+				dropWithoutReader(error);
 			}
 		},
 		env: process.env,

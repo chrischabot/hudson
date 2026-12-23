@@ -140,7 +140,7 @@
 		"packages/runner/src/external-runtime/runtime.ts": 2087,
 		"packages/runner/src/mcp-bridge.ts": 1725,
 		"packages/runner/src/rewind.ts": 1589,
-		"packages/runner/src/rp.ts": 1575,
+		"packages/runner/src/rp.ts": 1570,
 		"packages/runner/src/sandbox-proxy.ts": 2724,
 		"packages/runner/src/tool-runner.ts": 1900,
 		"packages/shared/src/conversation.ts": 1442,

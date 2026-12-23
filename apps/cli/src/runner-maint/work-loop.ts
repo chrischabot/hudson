@@ -41,7 +41,7 @@ export function runWorkEventLoop(input: {
 	readonly invalidateAllMount: Effect.Effect<void>;
 	readonly invalidateAssignedMount: Effect.Effect<void>;
 }) {
-	return Effect.gen(function* () {
+	const work = Effect.gen(function* () {
 		const receipts = yield* Effect.forEach(input.deliveries ?? [], (item) =>
 			acceptWorkDelivery(input.journal, input.engine, input.blobs, item),
 		);
@@ -130,16 +130,7 @@ export function runWorkEventLoop(input: {
 								Math.max(0, Math.min(2_147_483_647, deadline - (yield* Clock.currentTimeMillis))),
 							),
 						);
-			if (!input.state.session) {
-				yield* wait;
-				continue;
-			}
-			const disconnected = yield* Effect.raceFirst(
-				wait.pipe(Effect.as(false)),
-				input.state.session.closed.pipe(Effect.as(true)),
-			);
-			if (disconnected)
-				return yield* Effect.fail(makeTaggedMaintError("storage", "Daemon session disconnected"));
+			yield* wait;
 		}
 		if (input.state.session) yield* input.state.session.closeGracefully;
 		if (input.boot.branch === "native") yield* input.boot.runtime.engine.close;
@@ -152,4 +143,14 @@ export function runWorkEventLoop(input: {
 			lastOutcome,
 		};
 	});
+	return input.state.session
+		? Effect.raceFirst(
+				work,
+				input.state.session.lost.pipe(
+					Effect.andThen(
+						Effect.fail(makeTaggedMaintError("storage", "Daemon session disconnected")),
+					),
+				),
+			)
+		: work;
 }
