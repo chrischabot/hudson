@@ -736,7 +736,10 @@ export const makeExecutionEnvironment = (deps: {
 			sandboxes,
 			fleet,
 			guests,
-			syncGuest: (row) => syncGuest(row).pipe(Effect.forkIn(scope), Effect.asVoid),
+			syncGuest: (row) =>
+				row.observed_state === "stopped"
+					? syncGuest(row)
+					: syncGuest(row).pipe(Effect.forkIn(scope), Effect.asVoid),
 			discoverHarnesses: deps.discoverHarnesses,
 		};
 	});

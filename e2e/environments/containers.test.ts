@@ -109,6 +109,30 @@ test("UJ-05: a container host keeps its identity across stop, start, recreate an
 	expect(hosts.map((h) => h.name)).toEqual(["local"]);
 }, 180000);
 
+test("UJ-05: a container refused for a setting its engine cannot honour leaves nothing behind", async () => {
+	await using clean = new AsyncDisposableStack();
+	await installDoubles(clean);
+	const { endpoint } = startResponses(() => "Unused.");
+	clean.defer(() => endpoint.stop(true));
+	const parent = await startHost(endpoint.url.origin);
+	clean.defer(parent.stop);
+	const vm = { name: "vm", engine: "apple", image };
+	const options = { privileged: true };
+	const listed = async () =>
+		((await parent.call("environment.list")).containers as { name: string; state: string }[]).map(
+			({ name, state }) => `${name} ${state}`,
+		);
+
+	await expect(parent.call("container.create", { ...vm, options })).rejects.toThrow(/privileged/iu);
+	expect(await listed()).toEqual([]);
+
+	const { containerHostId } = await parent.call("container.create", vm);
+	await expect(
+		parent.call("container.recreate", { containerHostId, changes: { options } }),
+	).rejects.toThrow(/privileged/iu);
+	expect(await listed()).toEqual(["vm running"]);
+}, 60000);
+
 test("UJ-05: a container destroyed while a restarted host is still starting it stays destroyed", async () => {
 	await using clean = new AsyncDisposableStack();
 	const doubles = await installDoubles(clean);

@@ -699,26 +699,25 @@ function containerOwnershipLabels(
 	});
 }
 
-function validateAppleContainerSpec(
+function refuseUnsupported(
+	engine: ContainerEngineKind,
 	spec: ContainerSpec,
 ): Effect.Effect<void, TerminalContainerError> {
-	if (
+	const unsupported =
 		spec.privileged ||
-		(spec.devices && spec.devices.length > 0) ||
-		(spec.capabilities && spec.capabilities.length > 0) ||
+		spec.devices?.length ||
+		spec.capabilities?.length ||
 		spec.dockerSocketMount ||
-		spec.pidMode === "host"
-	) {
-		return Effect.fail(
-			new TerminalContainerError({
-				engine: "apple",
-				code: "unsupported_feature",
-				message:
-					"Apple container runtime rejects privileged, device, capability, docker-socket, and host-PID settings",
-			}),
-		);
-	}
-	return Effect.void;
+		spec.pidMode === "host";
+	if (engine !== "apple" || !unsupported) return Effect.void;
+	return Effect.fail(
+		new TerminalContainerError({
+			engine,
+			code: "unsupported_feature",
+			message:
+				"Apple container runtime rejects privileged, device, capability, docker-socket, and host-PID settings",
+		}),
+	);
 }
 
 export const CONTAINER_GUEST_HOME = "/var/lib/hudson";
@@ -846,7 +845,6 @@ export class CliContainerEngine implements ContainerEngine {
 	create(spec: ContainerSpec): Effect.Effect<string, TerminalContainerError> {
 		const self = this;
 		return Effect.gen(function* () {
-			if (self.kind === "apple") yield* validateAppleContainerSpec(spec);
 			if (!isQualifiedContainerImage(spec.imageRef)) {
 				return yield* self.#fail(
 					"image_invalid",
@@ -1371,6 +1369,7 @@ export class ContainerController {
 				homeVolume: `hudson-${input.containerHostId}-home`,
 				workVolume: `hudson-${input.containerHostId}-work`,
 			};
+			yield* refuseUnsupported(input.engine, spec);
 			const journal: ContainerJournal = {
 				name: input.name,
 				kind: input.kind,
@@ -1472,6 +1471,7 @@ export class ContainerController {
 				spec: { ...prior.spec, ...changes },
 				step: "recreating",
 			};
+			yield* refuseUnsupported(engine.kind, journal.spec);
 			if (!(yield* engine.volumeExists(row.home_volume))) return yield* self.#markLost(row, prior);
 			const limitsOnly = Object.keys(changes).every((key) => key === "cpu" || key === "memoryMb");
 			if (limitsOnly && engine.kind === "docker" && row.engine_object_id) {
