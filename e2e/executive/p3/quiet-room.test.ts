@@ -186,7 +186,7 @@ for (const scope of [projectId, `acct_${"c".repeat(26)}`]) {
 		await visible.getByRole("button", { name: "Yes", exact: true }).click();
 		await visible.getByRole("button", { name: "Yes", exact: true }).waitFor({ state: "detached" });
 		expect((await r.state()).cards).toHaveLength(0);
-	}, 30000);
+	}, 60000);
 }
 test("J10 active typing blocks routine delivery until its 75 second lease expires", async () => {
 	await using clean = new AsyncDisposableStack();

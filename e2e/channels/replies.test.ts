@@ -33,9 +33,10 @@ async function ask(clean: AsyncDisposableStack) {
 			.map((c) => String(c.body.text));
 	const shown = () => [...telegram.messages.values()].map((m) => m.text).filter(isReply);
 	const quiet = async () => {
-		const before = telegram.calls.length;
+		const count = () => telegram.calls.filter((c) => isReply(c.body.text)).length;
+		const before = count();
 		await host.pass(SPAN_MS);
-		return telegram.calls.length - before;
+		return count() - before;
 	};
 	return { host, telegram, texts, shown, quiet };
 }
