@@ -161,7 +161,7 @@ export function attachRoomInspections(
 						goal: result.project.goal ?? "",
 					}
 				: {}),
-			setupError: "",
+			...(draftOnly ? {} : { setupError: "" }),
 		});
 	};
 	const goalField = () => doc.querySelector<HTMLTextAreaElement>("[data-project-goal]");

@@ -60,6 +60,11 @@ test("The owner creates two projects, then pauses, archives, finds and restores 
 	await page.reload({ waitUntil: "domcontentloaded" });
 	await page.getByRole("heading", { name: "No projects yet" }).waitFor();
 
+	const opened = Promise.withResolvers<void>();
+	await page.route("**/room/setup", async (route) => {
+		if (route.request().postDataJSON()?.action === "state") await opened.promise;
+		await route.continue();
+	});
 	await page.locator("main").getByRole("button", { name: "New project", exact: true }).click();
 	await until(async () =>
 		(await page.evaluate(() => document.activeElement?.getAttribute("data-slot"))) ===
@@ -68,10 +73,20 @@ test("The owner creates two projects, then pauses, archives, finds and restores 
 			: undefined,
 	);
 	await page.getByRole("button", { name: "Preview setup" }).click();
-	await page
+	const refused = page
 		.getByRole("alert")
-		.filter({ hasText: "Describe the project first, then preview its setup." })
-		.waitFor();
+		.filter({ hasText: "Describe the project first, then preview its setup." });
+	await refused.waitFor();
+	const late = page.waitForResponse(
+		(r) => r.url().endsWith("/room/setup") && r.request().postDataJSON()?.action === "state",
+	);
+	opened.resolve();
+	await (await late).finished();
+	await page.evaluate(
+		() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+	);
+	expect(await refused.count()).toBe(1);
+	await page.unroute("**/room/setup");
 	const garden = await createProject(
 		page,
 		"Plan the garden renovation for spring. Brief me when supplier prices change.",
