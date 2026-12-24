@@ -5,6 +5,7 @@ import { HostCallError } from "../errors.ts";
 import type { SspDeps } from "./context.ts";
 
 const READ_METHODS = new Set(["thread.entries", "thread.search", "thread.rewind.preview"]);
+const SLOW_START_MS = 20_000;
 
 export const callThreadRunner = (
 	deps: Pick<SspDeps, "store" | "rpListener" | "runners" | "awaitRunner" | "options">,
@@ -17,6 +18,17 @@ export const callThreadRunner = (
 	> = Effect.undefined,
 ) => {
 	const read = READ_METHODS.has(method);
+	const startedRunner = Effect.gen(function* () {
+		const until = (yield* Clock.currentTimeMillis) + SLOW_START_MS;
+		while (true) {
+			const conn = yield* deps.awaitRunner(threadId, true);
+			if (conn || (yield* Clock.currentTimeMillis) >= until) return conn;
+			const runner = yield* deps.runners
+				.getActiveRunner(threadId)
+				.pipe(Effect.mapError(mapStoreErr));
+			if (runner?.state !== "spawning") return deps.rpListener.getConnectionForThread(threadId);
+		}
+	});
 	const connect = Effect.gen(function* () {
 		const row = yield* deps.store
 			.read((tx) =>
@@ -47,7 +59,7 @@ export const callThreadRunner = (
 		const conn =
 			deps.options.autoSpawnRunners === false
 				? deps.rpListener.getConnectionForThread(threadId)
-				: yield* deps.awaitRunner(threadId, true);
+				: yield* startedRunner;
 		if (!conn)
 			return yield* new HostCallError({
 				code: "unavailable",
