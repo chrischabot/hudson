@@ -105,7 +105,14 @@ test("J41 the Watches & signals drawer edits filters, pauses, rejects hits and g
 	await card.locator("details").evaluate((el) => el.setAttribute("open", ""));
 	await card.getByLabel("Expires at (UTC, ISO 8601)").fill("next tuesday");
 	await card.getByRole("button", { name: "Grant consent" }).click();
-	await drawer.getByRole("alert").filter({ hasText: "ISO 8601" }).waitFor();
+	const refused = drawer.getByRole("alert").filter({ hasText: "ISO 8601" });
+	await refused.waitFor();
+	service.records.set("lectures", [
+		row("tides", "London tides lecture", { venue: "Gresham College", fee: 0, currency: "GBP" }),
+	]);
+	await d.home.advance(60001);
+	await card.getByRole("button", { name: "Reject tides" }).waitFor();
+	expect(await refused.count()).toBe(1);
 
 	const stale = page.waitForResponse((r) => r.url().endsWith("/room/submit"));
 	await page.evaluate(() => {

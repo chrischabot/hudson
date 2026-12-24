@@ -468,12 +468,13 @@ export function attachRoomExtras(input: {
 	let stale = false;
 	let current: WatchesData | null = null;
 	let pending: Pending | undefined;
-	let watchesError: string | undefined;
+	let loadError: string | undefined;
+	let actionError: string | undefined;
 	const show = () =>
 		input.patch({
 			roomExtras: {
 				watches: open ? (current ?? EMPTY) : null,
-				...(watchesError ? { watchesError } : {}),
+				...((actionError ?? loadError) ? { watchesError: actionError ?? loadError } : {}),
 				...(pending
 					? {
 							objective:
@@ -494,10 +495,10 @@ export function attachRoomExtras(input: {
 		reading = fetchWatches()
 			.then((raw) => {
 				current = decodeWatches(raw);
-				watchesError = undefined;
+				loadError = undefined;
 			})
 			.catch(() => {
-				watchesError = "Watches could not be loaded. They reload when something changes.";
+				loadError = "Watches could not be loaded. They reload when something changes.";
 			})
 			.finally(() => {
 				reading = undefined;
@@ -541,6 +542,7 @@ export function attachRoomExtras(input: {
 			await submit(chosen.text, chosen.command.objective.payloadDigest);
 	};
 	const act = async (action: string, value: string) => {
+		actionError = undefined;
 		if (action === "objective-confirm") return confirm();
 		if (action === "objective-cancel") {
 			pending = undefined;
@@ -610,7 +612,7 @@ export function attachRoomExtras(input: {
 			else if (action === "mission-cancel")
 				control("mission_cancel", { missionId: source, generation: args[1], revision: args[2] });
 		} catch (error) {
-			watchesError = error instanceof Error ? error.message : String(error);
+			actionError = error instanceof Error ? error.message : String(error);
 			show();
 		}
 	};
