@@ -166,15 +166,16 @@ function reserveLecture(
 				if (ctx.boundHome(tx, scope)) settleLecture(tx, scope, job, state, now);
 			});
 		const c = job.consent;
+		const attempted = readTx(db, (tx) =>
+			tx.get<{ state: string }>(
+				"SELECT state FROM executive_effects WHERE scope=? AND effect_key=? AND state IN ('unknown','committed','failed')",
+				scope,
+				job.effect_key,
+			),
+		);
 		if (job.state === "unknown" || job.state === "executing") {
-			const prior = yield* readTx(db, (tx) =>
-				tx.get<{ state: string }>(
-					"SELECT state FROM executive_effects WHERE scope=? AND effect_key=?",
-					scope,
-					job.effect_key,
-				),
-			);
-			if (prior && ["unknown", "committed", "failed"].includes(prior.state)) {
+			const prior = yield* attempted;
+			if (prior) {
 				const receipt =
 					prior.state === "unknown"
 						? yield* apply({
@@ -241,7 +242,7 @@ function reserveLecture(
 			allowedOps: ["fast_path", "fast_path_finish"],
 		};
 		const result = yield* ctx.direct(db, grant, "fast_path", { run, action, effectKey }, effectKey);
-		yield* settle("state" in result ? String(result.state) : "held");
+		yield* settle("state" in result ? String(result.state) : ((yield* attempted)?.state ?? "held"));
 		yield* ctx.direct(db, grant, "fast_path_finish", { run }, run);
 	});
 }

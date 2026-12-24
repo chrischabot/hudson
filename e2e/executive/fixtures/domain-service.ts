@@ -53,7 +53,7 @@ export function domainService(stack: AsyncDisposableStack) {
 	};
 	const reads: Domain[] = [];
 	const requests: { domain: Domain; op: string }[] = [];
-	let loseAck = false;
+	let lostAck: Promise<unknown> | undefined;
 	const commitRefusals = new Map<string, "stale" | "human_required" | "unavailable">();
 	const endpoint = Bun.serve({
 		hostname: "127.0.0.1",
@@ -119,8 +119,10 @@ export function domainService(stack: AsyncDisposableStack) {
 						JSON.stringify(row),
 					);
 				}
-				if (loseAck) {
-					loseAck = false;
+				if (lostAck) {
+					const held = lostAck;
+					lostAck = undefined;
+					await held;
 					return new Response("unconfirmed", { status: 503 });
 				}
 				return Response.json(row);
@@ -148,8 +150,8 @@ export function domainService(stack: AsyncDisposableStack) {
 		records,
 		reads,
 		requests,
-		loseAck: () => {
-			loseAck = true;
+		loseAck: (held: Promise<unknown> = Promise.resolve()) => {
+			lostAck = held;
 		},
 		offer(
 			domain: Domain,

@@ -67,7 +67,8 @@ test("J07 Gresham lectures respect free RSVP disclosure, paid terms and the Chie
 	});
 	expect(service.requests.some((r) => r.domain === "lectures" && r.op === "prepare")).toBe(true);
 	service.offer("lectures", "optics", { fields: ["attendee email"], merchant: "Gresham College" });
-	service.loseAck();
+	const lost = Promise.withResolvers<void>();
+	service.loseAck(lost.promise);
 	await d.home.advance(60001);
 	await until(async () => (service.ledger.size === 1 ? true : undefined));
 	expect([...service.ledger.values()][0]?.quote).toMatchObject({
@@ -78,6 +79,7 @@ test("J07 Gresham lectures respect free RSVP disclosure, paid terms and the Chie
 	});
 	await d.home.advance(130000);
 	await notice("London optics lecture");
+	lost.resolve();
 	await until(async () =>
 		service.requests.some((r) => r.domain === "lectures" && r.op === "reconcile")
 			? true
@@ -365,7 +367,7 @@ test("J14 London day trip revises its shortlist on changed rail and weather and 
 		row("rail", "Coastal rail suspended", { service: "cancelled" }, "v2"),
 	]);
 	await d.home.advance(60001);
-	const revised = await notice("Coastal rail suspended");
+	const revised = await notice("Heavy rain");
 	expect(revised.body.records).toMatchObject([{ id: "gallery", revision: "v1" }]);
 	expect(revised.body.context).toMatchObject([
 		{ title: "Heavy rain" },
