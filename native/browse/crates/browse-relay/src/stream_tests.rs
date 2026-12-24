@@ -626,7 +626,18 @@ async fn takeover_pauses_agent_calls_and_handback_resumes_and_continues_handoff(
     ws.send(Message::Text(json!({ "type": "takeover" }).to_string().into()))
         .await
         .unwrap();
-    let _ = tokio::time::timeout(Duration::from_secs(2), ws.next()).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while let Some(Ok(message)) = ws.next().await {
+            if let Message::Text(text) = message
+                && serde_json::from_str::<Value>(&text).unwrap()["controlState"] == "owner"
+            {
+                return;
+            }
+        }
+        panic!("the stream closed before the owner took control");
+    })
+    .await
+    .unwrap();
     let (status, body) = http(
         port,
         "POST",
