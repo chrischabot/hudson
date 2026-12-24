@@ -615,7 +615,7 @@ describe("@hudson/control Worker E2E invariants", () => {
 
 		const mediaTampered = await runFetch(
 			new Request(
-				`https://api.hudson.example/m/${mediaTicket.slice(0, -2)}AA?account=${accountId}&hash=${mediaHash}&expires=${mediaExpires}`,
+				`https://api.hudson.example/m/${mediaTicket.startsWith("A") ? "B" : "A"}${mediaTicket.slice(1)}?account=${accountId}&hash=${mediaHash}&expires=${mediaExpires}`,
 			),
 		);
 		expect(mediaTampered.status).toBe(403);

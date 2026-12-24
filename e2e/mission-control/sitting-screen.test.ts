@@ -60,7 +60,7 @@ test("MC51 J74 J75 the owner sits down with the designer, draws, points at a det
 	const tile = board.getByRole("listitem").filter({ hasText: "Running version" });
 	await tile.locator("iframe").waitFor();
 	await board.getByRole("button", { name: "Draw" }).click();
-	const ink = tile.locator('[data-slot="board-ink"]');
+	const ink = tile.locator('[data-slot="board-ink"][data-tool="draw"]');
 	const box = await ink.boundingBox();
 	if (!box) throw new Error("There is nothing to draw on.");
 	const at = (x: number, y: number) => [box.x + box.width * x, box.y + box.height * y] as const;

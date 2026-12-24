@@ -1277,9 +1277,14 @@ describe("@hudson/hub E2E invariants", () => {
 		const hostId = "host_cccccccccccccccccccccccccc";
 		const token = createHookPublicToken(workerKey, accountId, hookId);
 		expect(verifyHookPublicToken(workerKey, accountId, hookId, token)).toBe(true);
-		expect(verifyHookPublicToken(workerKey, accountId, hookId, `${token.slice(0, -2)}AA`)).toBe(
-			false,
-		);
+		expect(
+			verifyHookPublicToken(
+				workerKey,
+				accountId,
+				hookId,
+				`${token.slice(0, -4)}${token.at(-4) === "A" ? "B" : "A"}${token.slice(-3)}`,
+			),
+		).toBe(false);
 
 		await run(
 			hub.account.eventIntake.registerHook({

@@ -145,10 +145,11 @@ test("looking through many threads leaves only the last few of their runners loa
 	const { host, create, runner } = await hostWith({ "runner.idleUnwatchedLimit": 2 }, clean);
 	const threads: string[] = [];
 	for (let n = 0; n < 5; n++) threads.push(await create(n));
-	for (const thread of threads)
+	for (const thread of threads) {
 		await host.call("thread.entries", { thread, conversation: "active", bodies: "full" });
+		expect(await runner(thread)).not.toBeNull();
+	}
 	const loaded = () => Promise.all(threads.map(async (id) => (await runner(id)) !== null));
-	expect(await loaded()).toEqual([true, true, true, true, true]);
 	const left = await until(async () => {
 		const now = await loaded();
 		return now.filter(Boolean).length <= 2 ? now : undefined;
